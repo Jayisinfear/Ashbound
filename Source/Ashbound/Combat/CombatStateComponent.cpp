@@ -68,6 +68,7 @@ void UCombatStateComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(PerilousClearHandle);
+		World->GetTimerManager().ClearTimer(HitStunClearHandle);
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -399,6 +400,43 @@ bool UCombatStateComponent::TryStartChargedThrust()
 		return false;
 	}
 	return TryStartAttackById(TEXT("Player_ChargedThrust"));
+}
+
+bool UCombatStateComponent::TryStartCombatArt()
+{
+	return TryStartAttackById(TEXT("Player_CombatArt_Whirlwind"));
+}
+
+void UCombatStateComponent::ApplyBriefHitStun(float DurationSec)
+{
+	UWorld* World = GetWorld();
+	if (!World || HasTag(AshboundTags::Status_Dead) || DurationSec <= 0.0f)
+	{
+		return;
+	}
+
+	InterruptCurrentAction();
+	StopGuard();
+	AddStatusTag(AshboundTags::Status_HitStun);
+
+	if (OwnerCharacter && FeedbackData && FeedbackData->HitReactMontage)
+	{
+		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+		{
+			AnimInst->Montage_Play(FeedbackData->HitReactMontage, 1.0f);
+		}
+	}
+
+	World->GetTimerManager().ClearTimer(HitStunClearHandle);
+	const uint64 Token = ++HitStunGeneration;
+	TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+	World->GetTimerManager().SetTimer(HitStunClearHandle, [WeakSelf, Token]()
+	{
+		if (WeakSelf.IsValid() && WeakSelf->HitStunGeneration == Token)
+		{
+			WeakSelf->RemoveStatusTag(AshboundTags::Status_HitStun);
+		}
+	}, FMath::Clamp(DurationSec, 0.2f, 3.0f), false);
 }
 
 bool UCombatStateComponent::TryStartAttackById(FName AttackId)
@@ -757,8 +795,8 @@ bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 		return false;
 	}
 
-	const UPostureComponent* VictimPosture = Victim->FindComponentByClass<UPostureComponent>();
-	if (!VictimPosture || !VictimPosture->IsAlive() || !VictimPosture->IsPostureBroken())
+	UPostureComponent* VictimPosture = Victim->FindComponentByClass<UPostureComponent>();
+	if (!VictimPosture || !VictimPosture->IsAlive())
 	{
 		return false;
 	}
@@ -769,7 +807,28 @@ bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 		return false;
 	}
 
+	bool bStealthBackstab = false;
+	if (!VictimPosture->IsPostureBroken())
+	{
+		const UCombatStateComponent* VictimState = Victim->FindComponentByClass<UCombatStateComponent>();
+		const FVector VictimToAttacker = (OwnerCharacter->GetActorLocation() - Victim->GetActorLocation()).GetSafeNormal2D();
+		const float BehindDot = FVector::DotProduct(Victim->GetActorForwardVector().GetSafeNormal2D(), VictimToAttacker);
+		const bool bVictimBusy = VictimState && (VictimState->HasTag(AshboundTags::Action_Attacking) || VictimState->HasTag(AshboundTags::Action_Guarding));
+		if (BehindDot <= -0.35f && !bVictimBusy)
+		{
+			bStealthBackstab = true;
+		}
+		else
+		{
+			return false;
+		}
+	}
+
 	PrepareActionTransition();
+	if (bStealthBackstab)
+	{
+		VictimPosture->ApplyPostureDamage(VictimPosture->MaxPosture, true);
+	}
 	ActiveTags.AddTag(AshboundTags::Action_Deathblow);
 	AddStatusTag(AshboundTags::Status_Invulnerable);
 	PendingDeathblowVictim = Victim;
@@ -900,6 +959,12 @@ void UCombatStateComponent::ResetToIdle()
 	StopAllOwnerMontages(0.05f);
 	++ActionGeneration;
 	++PerilousWarningGeneration;
+	++HitStunGeneration;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(PerilousClearHandle);
+		World->GetTimerManager().ClearTimer(HitStunClearHandle);
+	}
 	ActiveTags.Reset();
 	PendingDeathblowVictim.Reset();
 	ComboIndex = 0;
@@ -1073,6 +1138,15 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 			if (Res.Outcome == EResolveHitOutcome::MikiriCountered)
 			{
 				InterruptCurrentAction();
+				if (AttackerActor)
+				{
+					const FVector ToAttacker = (AttackerActor->GetActorLocation() - OwnerCharacter->GetActorLocation()).GetSafeNormal2D();
+					if (!ToAttacker.IsNearlyZero())
+					{
+						OwnerCharacter->SetActorRotation(ToAttacker.Rotation());
+						OwnerCharacter->LaunchCharacter(ToAttacker * 240.0f, true, false);
+					}
+				}
 			}
 			if (OwnerCharacter && FeedbackData)
 			{
@@ -1254,10 +1328,13 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 	StopGuard();
 	RestoreHitstop();
 	RemoveStatusTag(AshboundTags::Status_PerilousWarning);
+	RemoveStatusTag(AshboundTags::Status_HitStun);
 	++PerilousWarningGeneration;
+	++HitStunGeneration;
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(PerilousClearHandle);
+		World->GetTimerManager().ClearTimer(HitStunClearHandle);
 	}
 	AddStatusTag(AshboundTags::Status_Dead);
 	PostureBreakEndWorldTime = 0.0;

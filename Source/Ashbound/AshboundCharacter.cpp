@@ -110,6 +110,10 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	if (bDeadOrBroken)
 	{
 		bGuardInputHeld = false;
+		if (bIsSprinting)
+		{
+			OnSprintEnd();
+		}
 	}
 	else if (bGuardInputHeld && CombatStateComp)
 	{
@@ -117,6 +121,11 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	}
 	UpdateLockOnCamera(DeltaSeconds);
 	UpdateMovementOrientation(DeltaSeconds);
+	if (FollowCamera)
+	{
+		const float TargetFOV = LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f);
+		FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 8.0f));
+	}
 }
 
 void AAshboundCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -189,6 +198,14 @@ void AAshboundCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 		if (GrappleAction)
 		{
 			EnhancedInputComponent->BindAction(GrappleAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnGrapplePressed);
+		}
+		if (CombatArtAction)
+		{
+			EnhancedInputComponent->BindAction(CombatArtAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnCombatArtPressed);
+		}
+		if (CycleProstheticAction)
+		{
+			EnhancedInputComponent->BindAction(CycleProstheticAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnCycleProstheticPressed);
 		}
 	}
 	else
@@ -294,7 +311,7 @@ void AAshboundCharacter::OnSprintEnd()
 
 void AAshboundCharacter::OnAttackPressed()
 {
-	if (!CombatStateComp)
+	if (!CombatStateComp || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		return;
 	}
@@ -309,11 +326,42 @@ void AAshboundCharacter::OnAttackPressed()
 		}
 	}
 
-	// Check if locked target (or nearest enemy in range) is posture-broken for a Deathblow!
+	// Guard + LMB triggers Combat Art (Whirlwind Slash), like Sekiro.
+	if (bGuardInputHeld)
+	{
+		CombatStateComp->TryStartCombatArt();
+		return;
+	}
+
+	// Check if locked target OR any nearby enemy in range is Deathblow-eligible (posture broken or stealth backstab).
 	AActor* DeathblowTarget = LockedTarget.Get();
 	if (DeathblowTarget && CombatStateComp->TryStartDeathblow(DeathblowTarget))
 	{
 		return;
+	}
+	if (GetWorld())
+	{
+		const float MaxDistSq = FMath::Square(CombatStateComp->DeathblowMaxRange);
+		TArray<AActor*> Enemies;
+		UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Enemies);
+		for (AActor* EnemyActor : Enemies)
+		{
+			if (IsValid(EnemyActor) && EnemyActor != DeathblowTarget &&
+				FVector::DistSquared(GetActorLocation(), EnemyActor->GetActorLocation()) <= MaxDistSq &&
+				CombatStateComp->TryStartDeathblow(EnemyActor))
+			{
+				return;
+			}
+		}
+	}
+
+	// Sprinting LMB unleashes Chasing Slice!
+	if (bIsSprinting)
+	{
+		if (CombatStateComp->TryStartAttackById(TEXT("Player_SprintSlash")))
+		{
+			return;
+		}
 	}
 
 	CombatStateComp->TryStartLightAttack();
@@ -485,6 +533,22 @@ void AAshboundCharacter::OnProstheticPressed()
 	if (ProstheticComp)
 	{
 		ProstheticComp->TryUseActiveProsthetic(LockedTarget.Get());
+	}
+}
+
+void AAshboundCharacter::OnCycleProstheticPressed()
+{
+	if (ProstheticComp)
+	{
+		ProstheticComp->CycleProsthetic();
+	}
+}
+
+void AAshboundCharacter::OnCombatArtPressed()
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->TryStartCombatArt();
 	}
 }
 

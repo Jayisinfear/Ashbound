@@ -948,20 +948,22 @@ namespace
 		const float MaxNotifyTime = FMath::Max(0.02f, AnimLen - 0.05f);
 		auto AddNotifyState = [&](UAnimNotifyState* StateObj, float StartTime, float Duration)
 		{
+			const float ClampedStart = FMath::Clamp(StartTime, 0.01f, MaxNotifyTime);
 			FAnimNotifyEvent& Ev = Montage->Notifies.AddDefaulted_GetRef();
 			Ev.NotifyName = FName(*StateObj->GetClass()->GetName());
-			Ev.Link(Montage, StartTime);
-			Ev.SetTime(FMath::Clamp(StartTime, 0.01f, MaxNotifyTime));
-			Ev.SetDuration(FMath::Clamp(Duration, 0.04f, FMath::Max(0.05f, AnimLen - Ev.GetTime())));
+			Ev.Link(Montage, ClampedStart);
+			Ev.SetTime(ClampedStart);
+			Ev.SetDuration(FMath::Clamp(Duration, 0.04f, FMath::Max(0.05f, AnimLen - ClampedStart)));
 			Ev.NotifyStateClass = StateObj;
 		};
 
 		auto AddNotifyInstant = [&](UAnimNotify* NotifyObj, float Time)
 		{
+			const float ClampedTime = FMath::Clamp(Time, 0.01f, FMath::Max(0.02f, AnimLen - 0.02f));
 			FAnimNotifyEvent& Ev = Montage->Notifies.AddDefaulted_GetRef();
 			Ev.NotifyName = FName(*NotifyObj->GetClass()->GetName());
-			Ev.Link(Montage, Time);
-			Ev.SetTime(FMath::Clamp(Time, 0.01f, FMath::Max(0.02f, AnimLen - 0.02f)));
+			Ev.Link(Montage, ClampedTime);
+			Ev.SetTime(ClampedTime);
 			Ev.Notify = NotifyObj;
 		};
 
@@ -1399,6 +1401,8 @@ namespace
 		UInputAction* IA_Heal = MakeInputAction(TEXT("IA_Heal"), EInputActionValueType::Boolean);
 		UInputAction* IA_Interact = MakeInputAction(TEXT("IA_Interact"), EInputActionValueType::Boolean);
 		UInputAction* IA_Prosthetic = MakeInputAction(TEXT("IA_Prosthetic"), EInputActionValueType::Boolean);
+		UInputAction* IA_CycleProsthetic = MakeInputAction(TEXT("IA_CycleProsthetic"), EInputActionValueType::Boolean);
+		UInputAction* IA_CombatArt = MakeInputAction(TEXT("IA_CombatArt"), EInputActionValueType::Boolean);
 		UInputAction* IA_Grapple = MakeInputAction(TEXT("IA_Grapple"), EInputActionValueType::Boolean);
 
 		const FString ImcPath = TEXT("/Game/Ashbound/Input/IMC_Ashbound");
@@ -1421,6 +1425,8 @@ namespace
 		OutIMC->MapKey(IA_Heal, EKeys::R);
 		OutIMC->MapKey(IA_Interact, EKeys::E);
 		OutIMC->MapKey(IA_Prosthetic, EKeys::X);
+		OutIMC->MapKey(IA_CycleProsthetic, EKeys::Tab);
+		OutIMC->MapKey(IA_CombatArt, EKeys::G);
 		OutIMC->MapKey(IA_Grapple, EKeys::F);
 
 		FAssetRegistryModule::AssetCreated(OutIMC);
@@ -1431,25 +1437,39 @@ namespace
 	{
 		const FString PkgPath = TEXT("/Game/Ashbound/UI/WBP_AshboundHUD");
 		UPackage* Pkg = PreparePackage(PkgPath);
-		if (UWidgetBlueprint* Existing = FindObject<UWidgetBlueprint>(Pkg, TEXT("WBP_AshboundHUD")))
+		UWidgetBlueprint* WidgetBP = FindObject<UWidgetBlueprint>(Pkg, TEXT("WBP_AshboundHUD"));
+		if (!WidgetBP)
 		{
-			return Existing;
+			UWidgetBlueprintFactory* Factory = NewObject<UWidgetBlueprintFactory>();
+			Factory->ParentClass = UAshboundHUDWidget::StaticClass();
+			WidgetBP = Cast<UWidgetBlueprint>(Factory->FactoryCreateNew(UWidgetBlueprint::StaticClass(), Pkg, TEXT("WBP_AshboundHUD"), RF_Public | RF_Standalone, nullptr, GWarn));
 		}
-		UWidgetBlueprintFactory* Factory = NewObject<UWidgetBlueprintFactory>();
-		Factory->ParentClass = UAshboundHUDWidget::StaticClass();
-
-		UWidgetBlueprint* WidgetBP = Cast<UWidgetBlueprint>(Factory->FactoryCreateNew(UWidgetBlueprint::StaticClass(), Pkg, TEXT("WBP_AshboundHUD"), RF_Public | RF_Standalone, nullptr, GWarn));
 		if (!WidgetBP || !WidgetBP->WidgetTree)
 		{
 			return nullptr;
 		}
 
+		TArray<UWidget*> OldWidgets;
+		WidgetBP->WidgetTree->GetAllWidgets(OldWidgets);
+		for (UWidget* W : OldWidgets)
+		{
+			if (W)
+			{
+				WidgetBP->OnVariableRemoved(W->GetFName());
+				WidgetBP->WidgetTree->RemoveWidget(W);
+				W->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+			}
+		}
+		WidgetBP->WidgetTree->RootWidget = nullptr;
+
 		UCanvasPanel* RootCanvas = WidgetBP->WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("RootCanvas"));
 		WidgetBP->WidgetTree->RootWidget = RootCanvas;
+		WidgetBP->OnVariableAdded(TEXT("RootCanvas"));
 
 		auto AddBar = [&](FName Name, FVector2D AnchMin, FVector2D AnchMax, FVector2D Pos, FVector2D Size, FVector2D Align, const FLinearColor& Color)
 		{
 			UProgressBar* Bar = WidgetBP->WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), Name);
+			WidgetBP->OnVariableAdded(Name);
 			Bar->SetFillColorAndOpacity(Color);
 			Bar->SetPercent(1.0f);
 			if (UCanvasPanelSlot* CanvasSlot = RootCanvas->AddChildToCanvas(Bar))
@@ -1464,6 +1484,7 @@ namespace
 		auto AddLabel = [&](FName Name, const FString& DefaultText, FVector2D Anch, FVector2D Pos, FVector2D Align, const FLinearColor& Color, int32 FontSize)
 		{
 			UTextBlock* Text = WidgetBP->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), Name);
+			WidgetBP->OnVariableAdded(Name);
 			Text->SetText(FText::FromString(DefaultText));
 			Text->SetColorAndOpacity(FSlateColor(Color));
 			FSlateFontInfo Font = Text->GetFont();
@@ -1485,9 +1506,18 @@ namespace
 		AddLabel(TEXT("EmblemCountText"), TEXT("15"), FVector2D(0, 1), FVector2D(90, -98), FVector2D(0, 1), FLinearColor(0.85f, 0.85f, 0.95f, 1.0f), 20);
 
 		// Target / Boss Top-Center HUD
+		AddLabel(TEXT("BossNameplateText"), TEXT("KENSAI OF THE ASH GATE"), FVector2D(0.5f, 0), FVector2D(0, 20), FVector2D(0.5f, 0), FLinearColor(0.96f, 0.88f, 0.70f, 1.0f), 18);
 		AddBar(TEXT("TargetHealthBar"), FVector2D(0.5f, 0), FVector2D(0.5f, 0), FVector2D(0, 48), FVector2D(520, 18), FVector2D(0.5f, 0), FLinearColor(0.80f, 0.10f, 0.12f, 1.0f));
 		AddBar(TEXT("TargetPostureBar"), FVector2D(0.5f, 0), FVector2D(0.5f, 0), FVector2D(0, 74), FVector2D(420, 12), FVector2D(0.5f, 0), FLinearColor(0.95f, 0.62f, 0.12f, 1.0f));
-		AddLabel(TEXT("TargetDeathblowPipsText"), TEXT("2"), FVector2D(0.5f, 0), FVector2D(-285, 44), FVector2D(1, 0), FLinearColor(0.95f, 0.15f, 0.15f, 1.0f), 22);
+		AddLabel(TEXT("TargetDeathblowPipsText"), TEXT("◆ ◆"), FVector2D(0.5f, 0), FVector2D(-285, 42), FVector2D(1, 0), FLinearColor(0.95f, 0.15f, 0.15f, 1.0f), 22);
+
+		// Screen-projected Lock-On / Deathblow Reticle & Grapple Prompt
+		AddLabel(TEXT("LockOnReticle"), TEXT("◉"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.98f, 0.98f, 1.0f), 24);
+		AddLabel(TEXT("GrappleIndicatorText"), TEXT("◈ [F] GRAPPLE"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.35f, 0.96f, 0.45f, 1.0f), 18);
+
+		// Victory Banner & Bottom-Right Sekiro Controls Legend
+		AddLabel(TEXT("VictoryBannerText"), TEXT("SHINOBI EXECUTION"), FVector2D(0.5f, 0.28f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.96f, 0.78f, 0.26f, 1.0f), 44);
+		AddLabel(TEXT("ControlsLegendText"), TEXT("LMB Attack | RMB Parry/Guard | Hold RMB+LMB Whirlwind | Shift Dodge/Mikiri | Ctrl+LMB Chasing Slice | X/Tab Prosthetic | F Grapple | E Resurrect"), FVector2D(1.0f, 1.0f), FVector2D(-24, -20), FVector2D(1.0f, 1.0f), FLinearColor(0.82f, 0.82f, 0.86f, 0.85f), 12);
 
 		// Center Perilous Kanji Banner & Deathblow Prompt
 		AddLabel(TEXT("PerilousKanjiBanner"), TEXT("危  PERILOUS"), FVector2D(0.5f, 0.35f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.95f, 0.08f, 0.08f, 1.0f), 40);
@@ -1558,10 +1588,10 @@ namespace
 		UMaterialInterface* DarkMat = LoadOrNull<UMaterialInterface>(TEXT("/Game/LevelPrototyping/Materials/MI_PrototypeGrid_TopDark.MI_PrototypeGrid_TopDark"));
 		UMaterialInterface* GrayMat = LoadOrNull<UMaterialInterface>(TEXT("/Game/LevelPrototyping/Materials/MI_PrototypeGrid_Gray.MI_PrototypeGrid_Gray"));
 
-		// Sky, Atmosphere, Fog & Sun
-		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 800), FRotator(-38.0f, -35.0f, 0.0f)))
+		// Dusk Sun Atmosphere, Fog & Sky
+		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 800), FRotator(-28.0f, -45.0f, 0.0f)))
 		{
-			Sun->GetLightComponent()->SetIntensity(8.0f);
+			Sun->GetLightComponent()->SetIntensity(6.5f);
 		}
 		if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 900), FRotator::ZeroRotator))
 		{
@@ -1605,11 +1635,12 @@ namespace
 		SpawnBlock(FVector(0.0f, -1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, GrayMat);
 		SpawnBlock(FVector(0.0f, 1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, GrayMat);
 
-		// Gatehouse Divider Walls (X = 0) leaving 600cm central opening at Y in [-300, 300]
+		// Gatehouse Divider Walls (X = 0) + Torii Arch Lintel leaving 560cm clear central opening at Y in [-280, 280]
 		SpawnBlock(FVector(0.0f, -1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, GrayMat);
 		SpawnBlock(FVector(0.0f, 1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, GrayMat);
 		SpawnBlock(FVector(0.0f, -340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, DarkMat);
 		SpawnBlock(FVector(0.0f, 340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, DarkMat);
+		SpawnBlock(FVector(0.0f, 0.0f, 560.0f), FVector(1.4f, 9.2f, 0.85f), CubeMesh, DarkMat);
 
 		// Elevated Grapple Towers in Courtyard & Boss Arena
 		SpawnBlock(FVector(-450.0f, -850.0f, 240.0f), FVector(1.8f, 1.8f, 5.0f), CylinderMesh, GrayMat);
@@ -1624,7 +1655,8 @@ namespace
 
 		if (DummyBP && DummyBP->GeneratedClass)
 		{
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-680.0f, 0.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
+			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-720.0f, -140.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
+			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-360.0f, 420.0f, 98.0f), FRotator(0.0f, 45.0f, 0.0f));
 		}
 
 		// Boss + Linked Fog-Gate
@@ -1678,6 +1710,8 @@ namespace
 			{ TEXT("Player_Light_2"), TEXT("AM_Player_Light_2") },
 			{ TEXT("Player_Light_3"), TEXT("AM_Player_Light_3") },
 			{ TEXT("Player_Light_4"), TEXT("AM_Player_Light_4") },
+			{ TEXT("Player_SprintSlash"), TEXT("AM_Player_SprintSlash") },
+			{ TEXT("Player_CombatArt_Whirlwind"), TEXT("AM_Player_Whirlwind") },
 			{ TEXT("Player_ChargedThrust"), TEXT("AM_Player_ChargedThrust") },
 			{ TEXT("Player_JumpKick"), TEXT("AM_Player_JumpKick") },
 			{ TEXT("Enemy_Slash_1"), TEXT("AM_Enemy_Slash_1") },
@@ -1762,7 +1796,9 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.35f, 0.15f, 0.12f, 0.14f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
 		{ TEXT("AM_Player_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.35f, 0.18f, 0.14f, 0.16f, EPerilousType::None, true, true, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
 		{ TEXT("AM_Player_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.25f, 0.22f, 0.16f, 0.19f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.30f, 0.30f, 0.24f, 0.28f, EPerilousType::None, true, true, false, false, TEXT("gs_slide_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_SprintSlash"), TEXT("SprintSlash"), TEXT("Player_SprintSlash"), 1.40f, 0.16f, 0.12f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("gs_slide_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Player_Whirlwind"), TEXT("Whirlwind"), TEXT("Player_CombatArt_Whirlwind"), 1.35f, 0.22f, 0.18f, 0.20f, EPerilousType::None, true, false, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.30f, 0.30f, 0.24f, 0.28f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
 		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.30f, 0.14f, 0.10f, 0.12f, EPerilousType::None, true, false, false, false, TEXT("gs_kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
 		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.15f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
 		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.15f, 0.24f, 0.18f, 0.21f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
@@ -1841,6 +1877,8 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 			SetObjectPropertyByName(PlayerCDO, TEXT("HealAction"), CustomActions.FindRef(TEXT("IA_Heal")));
 			SetObjectPropertyByName(PlayerCDO, TEXT("InteractAction"), CustomActions.FindRef(TEXT("IA_Interact")));
 			SetObjectPropertyByName(PlayerCDO, TEXT("ProstheticAction"), CustomActions.FindRef(TEXT("IA_Prosthetic")));
+			SetObjectPropertyByName(PlayerCDO, TEXT("CycleProstheticAction"), CustomActions.FindRef(TEXT("IA_CycleProsthetic")));
+			SetObjectPropertyByName(PlayerCDO, TEXT("CombatArtAction"), CustomActions.FindRef(TEXT("IA_CombatArt")));
 			SetObjectPropertyByName(PlayerCDO, TEXT("GrappleAction"), CustomActions.FindRef(TEXT("IA_Grapple")));
 		}
 		FKismetEditorUtilities::CompileBlueprint(PlayerBP);

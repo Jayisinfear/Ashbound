@@ -47,6 +47,21 @@ protected:
 	TObjectPtr<UTextBlock> TargetDeathblowPipsText;
 
 	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> BossNameplateText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> LockOnReticle;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> GrappleIndicatorText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> VictoryBannerText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> ControlsLegendText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UWidget> PerilousKanjiBanner;
 
 	UPROPERTY(meta = (BindWidgetOptional))
@@ -55,10 +70,15 @@ protected:
 private:
 	TWeakObjectPtr<AAshboundCharacter> CachedPlayer;
 	TWeakObjectPtr<ABossArenaGate> CachedArenaGate;
+	TWeakObjectPtr<AActor> BoundBossActor;
 	double PerilousHideWorldTime = 0.0;
+	double VictoryHideWorldTime = 0.0;
 
 	void CacheAndBindPlayer();
 
 	UFUNCTION()
 	void HandlePerilousTelegraph(EPerilousType PerilousType, AActor* SourceActor);
+
+	UFUNCTION()
+	void HandleBossDefeated(AActor* DeadBoss);
 };

@@ -91,6 +91,12 @@ public:
 	bool TryStartChargedThrust();
 
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartCombatArt();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	void ApplyBriefHitStun(float DurationSec = 1.25f);
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
 	bool TryStartGuard();
 
 	/** Re-enters guard state without recording a fresh deflect press timestamp (when RMB remains held). */
@@ -171,9 +177,11 @@ private:
 	// Attack & warning lifecycle guards
 	uint64 ActionGeneration = 0;
 	uint64 PerilousWarningGeneration = 0;
+	uint64 HitStunGeneration = 0;
 	FTimerHandle FallbackTraceStartHandle;
 	FTimerHandle FallbackTraceEndHandle;
 	FTimerHandle PerilousClearHandle;
+	FTimerHandle HitStunClearHandle;
 
 	// Timers for non-montage action fallbacks & posture break recovery
 	uint64 TimedActionGeneration = 0;

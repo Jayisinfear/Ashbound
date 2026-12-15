@@ -9,6 +9,7 @@
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
+#include "Components/ProstheticComponent.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
@@ -194,6 +195,8 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 		TestNotNull(TEXT("DeathblowAttackerMontage wired"), Feedback->DeathblowAttackerMontage.Get());
 	}
 
+	TestNotNull(TEXT("AM_Player_SprintSlash loads"), LoadObject<UAnimMontage>(nullptr, TEXT("/Game/Ashbound/Animations/Montages/AM_Player_SprintSlash.AM_Player_SprintSlash")));
+	TestNotNull(TEXT("AM_Player_Whirlwind loads"), LoadObject<UAnimMontage>(nullptr, TEXT("/Game/Ashbound/Animations/Montages/AM_Player_Whirlwind.AM_Player_Whirlwind")));
 	UDataTable* AttackTable = AshboundData::LoadCsvTable(GetTransientPackage(), FAttackFrameDataRow::StaticStruct(), TEXT("DT_AttackData.csv"));
 	TestNotNull(TEXT("DT_AttackData.csv loads"), AttackTable);
 	if (AttackTable)
@@ -204,6 +207,8 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 		{
 			TestNotNull(TEXT("Player_Light_1 Montage loads"), Light1->Montage.LoadSynchronous());
 		}
+		TestNotNull(TEXT("Player_SprintSlash row present"), AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Player_SprintSlash"), TEXT("AssetTest"), false));
+		TestNotNull(TEXT("Player_CombatArt_Whirlwind row present"), AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Player_CombatArt_Whirlwind"), TEXT("AssetTest"), false));
 	}
 
 	if (UWorld* ArenaWorld = LoadObject<UWorld>(nullptr, TEXT("/Game/Ashbound/Maps/L_AshboundArena.L_AshboundArena")))
@@ -311,15 +316,40 @@ bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Enemy uses acceleration for AI paths"), Enemy->GetCharacterMovement()->UseAccelerationForPathFollowing());
 	}
 
-	if (Char)
+	if (Char && Char->GetCombatStateComponent() && Enemy && Enemy->GetCombatStateComponent() && Enemy->GetPostureComponent())
 	{
-		Char->Destroy();
+		UCombatStateComponent* PlayerCombat = Char->GetCombatStateComponent();
+		UCombatStateComponent* EnemyCombat = Enemy->GetCombatStateComponent();
+		UPostureComponent* EnemyPosture = Enemy->GetPostureComponent();
+
+		// 4. Combat Art (Whirlwind) & Chasing Slice start cleanly.
+		TestTrue(TEXT("TryStartCombatArt succeeds"), PlayerCombat->TryStartCombatArt());
+		TestTrue(TEXT("Has Attacking tag for Combat Art"), PlayerCombat->HasTag(AshboundTags::Action_Attacking));
+		PlayerCombat->InterruptCurrentAction();
+		TestTrue(TEXT("SprintSlash succeeds"), PlayerCombat->TryStartAttackById(TEXT("Player_SprintSlash")));
+		PlayerCombat->InterruptCurrentAction();
+
+		// 5. Prosthetic cycling & brief hit stun.
+		UProstheticComponent* Prosthetic = Char->FindComponentByClass<UProstheticComponent>();
+		TestNotNull(TEXT("Player has ProstheticComponent"), Prosthetic);
+		if (Prosthetic)
+		{
+			TestEqual(TEXT("Initial prosthetic is Shuriken"), Prosthetic->ActiveProsthetic, EProstheticType::LoadedShuriken);
+			Prosthetic->CycleProsthetic();
+			TestEqual(TEXT("Cycled prosthetic is Firecracker"), Prosthetic->ActiveProsthetic, EProstheticType::ShinobiFirecracker);
+		}
+		TestFalse(TEXT("Enemy starts without Status_HitStun"), EnemyCombat->HasTag(AshboundTags::Status_HitStun));
+		EnemyCombat->ApplyBriefHitStun(0.8f);
+		TestTrue(TEXT("Enemy enters Status_HitStun"), EnemyCombat->HasTag(AshboundTags::Status_HitStun));
+		EnemyCombat->ResetToIdle();
+
+		// 6. Stealth Backstab Deathblow from behind unalerted enemy.
+		Enemy->SetActorRotation(FRotator(0.0f, 180.0f, 0.0f));
+		Char->SetActorLocation(FVector(450.0f, 0.0f, 0.0f));
+		TestTrue(TEXT("Stealth backstab TryStartDeathblow succeeds"), PlayerCombat->TryStartDeathblow(Enemy));
+		TestTrue(TEXT("Enemy posture broken on stealth backstab"), EnemyPosture->IsPostureBroken());
 	}
-	if (Enemy)
-	{
-		Enemy->Destroy();
-	}
-	TestWorld->CleanupWorld();
+
 	TestWorld->DestroyWorld(false);
 	return !HasAnyErrors();
 }

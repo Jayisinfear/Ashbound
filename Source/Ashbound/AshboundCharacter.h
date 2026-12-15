@@ -102,6 +102,12 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Input|Stretch")
 	TObjectPtr<UInputAction> GrappleAction;
 
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> CombatArtAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Stretch")
+	TObjectPtr<UInputAction> CycleProstheticAction;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Tuning")
 	float WalkSpeed = 480.0f;
 
@@ -170,6 +176,8 @@ protected:
 	void OnHealPressed();
 	void OnInteractPressed();
 	void OnProstheticPressed();
+	void OnCycleProstheticPressed();
+	void OnCombatArtPressed();
 	void OnGrapplePressed();
 
 private:

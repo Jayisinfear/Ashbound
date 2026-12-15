@@ -1,7 +1,10 @@
 #include "Components/ProstheticComponent.h"
 #include "Combat/CombatStateComponent.h"
+#include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/AshboundGameplayTags.h"
+#include "NiagaraFunctionLibrary.h"
+#include "Kismet/GameplayStatics.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "DrawDebugHelpers.h"
@@ -70,7 +73,8 @@ bool UProstheticComponent::ExecuteShuriken(AActor* TargetActor)
 	}
 
 	const FVector Start = Owner->GetActorLocation() + FVector(0.0f, 0.0f, 45.0f);
-	const FVector ToTarget = TargetActor ? (TargetActor->GetActorLocation() - Start) : (Owner->GetActorForwardVector() * ShurikenRange);
+	const FVector TargetAim = TargetActor ? (TargetActor->GetActorLocation() + FVector(0.0f, 0.0f, 45.0f)) : (Start + Owner->GetActorForwardVector() * ShurikenRange);
+	const FVector ToTarget = TargetAim - Start;
 	if (ToTarget.IsNearlyZero() || (TargetActor && ToTarget.SizeSquared() > FMath::Square(ShurikenRange)))
 	{
 		return false;
@@ -93,6 +97,20 @@ bool UProstheticComponent::ExecuteShuriken(AActor* TargetActor)
 	{
 		TargetPosture->ApplyHealthDamage(12.0f);
 		TargetPosture->ApplyPostureDamage(18.0f, true);
+		if (const UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
+		{
+			if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
+			{
+				if (Feedback->BlockSparkVFX)
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Feedback->BlockSparkVFX, Hit.ImpactPoint);
+				}
+				if (Feedback->DeflectClangSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->DeflectClangSFX, Hit.ImpactPoint);
+				}
+			}
+		}
 		return true;
 	}
 	return false;
@@ -127,8 +145,25 @@ bool UProstheticComponent::ExecuteFirecracker()
 			}
 			if (UCombatStateComponent* TargetState = HitActor->FindComponentByClass<UCombatStateComponent>())
 			{
-				TargetState->AddStatusTag(AshboundTags::Status_HitStun);
+				TargetState->ApplyBriefHitStun(1.25f);
 				bAffectedAny = true;
+			}
+		}
+	}
+	if (bAffectedAny)
+	{
+		if (const UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
+		{
+			if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
+			{
+				if (Feedback->DeflectSparkVFX)
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Feedback->DeflectSparkVFX, Origin);
+				}
+				if (Feedback->MikiriStompSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->MikiriStompSFX, Origin);
+				}
 			}
 		}
 	}
@@ -162,6 +197,23 @@ bool UProstheticComponent::ExecuteFlameVent()
 				TargetPosture->ApplyHealthDamage(28.0f);
 				TargetPosture->SetBurningState(true);
 				bAffectedAny = true;
+			}
+		}
+	}
+	if (bAffectedAny)
+	{
+		if (const UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
+		{
+			if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
+			{
+				if (Feedback->FleshHitVFX)
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Feedback->FleshHitVFX, Origin);
+				}
+				if (Feedback->PerilousAlertSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->PerilousAlertSFX, Origin);
+				}
 			}
 		}
 	}

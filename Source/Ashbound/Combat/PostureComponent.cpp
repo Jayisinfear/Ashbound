@@ -24,12 +24,24 @@ void UPostureComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (bBurning && GetWorld())
+	{
+		if (BurnEndWorldTime <= 0.0)
+		{
+			BurnEndWorldTime = Now + 4.5;
+		}
+		else if (Now >= BurnEndWorldTime)
+		{
+			bBurning = false;
+			BurnEndWorldTime = 0.0;
+		}
+	}
 	if (bIsDead || bIsPostureBroken || CurrentPosture <= 0.0f)
 	{
 		return;
 	}
 
-	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	if ((Now - LastPostureHitTime) < static_cast<double>(PostureRegenDelaySec))
 	{
 		return;
@@ -187,6 +199,12 @@ bool UPostureComponent::TryConsumeResurrection()
 	return true;
 }
 
+void UPostureComponent::SetBurningState(bool bInBurning)
+{
+	bBurning = bInBurning;
+	BurnEndWorldTime = (bInBurning && GetWorld()) ? (GetWorld()->GetTimeSeconds() + 4.5) : 0.0;
+}
+
 void UPostureComponent::RestoreAll()
 {
 	MaxHealth = FMath::Max(1.0f, MaxHealth);
@@ -199,6 +217,7 @@ void UPostureComponent::RestoreAll()
 	bIsPostureBroken = false;
 	bGuarding = false;
 	bBurning = false;
+	BurnEndWorldTime = 0.0;
 	CurrentHealth = MaxHealth;
 	CurrentPosture = 0.0f;
 	RemainingDeathblowNodes = FMath::Max(1, MaxDeathblowNodes);

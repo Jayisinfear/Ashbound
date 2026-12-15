@@ -3,6 +3,8 @@ Player_Light_1,Player_Light_1,"/Game/Ashbound/Animations/Montages/AM_Player_Ligh
 Player_Light_2,Player_Light_2,"/Game/Ashbound/Animations/Montages/AM_Player_Light_2.AM_Player_Light_2",Combo2,1.35,0.15,0.12,0.14,120,20,18,0,24,30,280,190,0.050,None,True,True,True,False
 Player_Light_3,Player_Light_3,"/Game/Ashbound/Animations/Montages/AM_Player_Light_3.AM_Player_Light_3",Combo3,1.35,0.18,0.14,0.16,135,24,22,0,26,34,300,220,0.055,None,True,True,True,False
 Player_Light_4,Player_Light_4,"/Game/Ashbound/Animations/Montages/AM_Player_Light_4.AM_Player_Light_4",Combo4,1.25,0.22,0.16,0.19,150,30,28,0,32,38,360,260,0.070,None,True,True,True,False
+Player_SprintSlash,Player_SprintSlash,"/Game/Ashbound/Animations/Montages/AM_Player_SprintSlash.AM_Player_SprintSlash",SprintSlash,1.40,0.16,0.12,0.15,280,26,24,4,28,34,300,240,0.060,None,True,True,True,False
+Player_CombatArt_Whirlwind,Player_CombatArt_Whirlwind,"/Game/Ashbound/Animations/Montages/AM_Player_Whirlwind.AM_Player_Whirlwind",Whirlwind,1.35,0.22,0.18,0.20,190,34,42,10,48,30,380,320,0.075,None,True,True,True,True
 Player_ChargedThrust,Player_ChargedThrust,"/Game/Ashbound/Animations/Montages/AM_Player_ChargedThrust.AM_Player_ChargedThrust",Thrust,1.30,0.30,0.24,0.28,220,42,35,8,40,42,400,320,0.075,None,True,True,True,False
 Player_JumpKick,Player_JumpKick,"/Game/Ashbound/Animations/Montages/AM_Player_JumpKick.AM_Player_JumpKick",JumpKick,1.30,0.14,0.10,0.12,90,12,55,0,30,30,250,240,0.070,None,True,True,True,False
 Enemy_Slash_1,Enemy_Slash_1,"/Game/Ashbound/Animations/Montages/AM_Enemy_Slash_1.AM_Enemy_Slash_1",Slash1,1.15,0.26,0.20,0.23,130,24,18,0,26,38,320,240,0.060,None,True,True,True,False

@@ -108,7 +108,7 @@ public:
 	void SetGuardingState(bool bInGuarding) { bGuarding = bInGuarding; }
 
 	UFUNCTION(BlueprintCallable, Category = "Vitals")
-	void SetBurningState(bool bInBurning) { bBurning = bInBurning; }
+	void SetBurningState(bool bInBurning);
 
 private:
 	float CurrentHealth = 100.0f;
@@ -122,6 +122,7 @@ private:
 	bool bGuarding = false;
 	bool bBurning = false;
 	double LastPostureHitTime = -10.0;
+	double BurnEndWorldTime = 0.0;
 
 	void BroadcastVitals();
 };

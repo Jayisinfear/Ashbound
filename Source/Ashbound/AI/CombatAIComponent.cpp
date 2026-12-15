@@ -34,6 +34,32 @@ void UCombatAIComponent::BeginPlay()
 	BaseDecisionIntervalSec = DecisionIntervalSec;
 	bEncounterActivated = !bAwaitEncounterActivation;
 	RngStream.Initialize(RandomSeed);
+
+	if (CombatStateComp)
+	{
+		CombatStateComp->OnCombatHitResolved.AddUniqueDynamic(this, &UCombatAIComponent::HandleOwnHitResolved);
+	}
+}
+
+void UCombatAIComponent::HandleOwnHitResolved(EResolveHitOutcome Outcome, AActor* Attacker, FVector HitLocation)
+{
+	if (!CombatStateComp || !PostureComp || !PostureComp->IsAlive())
+	{
+		return;
+	}
+	if (Outcome == EResolveHitOutcome::Deflected && Attacker && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	{
+		// Signature Sekiro duel cadence: after deflecting player, drop guard and fire a fast riposte.
+		TargetPlayer = Attacker;
+		CombatStateComp->SetCurrentTarget(Attacker);
+		CombatStateComp->StopGuard();
+		AIGuardReleaseTime = 0.0;
+		bPendingCounterRiposte = true;
+		if (GetWorld())
+		{
+			NextDecisionTime = GetWorld()->GetTimeSeconds() + 0.14;
+		}
+	}
 }
 
 void UCombatAIComponent::ActivateEncounter(AActor* TargetActor)
@@ -60,6 +86,10 @@ void UCombatAIComponent::ResetAI()
 {
 	CurrentPhase = 1;
 	bEncounterActivated = !bAwaitEncounterActivation;
+	bPendingCounterRiposte = false;
+	bWasAttackingLastTick = false;
+	LastStartedAttackId = NAME_None;
+	RemainingComboFollowups = 0;
 	LastDummyMoveIndex = -1;
 	DecisionIntervalSec = BaseDecisionIntervalSec;
 	NextDecisionTime = 0.0;
@@ -245,7 +275,14 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 	{
 		return;
 	}
-	if (CombatStateComp->HasTag(AshboundTags::Action_Attacking) || CombatStateComp->HasTag(AshboundTags::Action_Guarding))
+	const bool bIsAttackingNow = CombatStateComp->HasTag(AshboundTags::Action_Attacking);
+	if (bWasAttackingLastTick && !bIsAttackingNow && RemainingComboFollowups > 0 && !bIsFeelGauntletDummy)
+	{
+		NextDecisionTime = Now + 0.10;
+	}
+	bWasAttackingLastTick = bIsAttackingNow;
+
+	if (bIsAttackingNow || CombatStateComp->HasTag(AshboundTags::Action_Guarding))
 	{
 		return;
 	}
@@ -274,6 +311,21 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		return;
 	}
 
+	if (bPendingCounterRiposte)
+	{
+		bPendingCounterRiposte = false;
+		if (Dist <= 300.0f)
+		{
+			const FName RiposteId = bIsFeelGauntletDummy ? TEXT("Enemy_Slash_2") : TEXT("Boss_Combo_2");
+			if (CombatStateComp->TryStartAttackById(RiposteId))
+			{
+				LastStartedAttackId = RiposteId;
+				NextDecisionTime = Now + static_cast<double>(bIsFeelGauntletDummy ? 0.90f : DecisionIntervalSec);
+				return;
+			}
+		}
+	}
+
 	NextDecisionTime = Now + static_cast<double>(bIsFeelGauntletDummy ? RngStream.FRandRange(0.95f, 1.45f) : DecisionIntervalSec);
 
 	bool bPlayerGuarding = false;
@@ -284,12 +336,13 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 
 	if (bIsFeelGauntletDummy)
 	{
-		if (Dist <= 280.0f)
+		if (Dist <= 300.0f)
 		{
 			static const FName DummyMoves[] = {
 				TEXT("Enemy_Slash_1"),
 				TEXT("Enemy_Slash_2"),
 				TEXT("Boss_Combo_1"),
+				TEXT("Boss_PerilousThrust"),
 				TEXT("Boss_Combo_2")
 			};
 			const int32 NextIdx = (LastDummyMoveIndex + 1) % UE_ARRAY_COUNT(DummyMoves);
@@ -301,11 +354,39 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		return;
 	}
 
+	// Boss chained follow-up combos (Phase 1 chains into Boss_Combo_2; Phase 2 adds Perilous finisher).
+	if (RemainingComboFollowups > 0)
+	{
+		if (Dist <= 320.0f)
+		{
+			const int32 FollowupsAfter = RemainingComboFollowups - 1;
+			const FName FollowupId = (CurrentPhase >= 2 && FollowupsAfter == 0)
+				? (RngStream.FRand() < 0.5f ? FName(TEXT("Boss_PerilousSweep")) : FName(TEXT("Boss_PerilousThrust")))
+				: FName(TEXT("Boss_Combo_2"));
+			if (CombatStateComp->TryStartAttackById(FollowupId))
+			{
+				--RemainingComboFollowups;
+				LastStartedAttackId = FollowupId;
+			}
+			return;
+		}
+		RemainingComboFollowups = 0;
+	}
+
 	if (const FBossMoveRow* Chosen = PickWeightedMove(Dist, bPlayerGuarding, Now))
 	{
 		if (CombatStateComp->TryStartAttackById(Chosen->AttackId))
 		{
+			LastStartedAttackId = Chosen->AttackId;
 			MoveCooldownReadyTimes.Add(Chosen->AttackId, Now + static_cast<double>(Chosen->CooldownSec));
+			if (Chosen->AttackId == TEXT("Boss_Combo_1"))
+			{
+				const float ChainChance = (CurrentPhase >= 2) ? 0.80f : 0.55f;
+				if (RngStream.FRand() <= ChainChance)
+				{
+					RemainingComboFollowups = (CurrentPhase >= 2) ? 2 : 1;
+				}
+			}
 		}
 	}
 }

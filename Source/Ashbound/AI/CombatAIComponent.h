@@ -78,12 +78,19 @@ private:
 	FRandomStream RngStream;
 	int32 CurrentPhase = 1;
 	bool bEncounterActivated = true;
+	bool bPendingCounterRiposte = false;
+	bool bWasAttackingLastTick = false;
+	FName LastStartedAttackId = NAME_None;
+	int32 RemainingComboFollowups = 0;
 	int32 LastDummyMoveIndex = -1;
 	float BaseDecisionIntervalSec = 0.45f;
 	double NextDecisionTime = 0.0;
 	double AIGuardReleaseTime = 0.0;
 
 	TMap<FName, double> MoveCooldownReadyTimes;
+
+	UFUNCTION()
+	void HandleOwnHitResolved(EResolveHitOutcome Outcome, AActor* Attacker, FVector HitLocation);
 
 	void AcquireTarget();
 	void UpdateMovementAndAttacks(double Now);
