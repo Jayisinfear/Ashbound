@@ -2,6 +2,13 @@
 
 #include "Misc/AutomationTest.h"
 #include "Combat/AshboundCombatTypes.h"
+#include "Combat/CombatFeedbackDataAsset.h"
+#include "Animation/Skeleton.h"
+#include "Animation/AnimMontage.h"
+#include "Engine/DataTable.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "InputMappingContext.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAshboundResolveHitTest,
@@ -118,6 +125,54 @@ bool FAshboundPostureMathTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Zero HP slows regen to 25%"), LowHpRegen, 5.0f);
 	TestTrue(TEXT("Guarding accelerates regen"), GuardRegen > FullHpRegen);
 	TestEqual(TEXT("Burning halts posture regen"), BurnRegen, 0.0f);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAshboundGeneratedAssetsTest,
+	"Ashbound.Combat.GeneratedAssetsIntegrity",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
+{
+	USkeleton* MannySkel = LoadObject<USkeleton>(nullptr, TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin"));
+	TestNotNull(TEXT("Manny Skeleton loads"), MannySkel);
+	if (MannySkel)
+	{
+		TestNotNull(TEXT("weapon_base socket present"), MannySkel->FindSocket(TEXT("weapon_base")));
+		TestNotNull(TEXT("weapon_tip socket present"), MannySkel->FindSocket(TEXT("weapon_tip")));
+	}
+
+	TestNotNull(TEXT("Katana mesh loads"), LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Ashbound/Meshes/SM_AshboundKatana.SM_AshboundKatana")));
+	TestNotNull(TEXT("IMC_Ashbound loads"), LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Ashbound/Input/IMC_Ashbound.IMC_Ashbound")));
+	TestNotNull(TEXT("ABP_Ashbound class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Animations/ABP_Ashbound.ABP_Ashbound_C")));
+	TestNotNull(TEXT("WBP_AshboundHUD class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/UI/WBP_AshboundHUD.WBP_AshboundHUD_C")));
+	TestNotNull(TEXT("BP_AshboundPlayer class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundPlayer.BP_AshboundPlayer_C")));
+	TestNotNull(TEXT("BP_AshboundDummy class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy.BP_AshboundDummy_C")));
+	TestNotNull(TEXT("BP_AshboundBoss class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundBoss.BP_AshboundBoss_C")));
+	TestNotNull(TEXT("BP_AshboundGameMode class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundGameMode.BP_AshboundGameMode_C")));
+
+	UCombatFeedbackDataAsset* Feedback = LoadObject<UCombatFeedbackDataAsset>(nullptr, TEXT("/Game/Ashbound/Data/DA_CombatFeedback.DA_CombatFeedback"));
+	TestNotNull(TEXT("DA_CombatFeedback loads"), Feedback);
+	if (Feedback)
+	{
+		TestNotNull(TEXT("DeflectClangSFX wired"), Feedback->DeflectClangSFX.Get());
+		TestNotNull(TEXT("DodgeMontage wired"), Feedback->DodgeMontage.Get());
+		TestNotNull(TEXT("DeathblowAttackerMontage wired"), Feedback->DeathblowAttackerMontage.Get());
+	}
+
+	UDataTable* AttackTable = AshboundData::LoadCsvTable(GetTransientPackage(), FAttackFrameDataRow::StaticStruct(), TEXT("DT_AttackData.csv"));
+	TestNotNull(TEXT("DT_AttackData.csv loads"), AttackTable);
+	if (AttackTable)
+	{
+		const FAttackFrameDataRow* Light1 = AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Player_Light_1"), TEXT("AssetTest"), false);
+		TestNotNull(TEXT("Player_Light_1 row present"), Light1);
+		if (Light1)
+		{
+			TestNotNull(TEXT("Player_Light_1 Montage loads"), Light1->Montage.LoadSynchronous());
+		}
+	}
 
 	return true;
 }

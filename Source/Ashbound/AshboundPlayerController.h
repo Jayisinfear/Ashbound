@@ -9,6 +9,7 @@
 
 class UInputMappingContext;
 class UUserWidget;
+class UAshboundHUDWidget;
 
 /**
  *  Basic PlayerController class for a third person game
@@ -19,8 +20,12 @@ class AAshboundPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 	
-protected:
+public:
+	/** Player HUD widget class to spawn automatically on BeginPlay */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
+	TSubclassOf<UAshboundHUDWidget> HUDWidgetClass;
 
+protected:
 	/** Input Mapping Contexts */
 	UPROPERTY(EditAnywhere, Category ="Input|Input Mappings")
 	TArray<UInputMappingContext*> DefaultMappingContexts;
@@ -36,6 +41,9 @@ protected:
 	/** Pointer to the mobile controls widget */
 	UPROPERTY()
 	TObjectPtr<UUserWidget> MobileControlsWidget;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAshboundHUDWidget> ActiveHUDWidget;
 
 	/** If true, the player will use UMG touch controls even if not playing on mobile platforms */
 	UPROPERTY(EditAnywhere, Config, Category = "Input|Touch Controls")

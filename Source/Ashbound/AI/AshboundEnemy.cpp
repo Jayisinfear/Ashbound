@@ -8,6 +8,7 @@
 #include "Animation/AnimInstance.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
 AAshboundEnemy::AAshboundEnemy()
@@ -26,6 +27,10 @@ AAshboundEnemy::AAshboundEnemy()
 	WeaponTraceComp = CreateDefaultSubobject<UWeaponTraceComponent>(TEXT("WeaponTraceComp"));
 	CombatAIComp = CreateDefaultSubobject<UCombatAIComponent>(TEXT("CombatAIComp"));
 	MotionWarpingComp = CreateDefaultSubobject<UMotionWarpingComponent>(TEXT("MotionWarpingComp"));
+
+	KatanaMeshComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("KatanaMeshComp"));
+	KatanaMeshComp->SetupAttachment(GetMesh(), TEXT("weapon_base"));
+	KatanaMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
 void AAshboundEnemy::BeginPlay()

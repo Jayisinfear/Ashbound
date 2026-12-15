@@ -10,6 +10,7 @@ class UPostureComponent;
 class UWeaponTraceComponent;
 class UCombatAIComponent;
 class UMotionWarpingComponent;
+class UStaticMeshComponent;
 
 /**
  * Base Samurai enemy & Feel-Gauntlet training dummy implementing DangerReceiver & ResettableCombatActor.
@@ -30,6 +31,7 @@ public:
 	FORCEINLINE UCombatStateComponent* GetCombatStateComponent() const { return CombatStateComp; }
 	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
 	FORCEINLINE UCombatAIComponent* GetCombatAIComponent() const { return CombatAIComp; }
+	FORCEINLINE UStaticMeshComponent* GetKatanaMeshComponent() const { return KatanaMeshComp; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat")
@@ -46,6 +48,9 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat")
 	TObjectPtr<UMotionWarpingComponent> MotionWarpingComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon")
+	TObjectPtr<UStaticMeshComponent> KatanaMeshComp;
 
 private:
 	FTransform InitialSpawnTransform;

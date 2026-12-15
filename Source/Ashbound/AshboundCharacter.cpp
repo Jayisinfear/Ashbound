@@ -2,6 +2,8 @@
 #include "Engine/LocalPlayer.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/Controller.h"
@@ -64,6 +66,10 @@ AAshboundCharacter::AAshboundCharacter()
 	MotionWarpingComp = CreateDefaultSubobject<UMotionWarpingComponent>(TEXT("MotionWarpingComp"));
 	ProstheticComp = CreateDefaultSubobject<UProstheticComponent>(TEXT("ProstheticComp"));
 	GrappleComp = CreateDefaultSubobject<UGrappleComponent>(TEXT("GrappleComp"));
+
+	KatanaMeshComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("KatanaMeshComp"));
+	KatanaMeshComp->SetupAttachment(GetMesh(), TEXT("weapon_base"));
+	KatanaMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
 
 void AAshboundCharacter::BeginPlay()

@@ -16,6 +16,7 @@ class UInputBufferComponent;
 class UMotionWarpingComponent;
 class UProstheticComponent;
 class UGrappleComponent;
+class UStaticMeshComponent;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
@@ -51,6 +52,9 @@ class ASHBOUND_API AAshboundCharacter : public ACharacter, public IAshboundDange
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Stretch", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UGrappleComponent> GrappleComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> KatanaMeshComp;
 
 protected:
 	UPROPERTY(EditAnywhere, Category = "Input")
@@ -148,6 +152,7 @@ public:
 	FORCEINLINE UCameraComponent* GetFollowCamera() const { return FollowCamera; }
 	FORCEINLINE UCombatStateComponent* GetCombatStateComponent() const { return CombatStateComp; }
 	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
+	FORCEINLINE UStaticMeshComponent* GetKatanaMeshComponent() const { return KatanaMeshComp; }
 
 protected:
 	void Move(const FInputActionValue& Value);

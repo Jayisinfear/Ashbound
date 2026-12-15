@@ -7,12 +7,22 @@
 #include "Engine/LocalPlayer.h"
 #include "InputMappingContext.h"
 #include "Blueprint/UserWidget.h"
+#include "UI/AshboundHUDWidget.h"
 #include "Ashbound.h"
 #include "Widgets/Input/SVirtualJoystick.h"
 
 void AAshboundPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+
+	if (IsLocalPlayerController() && HUDWidgetClass)
+	{
+		ActiveHUDWidget = CreateWidget<UAshboundHUDWidget>(this, HUDWidgetClass);
+		if (ActiveHUDWidget)
+		{
+			ActiveHUDWidget->AddToViewport(0);
+		}
+	}
 
 	// only spawn touch controls on local player controllers
 	if (IsLocalPlayerController() && ShouldUseTouchControls())
