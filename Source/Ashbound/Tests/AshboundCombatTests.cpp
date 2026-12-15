@@ -7,7 +7,9 @@
 #include "Animation/AnimMontage.h"
 #include "Engine/DataTable.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "Components/StaticMeshComponent.h"
 #include "InputMappingContext.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -174,7 +176,32 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 		}
 	}
 
-	return true;
+	if (UWorld* ArenaWorld = LoadObject<UWorld>(nullptr, TEXT("/Game/Ashbound/Maps/L_AshboundArena.L_AshboundArena")))
+	{
+		bool bFoundFloorUnderPlayer = false;
+		if (const ULevel* Persistent = ArenaWorld->PersistentLevel)
+		{
+			for (const AActor* Actor : Persistent->Actors)
+			{
+				if (const AStaticMeshActor* StaticActor = Cast<AStaticMeshActor>(Actor))
+				{
+					const FBox Box = StaticActor->GetComponentsBoundingBox(true);
+					if (Box.IsInsideXY(FVector(-1500.0f, 0.0f, 0.0f)) && Box.IsInsideXY(FVector(-680.0f, 0.0f, 0.0f)) && Box.IsInsideXY(FVector(1050.0f, 0.0f, 0.0f)))
+					{
+						bFoundFloorUnderPlayer = true;
+						break;
+					}
+				}
+			}
+		}
+		TestTrue(TEXT("Arena floor covers PlayerStart, Dummy, and Boss spawns"), bFoundFloorUnderPlayer);
+	}
+	else
+	{
+		AddError(TEXT("L_AshboundArena map failed to load"));
+	}
+
+	return !HasAnyErrors();
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS

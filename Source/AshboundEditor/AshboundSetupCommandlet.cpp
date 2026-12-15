@@ -211,8 +211,11 @@ namespace
 			Socket->RelativeScale = FVector::OneVector;
 		};
 
-		EnsureSocket(TEXT("weapon_base"), TEXT("hand_r"), FVector(2.0f, 6.0f, 0.0f), FRotator(0.0f, 0.0f, 0.0f));
-		EnsureSocket(TEXT("weapon_tip"), TEXT("hand_r"), FVector(2.0f, 6.0f, 102.0f), FRotator(0.0f, 0.0f, 0.0f));
+		const FRotator GripRot(75.0f, 0.0f, 0.0f);
+		const FVector BaseLoc(2.0f, 5.0f, 0.0f);
+		const FVector TipOffset = GripRot.RotateVector(FVector(0.0f, 0.0f, 102.0f));
+		EnsureSocket(TEXT("weapon_base"), TEXT("hand_r"), BaseLoc, GripRot);
+		EnsureSocket(TEXT("weapon_tip"), TEXT("hand_r"), BaseLoc + TipOffset, GripRot);
 
 		Skeleton->MarkPackageDirty();
 		return SavePackageAsset(Skeleton);
@@ -909,13 +912,16 @@ namespace
 			}
 		}
 
-		auto SpawnBlock = [&](const FVector& Loc, const FVector& Scale, UStaticMesh* MeshAsset, UMaterialInterface* Mat)
+		auto SpawnBlock = [&](const FVector& DesiredCenter, const FVector& Scale, UStaticMesh* MeshAsset, UMaterialInterface* Mat)
 		{
 			if (!MeshAsset)
 			{
 				return;
 			}
-			if (AStaticMeshActor* Block = World->SpawnActor<AStaticMeshActor>(Loc, FRotator::ZeroRotator))
+			// Center geometry regardless of whether the mesh pivot is at its corner (SM_Cube) or center (BasicShapes).
+			const FVector MeshCenter = MeshAsset->GetBoundingBox().GetCenter();
+			const FVector SpawnLoc = DesiredCenter - (MeshCenter * Scale);
+			if (AStaticMeshActor* Block = World->SpawnActor<AStaticMeshActor>(SpawnLoc, FRotator::ZeroRotator))
 			{
 				Block->SetMobility(EComponentMobility::Static);
 				Block->GetStaticMeshComponent()->SetStaticMesh(MeshAsset);
@@ -927,7 +933,7 @@ namespace
 			}
 		};
 
-		// Courtyard Floor & Perimeter Walls (with central doorway at X = 0 for BossArenaGate)
+		// Courtyard Floor (X: [-2500..2500], Y: [-2000..2000], Z: [-100..0], top walkable surface at Z=0)
 		SpawnBlock(FVector(0.0f, 0.0f, -50.0f), FVector(50.0f, 40.0f, 1.0f), CubeMesh, DarkMat);
 		SpawnBlock(FVector(-2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, GrayMat);
 		SpawnBlock(FVector(2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, GrayMat);
@@ -947,22 +953,22 @@ namespace
 		World->SpawnActor<AGrapplePoint>(FVector(650.0f, 850.0f, 510.0f), FRotator::ZeroRotator);
 
 		// Player Start + Sculptor's Idol (with shrine marker) + Feel Gauntlet Dummy
-		World->SpawnActor<APlayerStart>(FVector(-1500.0f, 0.0f, 100.0f), FRotator::ZeroRotator);
+		World->SpawnActor<APlayerStart>(FVector(-1500.0f, 0.0f, 102.0f), FRotator::ZeroRotator);
 		World->SpawnActor<ASculptorsIdol>(FVector(-1200.0f, -350.0f, 0.0f), FRotator::ZeroRotator);
-		SpawnBlock(FVector(-1200.0f, -350.0f, 60.0f), FVector(0.8f, 0.8f, 1.4f), CylinderMesh, GrayMat);
+		SpawnBlock(FVector(-1200.0f, -350.0f, 60.0f), FVector(0.8f, 0.8f, 1.2f), CylinderMesh, GrayMat);
 
 		if (DummyBP && DummyBP->GeneratedClass)
 		{
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-680.0f, 0.0f, 100.0f), FRotator(0.0f, 180.0f, 0.0f));
+			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-680.0f, 0.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
 		}
 
 		// Boss + Linked Fog-Gate
 		AAshboundBossCharacter* SpawnedBoss = nullptr;
 		if (BossBP && BossBP->GeneratedClass)
 		{
-			SpawnedBoss = World->SpawnActor<AAshboundBossCharacter>(BossBP->GeneratedClass, FVector(1050.0f, 0.0f, 100.0f), FRotator(0.0f, 180.0f, 0.0f));
+			SpawnedBoss = World->SpawnActor<AAshboundBossCharacter>(BossBP->GeneratedClass, FVector(1050.0f, 0.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
 		}
-		if (ABossArenaGate* Gate = World->SpawnActor<ABossArenaGate>(FVector(0.0f, 0.0f, 100.0f), FRotator::ZeroRotator))
+		if (ABossArenaGate* Gate = World->SpawnActor<ABossArenaGate>(FVector(0.0f, 0.0f, 180.0f), FRotator::ZeroRotator))
 		{
 			Gate->SetLinkedBoss(SpawnedBoss);
 		}
