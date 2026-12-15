@@ -1,0 +1,22 @@
+# Unreal Engine generated/cache folders
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Build/
+
+# IDE & build artifacts
+.vs/
+.vscode/
+*.sln
+*.vcxproj
+*.vcxproj.*
+*.opensdf
+*.sdf
+*.suo
+*.VC.db
+*.VC.opendb
+*.code-workspace
+
+# Raw source art packs (stored outside Content/)
+SourceArt/
