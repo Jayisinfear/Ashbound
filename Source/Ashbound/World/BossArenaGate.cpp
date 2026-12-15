@@ -1,28 +1,51 @@
 #include "World/BossArenaGate.h"
 #include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "AI/AshboundBossCharacter.h"
+#include "AI/CombatAIComponent.h"
 #include "Combat/PostureComponent.h"
 #include "AshboundCharacter.h"
+#include "UObject/ConstructorHelpers.h"
 
 ABossArenaGate::ABossArenaGate()
 {
 	PrimaryActorTick.bCanEverTick = false;
 
-	EntryTrigger = CreateDefaultSubobject<UBoxComponent>(TEXT("EntryTrigger"));
-	EntryTrigger->SetBoxExtent(FVector(100.0f, 300.0f, 200.0f));
-	EntryTrigger->SetCollisionProfileName(TEXT("Trigger"));
-	RootComponent = EntryTrigger;
-
 	FogBlocker = CreateDefaultSubobject<UBoxComponent>(TEXT("FogBlocker"));
-	FogBlocker->SetupAttachment(RootComponent);
-	FogBlocker->SetBoxExtent(FVector(30.0f, 300.0f, 220.0f));
+	FogBlocker->SetBoxExtent(FVector(25.0f, 320.0f, 220.0f));
 	FogBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	FogBlocker->SetCollisionResponseToAllChannels(ECR_Block);
+	RootComponent = FogBlocker;
+
+	// Place trigger strictly inside the boss arena (+X side: [160..400]) so player's 42cm capsule clears FogBlocker ([-25..+25]) before sealing.
+	EntryTrigger = CreateDefaultSubobject<UBoxComponent>(TEXT("EntryTrigger"));
+	EntryTrigger->SetupAttachment(RootComponent);
+	EntryTrigger->SetRelativeLocation(FVector(280.0f, 0.0f, 0.0f));
+	EntryTrigger->SetBoxExtent(FVector(120.0f, 340.0f, 220.0f));
+	EntryTrigger->SetCollisionProfileName(TEXT("Trigger"));
+
+	FogWallMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("FogWallMesh"));
+	FogWallMesh->SetupAttachment(RootComponent);
+	FogWallMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	FogWallMesh->SetRelativeScale3D(FVector(0.25f, 6.2f, 4.4f));
+	FogWallMesh->SetVisibility(false);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMeshFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (CubeMeshFinder.Succeeded())
+	{
+		FogWallMesh->SetStaticMesh(CubeMeshFinder.Object);
+	}
 }
 
 void ABossArenaGate::BeginPlay()
 {
 	Super::BeginPlay();
+
+	bEncounterActive = false;
+	FogBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (FogWallMesh)
+	{
+		FogWallMesh->SetVisibility(false);
+	}
 
 	EntryTrigger->OnComponentBeginOverlap.AddDynamic(this, &ABossArenaGate::OnEntryBeginOverlap);
 	SetLinkedBoss(LinkedBoss);
@@ -51,14 +74,25 @@ void ABossArenaGate::OnEntryBeginOverlap(
 	bool bFromSweep,
 	const FHitResult& SweepResult)
 {
-	if (bEncounterActive || !Cast<AAshboundCharacter>(OtherActor))
+	AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(OtherActor);
+	if (bEncounterActive || !PlayerChar || !PlayerChar->IsPlayerControlled())
 	{
 		return;
 	}
 	if (LinkedBoss && LinkedBoss->GetPostureComponent() && LinkedBoss->GetPostureComponent()->IsAlive())
 	{
+		UCombatAIComponent* BossAI = LinkedBoss->GetCombatAIComponent();
+		if (!BossAI)
+		{
+			return;
+		}
 		bEncounterActive = true;
 		FogBlocker->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		if (FogWallMesh)
+		{
+			FogWallMesh->SetVisibility(true);
+		}
+		BossAI->ActivateEncounter(PlayerChar);
 	}
 }
 
@@ -66,10 +100,18 @@ void ABossArenaGate::HandleBossDied(AActor* DeadBoss)
 {
 	bEncounterActive = false;
 	FogBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (FogWallMesh)
+	{
+		FogWallMesh->SetVisibility(false);
+	}
 }
 
 void ABossArenaGate::ResetCombatActor_Implementation()
 {
 	bEncounterActive = false;
 	FogBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (FogWallMesh)
+	{
+		FogWallMesh->SetVisibility(false);
+	}
 }

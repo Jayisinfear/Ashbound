@@ -9,6 +9,7 @@ class UProgressBar;
 class UTextBlock;
 class UWidget;
 class AAshboundCharacter;
+class ABossArenaGate;
 
 /**
  * C++ HUD base class with BindWidgetOptional slots for Player/Boss HP, Posture, Gourd, Emblems, and Perilous alerts.
@@ -53,6 +54,7 @@ protected:
 
 private:
 	TWeakObjectPtr<AAshboundCharacter> CachedPlayer;
+	TWeakObjectPtr<ABossArenaGate> CachedArenaGate;
 	double PerilousHideWorldTime = 0.0;
 
 	void CacheAndBindPlayer();

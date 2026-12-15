@@ -6,6 +6,7 @@
 #include "BossArenaGate.generated.h"
 
 class UBoxComponent;
+class UStaticMeshComponent;
 class AAshboundBossCharacter;
 
 /**
@@ -28,12 +29,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "BossArena")
 	void SetLinkedBoss(AAshboundBossCharacter* NewBoss);
 
+	UFUNCTION(BlueprintPure, Category = "BossArena")
+	bool IsEncounterActive() const { return bEncounterActive; }
+
 private:
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UBoxComponent> FogBlocker;
+
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UBoxComponent> EntryTrigger;
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
-	TObjectPtr<UBoxComponent> FogBlocker;
+	TObjectPtr<UStaticMeshComponent> FogWallMesh;
 
 	bool bEncounterActive = false;
 

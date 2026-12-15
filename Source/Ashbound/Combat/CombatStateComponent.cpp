@@ -5,6 +5,7 @@
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatDebugSubsystem.h"
 #include "Combat/AshboundGameplayTags.h"
+#include "Combat/AshboundCombatInterfaces.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -136,8 +137,8 @@ void UCombatStateComponent::PrepareActionTransition()
 	{
 		WeaponTraceComp->EndSwingTrace();
 	}
-	// Stop any prior montage after incrementing ActionGeneration so old end delegates no-op cleanly.
-	StopAllOwnerMontages(0.06f);
+	// Stop any prior montage with a smooth cubic blend instead of a jarring snap.
+	StopAllOwnerMontages(0.12f);
 }
 
 void UCombatStateComponent::RestoreDodgeFriction()
@@ -432,6 +433,12 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		return false;
 	}
 	ApplyAttackLunge(Row->LungeDistance);
+	if (Row->PerilousType != EPerilousType::None && CurrentTarget.IsValid() &&
+		CurrentTarget->GetClass()->ImplementsInterface(UAshboundDangerReceiver::StaticClass()))
+	{
+		const FVector Origin = OwnerCharacter ? OwnerCharacter->GetActorLocation() : FVector::ZeroVector;
+		IAshboundDangerReceiver::Execute_NotifyDanger(CurrentTarget.Get(), Origin, GetOwner(), Row->PerilousType);
+	}
 	return true;
 }
 
@@ -1061,14 +1068,21 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 				}
 			}
 		}
-		else if (Res.Outcome == EResolveHitOutcome::Deflected && OwnerCharacter && FeedbackData)
+		else if (Res.Outcome == EResolveHitOutcome::Deflected || Res.Outcome == EResolveHitOutcome::MikiriCountered)
 		{
-			UAnimMontage* ParryAnim = FeedbackData->ParrySuccessMontage ? FeedbackData->ParrySuccessMontage.Get() : FeedbackData->DeflectRecoilMontage.Get();
-			if (ParryAnim)
+			if (Res.Outcome == EResolveHitOutcome::MikiriCountered)
 			{
-				if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+				InterruptCurrentAction();
+			}
+			if (OwnerCharacter && FeedbackData)
+			{
+				UAnimMontage* ParryAnim = FeedbackData->ParrySuccessMontage ? FeedbackData->ParrySuccessMontage.Get() : FeedbackData->DeflectRecoilMontage.Get();
+				if (ParryAnim)
 				{
-					AnimInst->Montage_Play(ParryAnim, 1.15f);
+					if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+					{
+						AnimInst->Montage_Play(ParryAnim, 1.15f);
+					}
 				}
 			}
 		}

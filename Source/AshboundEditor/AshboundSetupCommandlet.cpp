@@ -93,6 +93,7 @@
 #include "ObjectTools.h"
 #include "RetargetEditor/IKRetargetBatchOperation.h"
 #include "RetargetEditor/IKRetargeterController.h"
+#include "Retargeter/RetargetOps/PelvisMotionOp.h"
 #include "Retargeter/IKRetargeter.h"
 #include "Rig/IKRigDefinition.h"
 #include "RigEditor/IKRigController.h"
@@ -253,10 +254,13 @@ namespace
 		const FPolygonGroupID PG = MeshDesc.CreatePolygonGroup();
 		Attrs.GetPolygonGroupMaterialSlotNames()[PG] = TEXT("KatanaSteel");
 
-		// Sleek Katana oriented along +Z (matches weapon_base -> weapon_tip socket)
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-1.3f, -1.6f, -22.0f), FVector3f(1.3f, 1.6f, 0.0f));   // Tsuka hilt
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-4.2f, -4.2f, 0.0f), FVector3f(4.2f, 4.2f, 1.4f));      // Tsuba guard
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.45f, -1.35f, 1.4f), FVector3f(0.45f, 1.35f, 102.0f)); // Blade
+		// Sleek curved Katana silhouette oriented along +Z (matches weapon_base -> weapon_tip socket)
+		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-1.2f, -1.5f, -24.0f), FVector3f(1.2f, 1.5f, 0.0f));    // Tsuka hilt
+		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-4.4f, -4.4f, 0.0f), FVector3f(4.4f, 4.4f, 1.5f));       // Tsuba guard
+		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.42f, -1.35f, 1.5f), FVector3f(0.42f, 1.35f, 38.0f));  // Base blade
+		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.40f, -1.05f, 38.0f), FVector3f(0.40f, 1.55f, 72.0f)); // Mid curved blade
+		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.32f, -0.55f, 72.0f), FVector3f(0.32f, 1.70f, 96.0f)); // Upper curved blade
+		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.22f, 0.05f, 96.0f), FVector3f(0.22f, 1.45f, 105.0f)); // Kissaki tip
 
 		TArray<const FMeshDescription*> Descs = { &MeshDesc };
 		Mesh->GetStaticMaterials().Reset();
@@ -374,7 +378,7 @@ namespace
 
 		const float RootDrift = CheckBoneDrift(TEXT("root"));
 		const float PelvisDrift = CheckBoneDrift(TEXT("pelvis"));
-		return (RootDrift < 35.0f) && (PelvisDrift < 40.0f);
+		return Seq->bForceRootLock ? (PelvisDrift < 45.0f) : ((RootDrift < 35.0f) && (PelvisDrift < 40.0f));
 	}
 
 	void ImportAndRetargetSinglePack(
@@ -413,6 +417,13 @@ namespace
 					if (MannyMesh && Seq->GetSkeleton() != MannyMesh->GetSkeleton())
 					{
 						continue;
+					}
+					if (Seq->bEnableRootMotion || !Seq->bForceRootLock)
+					{
+						Seq->bEnableRootMotion = false;
+						Seq->bForceRootLock = true;
+						Seq->PostEditChange();
+						SavePackageAsset(Seq);
 					}
 					const FString Normalized = NormalizeClipKey(Seq->GetName());
 					const FString MapKey = Normalized.StartsWith(KeyPrefix) ? Normalized : (KeyPrefix + Normalized);
@@ -557,6 +568,17 @@ namespace
 		RtgCtrl->RemoveAllOps();
 		RtgCtrl->AddDefaultOps();
 		RtgCtrl->AutoMapChains(EAutoMapChainType::Fuzzy, true);
+		RtgCtrl->AutoAlignAllBones(ERetargetSourceOrTarget::Source, ERetargetAutoAlignMethod::ChainToChain);
+		for (int32 OpIdx = 0; OpIdx < RtgCtrl->GetNumRetargetOps(); ++OpIdx)
+		{
+			if (UIKRetargetPelvisMotionController* PelvisCtrl = Cast<UIKRetargetPelvisMotionController>(RtgCtrl->GetOpController(OpIdx)))
+			{
+				FIKRetargetPelvisMotionOpSettings PelvisSettings = PelvisCtrl->GetSettings();
+				PelvisSettings.ScaleHorizontal = 0.0;
+				PelvisSettings.AffectIKHorizontal = 0.0;
+				PelvisCtrl->SetSettings(PelvisSettings);
+			}
+		}
 		FAssetRegistryModule::AssetCreated(Retargeter);
 		SavePackageAsset(Retargeter);
 
@@ -577,6 +599,9 @@ namespace
 			{
 				if (UAnimSequence* RetSeq = Cast<UAnimSequence>(Res.RetargetedAsset.GetAsset()))
 				{
+					RetSeq->bEnableRootMotion = false;
+					RetSeq->bForceRootLock = true;
+					RetSeq->PostEditChange();
 					SavePackageAsset(RetSeq);
 					const FString Normalized = NormalizeClipKey(RetSeq->GetName());
 					const FString MapKey = Normalized.StartsWith(KeyPrefix) ? Normalized : (KeyPrefix + Normalized);
@@ -661,13 +686,6 @@ namespace
 				return RetargetedAnims.FindRef(Key);
 			}
 		}
-		for (const FString& Key : SortedKeys)
-		{
-			if (Key.Contains(ClipKey, ESearchCase::IgnoreCase))
-			{
-				return RetargetedAnims.FindRef(Key);
-			}
-		}
 		return nullptr;
 	}
 
@@ -714,6 +732,16 @@ namespace
 		UBlendSpace* BlendSpace = LoadOrNull<UBlendSpace>(BSPkgPath + TEXT(".BS_Ashbound_SwordLocomotion"));
 		if (!BlendSpace)
 		{
+			UPackage* Pkg = PreparePackage(BSPkgPath);
+			UBlendSpaceFactoryNew* Factory = NewObject<UBlendSpaceFactoryNew>();
+			Factory->TargetSkeleton = MannySkeleton;
+			Factory->PreviewSkeletalMesh = MannyMesh;
+			BlendSpace = Cast<UBlendSpace>(Factory->FactoryCreateNew(UBlendSpace::StaticClass(), Pkg, TEXT("BS_Ashbound_SwordLocomotion"), RF_Public | RF_Standalone, nullptr, GWarn));
+		}
+		if (BlendSpace && BlendSpace->GetSkeleton() != MannySkeleton)
+		{
+			BlendSpace->ClearFlags(RF_Public | RF_Standalone);
+			BlendSpace->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
 			UPackage* Pkg = PreparePackage(BSPkgPath);
 			UBlendSpaceFactoryNew* Factory = NewObject<UBlendSpaceFactoryNew>();
 			Factory->TargetSkeleton = MannySkeleton;
@@ -882,6 +910,11 @@ namespace
 		}
 
 		const FString PkgPath = TEXT("/Game/Ashbound/Animations/Montages") / Spec.MontageName;
+		if (UAnimMontage* OldMontage = LoadOrNull<UAnimMontage>(PkgPath + TEXT(".") + Spec.MontageName))
+		{
+			OldMontage->ClearFlags(RF_Public | RF_Standalone);
+			OldMontage->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+		}
 		UPackage* Pkg = PreparePackage(PkgPath);
 
 		UAnimMontageFactory* Factory = NewObject<UAnimMontageFactory>();
@@ -905,14 +938,20 @@ namespace
 			Montage->SlotAnimTracks[0].SlotName = TEXT("DefaultSlot");
 		}
 		Montage->RateScale = Spec.PlayRate;
+		Montage->BlendIn.SetBlendTime(0.08f);
+		Montage->BlendIn.SetBlendOption(EAlphaBlendOption::Cubic);
+		Montage->BlendOut.SetBlendTime(0.18f);
+		Montage->BlendOut.SetBlendOption(EAlphaBlendOption::Cubic);
+		Montage->bEnableAutoBlendOut = true;
 
 		const float AnimLen = FMath::Max(0.35f, Montage->GetPlayLength());
+		const float MaxNotifyTime = FMath::Max(0.02f, AnimLen - 0.05f);
 		auto AddNotifyState = [&](UAnimNotifyState* StateObj, float StartTime, float Duration)
 		{
 			FAnimNotifyEvent& Ev = Montage->Notifies.AddDefaulted_GetRef();
 			Ev.NotifyName = FName(*StateObj->GetClass()->GetName());
 			Ev.Link(Montage, StartTime);
-			Ev.SetTime(FMath::Clamp(StartTime, 0.01f, AnimLen - 0.05f));
+			Ev.SetTime(FMath::Clamp(StartTime, 0.01f, MaxNotifyTime));
 			Ev.SetDuration(FMath::Clamp(Duration, 0.04f, FMath::Max(0.05f, AnimLen - Ev.GetTime())));
 			Ev.NotifyStateClass = StateObj;
 		};
@@ -922,7 +961,7 @@ namespace
 			FAnimNotifyEvent& Ev = Montage->Notifies.AddDefaulted_GetRef();
 			Ev.NotifyName = FName(*NotifyObj->GetClass()->GetName());
 			Ev.Link(Montage, Time);
-			Ev.SetTime(FMath::Clamp(Time, 0.01f, AnimLen - 0.02f));
+			Ev.SetTime(FMath::Clamp(Time, 0.01f, FMath::Max(0.02f, AnimLen - 0.02f)));
 			Ev.Notify = NotifyObj;
 		};
 
@@ -1719,28 +1758,28 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 
 	// Create 22 Montages with Ashbound Notifies (preferring Two-Handed Great Sword / Sword & Shield Mixamo clips)
 	const TArray<FMontageBuildSpec> MontageSpecs = {
-		{ TEXT("AM_Player_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.15f, 0.16f, 0.14f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("gs_slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.15f, 0.15f, 0.12f, 0.14f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Player_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.10f, 0.18f, 0.14f, 0.16f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Player_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.05f, 0.22f, 0.16f, 0.19f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.10f, 0.34f, 0.26f, 0.30f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.10f, 0.14f, 0.10f, 0.12f, EPerilousType::None, true, false, false, false, TEXT("gs_kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
-		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.05f, 0.28f, 0.22f, 0.25f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.05f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("ss_attack__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.10f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("gs_slide_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.15f, 0.20f, 0.16f, 0.18f, EPerilousType::None, true, false, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 0.95f, 0.52f, 0.42f, 0.48f, EPerilousType::None, true, false, false, false, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 1.05f, 0.45f, 0.35f, 0.40f, EPerilousType::Thrust, true, false, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.00f, 0.48f, 0.30f, 0.42f, EPerilousType::Sweep, true, false, false, false, TEXT("ss_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Dodge"), NAME_None, NAME_None, 1.30f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, true, false, TEXT(""), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash") },
-		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_power_up"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
-		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
-		{ TEXT("AM_DeflectRecoil"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_blocking"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01") },
-		{ TEXT("AM_ParrySuccess"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_block__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.90f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__4_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
-		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.05f, 0.20f, 0.15f, 0.18f, EPerilousType::None, false, false, false, true, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_death__2_"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
-		{ TEXT("AM_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_death"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") }
+		{ TEXT("AM_Player_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.35f, 0.16f, 0.14f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("gs_slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.35f, 0.15f, 0.12f, 0.14f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Player_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.35f, 0.18f, 0.14f, 0.16f, EPerilousType::None, true, true, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Player_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.25f, 0.22f, 0.16f, 0.19f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.30f, 0.30f, 0.24f, 0.28f, EPerilousType::None, true, true, false, false, TEXT("gs_slide_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.30f, 0.14f, 0.10f, 0.12f, EPerilousType::None, true, false, false, false, TEXT("gs_kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
+		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.15f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.15f, 0.24f, 0.18f, 0.21f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.20f, 0.24f, 0.18f, 0.21f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.25f, 0.20f, 0.16f, 0.18f, EPerilousType::None, true, false, false, false, TEXT("ss_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 1.05f, 0.50f, 0.40f, 0.46f, EPerilousType::None, true, false, false, false, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 1.15f, 0.45f, 0.35f, 0.40f, EPerilousType::Thrust, true, false, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.10f, 0.48f, 0.30f, 0.42f, EPerilousType::Sweep, true, false, false, false, TEXT("ss_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Dodge"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, true, false, TEXT(""), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash") },
+		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.30f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_power_up"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
+		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
+		{ TEXT("AM_DeflectRecoil"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__2_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01") },
+		{ TEXT("AM_ParrySuccess"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_blocking__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.95f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__4_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
+		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.20f, 0.20f, 0.15f, 0.18f, EPerilousType::None, false, false, false, true, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death__2_"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
+		{ TEXT("AM_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") }
 	};
 
 	TMap<FString, UAnimMontage*> CreatedMontages;

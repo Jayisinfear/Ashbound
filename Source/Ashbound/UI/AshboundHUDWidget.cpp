@@ -1,10 +1,13 @@
 #include "UI/AshboundHUDWidget.h"
 #include "AshboundCharacter.h"
+#include "AI/AshboundBossCharacter.h"
+#include "World/BossArenaGate.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Components/ProstheticComponent.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
+#include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
 
 void UAshboundHUDWidget::NativeConstruct()
@@ -57,15 +60,38 @@ void UAshboundHUDWidget::CacheAndBindPlayer()
 	{
 		CachedPlayer->GetCombatStateComponent()->OnPerilousTelegraph.AddUniqueDynamic(this, &UAshboundHUDWidget::HandlePerilousTelegraph);
 	}
+	if (!CachedArenaGate.IsValid() && GetWorld())
+	{
+		CachedArenaGate = Cast<ABossArenaGate>(UGameplayStatics::GetActorOfClass(GetWorld(), ABossArenaGate::StaticClass()));
+	}
 }
 
 void UAshboundHUDWidget::HandlePerilousTelegraph(EPerilousType PerilousType, AActor* SourceActor)
 {
-	if (PerilousKanjiBanner && GetWorld())
+	if (!PerilousKanjiBanner || !GetWorld())
 	{
-		PerilousKanjiBanner->SetVisibility(ESlateVisibility::HitTestInvisible);
-		PerilousHideWorldTime = GetWorld()->GetTimeSeconds() + 0.75;
+		return;
 	}
+
+	FString Label;
+	switch (PerilousType)
+	{
+	case EPerilousType::Thrust:
+		Label = TEXT("危  PERILOUS THRUST  [SHIFT] MIKIRI");
+		break;
+	case EPerilousType::Sweep:
+		Label = TEXT("危  PERILOUS SWEEP  [SPACE] JUMP");
+		break;
+	default:
+		return;
+	}
+
+	if (UTextBlock* KanjiText = Cast<UTextBlock>(PerilousKanjiBanner))
+	{
+		KanjiText->SetText(FText::FromString(Label));
+	}
+	PerilousKanjiBanner->SetVisibility(ESlateVisibility::HitTestInvisible);
+	PerilousHideWorldTime = GetWorld()->GetTimeSeconds() + 0.85;
 }
 
 void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
@@ -73,6 +99,10 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
 	CacheAndBindPlayer();
+	if (PerilousKanjiBanner && GetWorld() && GetWorld()->GetTimeSeconds() >= PerilousHideWorldTime)
+	{
+		PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
+	}
 	if (!CachedPlayer.IsValid())
 	{
 		return;
@@ -103,6 +133,10 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	}
 
 	const AActor* Target = CachedPlayer->GetLockedTarget();
+	if (!Target && CachedArenaGate.IsValid() && CachedArenaGate->IsEncounterActive() && CachedArenaGate->LinkedBoss)
+	{
+		Target = CachedArenaGate->LinkedBoss.Get();
+	}
 	const UPostureComponent* TargetPosture = Target ? Target->FindComponentByClass<UPostureComponent>() : nullptr;
 	const bool bHasTarget = TargetPosture && TargetPosture->IsAlive();
 
@@ -157,9 +191,5 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		{
 			DeathblowPrompt->SetVisibility(ESlateVisibility::Collapsed);
 		}
-	}
-	if (PerilousKanjiBanner && GetWorld() && GetWorld()->GetTimeSeconds() >= PerilousHideWorldTime)
-	{
-		PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
 	}
 }

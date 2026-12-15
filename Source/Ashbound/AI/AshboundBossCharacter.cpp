@@ -14,6 +14,7 @@ AAshboundBossCharacter::AAshboundBossCharacter()
 	if (CombatAIComp)
 	{
 		CombatAIComp->bIsFeelGauntletDummy = false;
+		CombatAIComp->bAwaitEncounterActivation = true;
 		CombatAIComp->DeflectReactionChance = 0.60f;
 		CombatAIComp->BlockReactionChance = 0.25f;
 		CombatAIComp->DecisionIntervalSec = 0.35f;

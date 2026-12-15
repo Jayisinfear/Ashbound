@@ -32,12 +32,35 @@ void UCombatAIComponent::BeginPlay()
 	}
 
 	BaseDecisionIntervalSec = DecisionIntervalSec;
+	bEncounterActivated = !bAwaitEncounterActivation;
 	RngStream.Initialize(RandomSeed);
+}
+
+void UCombatAIComponent::ActivateEncounter(AActor* TargetActor)
+{
+	if (!TargetActor)
+	{
+		return;
+	}
+	const UPostureComponent* TargetPosture = TargetActor->FindComponentByClass<UPostureComponent>();
+	if (!TargetPosture || !TargetPosture->IsAlive())
+	{
+		return;
+	}
+
+	bEncounterActivated = true;
+	TargetPlayer = TargetActor;
+	if (CombatStateComp)
+	{
+		CombatStateComp->SetCurrentTarget(TargetActor);
+	}
 }
 
 void UCombatAIComponent::ResetAI()
 {
 	CurrentPhase = 1;
+	bEncounterActivated = !bAwaitEncounterActivation;
+	LastDummyMoveIndex = -1;
 	DecisionIntervalSec = BaseDecisionIntervalSec;
 	NextDecisionTime = 0.0;
 	AIGuardReleaseTime = 0.0;
@@ -73,6 +96,15 @@ void UCombatAIComponent::AcquireTarget()
 		const float Dist = FVector::Dist(PlayerPawn->GetActorLocation(), Owner->GetActorLocation());
 		if (PlayerPosture && PlayerPosture->IsAlive() && Dist <= AggroRange)
 		{
+			if (!bEncounterActivated)
+			{
+				// Boss waits cleanly inside arena until Fog Gate triggers or player is well inside (> +80cm).
+				if (PlayerPawn->GetActorLocation().X <= 80.0f)
+				{
+					return;
+				}
+				bEncounterActivated = true;
+			}
 			TargetPlayer = PlayerPawn;
 			if (CombatStateComp)
 			{
@@ -242,7 +274,7 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		return;
 	}
 
-	NextDecisionTime = Now + static_cast<double>(bIsFeelGauntletDummy ? 1.6f : DecisionIntervalSec);
+	NextDecisionTime = Now + static_cast<double>(bIsFeelGauntletDummy ? RngStream.FRandRange(0.95f, 1.45f) : DecisionIntervalSec);
 
 	bool bPlayerGuarding = false;
 	if (const UCombatStateComponent* PlayerState = TargetPlayer->FindComponentByClass<UCombatStateComponent>())
@@ -252,9 +284,19 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 
 	if (bIsFeelGauntletDummy)
 	{
-		if (Dist <= 260.0f)
+		if (Dist <= 280.0f)
 		{
-			CombatStateComp->TryStartAttackById(TEXT("Enemy_Slash_1"));
+			static const FName DummyMoves[] = {
+				TEXT("Enemy_Slash_1"),
+				TEXT("Enemy_Slash_2"),
+				TEXT("Boss_Combo_1"),
+				TEXT("Boss_Combo_2")
+			};
+			const int32 NextIdx = (LastDummyMoveIndex + 1) % UE_ARRAY_COUNT(DummyMoves);
+			if (CombatStateComp->TryStartAttackById(DummyMoves[NextIdx]))
+			{
+				LastDummyMoveIndex = NextIdx;
+			}
 		}
 		return;
 	}

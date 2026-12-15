@@ -32,6 +32,9 @@ public:
 	bool bIsFeelGauntletDummy = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
+	bool bAwaitEncounterActivation = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
 	float AggroRange = 1400.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
@@ -59,6 +62,9 @@ public:
 	void OnIncomingDanger(AActor* DangerSource, EPerilousType PerilousType);
 
 	UFUNCTION(BlueprintCallable, Category = "AI|State")
+	void ActivateEncounter(AActor* TargetActor);
+
+	UFUNCTION(BlueprintCallable, Category = "AI|State")
 	void ResetAI();
 
 private:
@@ -71,6 +77,8 @@ private:
 	TWeakObjectPtr<AActor> TargetPlayer;
 	FRandomStream RngStream;
 	int32 CurrentPhase = 1;
+	bool bEncounterActivated = true;
+	int32 LastDummyMoveIndex = -1;
 	float BaseDecisionIntervalSec = 0.45f;
 	double NextDecisionTime = 0.0;
 	double AIGuardReleaseTime = 0.0;
