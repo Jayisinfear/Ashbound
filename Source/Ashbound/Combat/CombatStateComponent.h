@@ -30,6 +30,7 @@ public:
 	UCombatStateComponent();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 	/** Optional DataTable asset override; if null, loads Data/DT_AttackData.csv at BeginPlay. */
@@ -92,8 +93,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
 	bool TryStartGuard();
 
+	/** Re-enters guard state without recording a fresh deflect press timestamp (when RMB remains held). */
+	void TryResumeHeldGuard();
+
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
 	void StopGuard();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	void InterruptCurrentAction();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	void NotifyResurrected();
 
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
 	bool TryStartDodge(FVector DodgeWorldDir);
@@ -153,6 +163,11 @@ private:
 	double HitstopEndWallTime = 0.0;
 	float PreHitstopTimeDilation = 1.0f;
 
+	// Dodge friction override state
+	bool bDodgeFrictionApplied = false;
+	float PreDodgeGroundFriction = 8.0f;
+	float PreDodgeBrakingDecel = 2000.0f;
+
 	// Attack & warning lifecycle guards
 	uint64 ActionGeneration = 0;
 	uint64 PerilousWarningGeneration = 0;
@@ -170,8 +185,9 @@ private:
 	void ClearFallbackTraceTimers();
 	void StopAllOwnerMontages(float BlendOut = 0.08f);
 	void PrepareActionTransition();
+	void RestoreDodgeFriction();
+	void RestoreHitstop();
 	void SetActionDeadline(double EndWorldTime);
-	void InterruptCurrentAction();
 	bool PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row);
 	void ApplyAttackLunge(float Distance);
 	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location);

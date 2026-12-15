@@ -39,12 +39,8 @@ void UAshboundAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	const FVector HorizontalVel(Velocity.X, Velocity.Y, 0.0f);
 	GroundSpeed = HorizontalVel.Size();
 	MovementDirection = UKismetAnimationLibrary::CalculateDirection(HorizontalVel, CachedCharacter->GetActorRotation());
-
-	if (CachedMovement)
-	{
-		bIsAirborne = CachedMovement->IsFalling();
-		bShouldMove = (GroundSpeed > 3.0f) && !CachedMovement->GetCurrentAcceleration().IsNearlyZero();
-	}
+	bShouldMove = (GroundSpeed > 3.0f);
+	bIsAirborne = CachedMovement ? CachedMovement->IsFalling() : false;
 
 	if (CachedCombatState)
 	{

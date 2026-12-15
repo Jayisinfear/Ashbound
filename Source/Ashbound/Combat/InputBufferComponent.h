@@ -20,7 +20,7 @@ public:
 	float BufferExpirationSec = 0.25f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Deflect")
-	float BaseDeflectWindowSec = 0.15f;
+	float BaseDeflectWindowSec = 0.22f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Deflect")
 	float MinDeflectWindowSec = 0.05f;

@@ -34,7 +34,7 @@ public:
 	int32 BladeSamplePoints = 5;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponTrace", meta = (ClampMin = "2.0"))
-	float TraceRadius = 10.0f;
+	float TraceRadius = 18.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponTrace")
 	float FallbackBladeLength = 105.0f;

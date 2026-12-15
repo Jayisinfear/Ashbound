@@ -83,6 +83,12 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages")
 	TObjectPtr<UAnimMontage> JumpKickMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages")
+	TObjectPtr<UAnimMontage> ParrySuccessMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages")
+	TObjectPtr<UAnimMontage> DeathMontage;
 };
 
 namespace AshboundData

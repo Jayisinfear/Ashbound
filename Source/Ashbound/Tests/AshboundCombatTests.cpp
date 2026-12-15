@@ -1,10 +1,20 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "AshboundCharacter.h"
+#include "AI/AshboundEnemy.h"
+#include "Animation/AshboundAnimInstance.h"
 #include "Combat/AshboundCombatTypes.h"
+#include "Combat/AshboundGameplayTags.h"
 #include "Combat/CombatFeedbackDataAsset.h"
+#include "Combat/CombatStateComponent.h"
+#include "Combat/PostureComponent.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
 #include "Animation/AnimMontage.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/DataTable.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -148,7 +158,25 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 
 	TestNotNull(TEXT("Katana mesh loads"), LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Ashbound/Meshes/SM_AshboundKatana.SM_AshboundKatana")));
 	TestNotNull(TEXT("IMC_Ashbound loads"), LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Ashbound/Input/IMC_Ashbound.IMC_Ashbound")));
-	TestNotNull(TEXT("ABP_Ashbound class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Animations/ABP_Ashbound.ABP_Ashbound_C")));
+	UClass* ABPClass = LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Animations/ABP_Ashbound.ABP_Ashbound_C"));
+	TestNotNull(TEXT("ABP_Ashbound class loads"), ABPClass);
+	if (ABPClass)
+	{
+		TestTrue(TEXT("ABP_Ashbound inherits from UAshboundAnimInstance"), ABPClass->IsChildOf(UAshboundAnimInstance::StaticClass()));
+	}
+	UBlendSpace* SwordBS = LoadObject<UBlendSpace>(nullptr, TEXT("/Game/Ashbound/Animations/BS_Ashbound_SwordLocomotion.BS_Ashbound_SwordLocomotion"));
+	TestNotNull(TEXT("BS_Ashbound_SwordLocomotion loads"), SwordBS);
+	if (SwordBS)
+	{
+		TestTrue(TEXT("BS_Ashbound_SwordLocomotion has samples"), SwordBS->GetNumSamples() >= 9);
+	}
+	UAnimSequence* DodgeSeq = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Ashbound/Animations/AS_Ashbound_Dodge.AS_Ashbound_Dodge"));
+	TestNotNull(TEXT("AS_Ashbound_Dodge loads"), DodgeSeq);
+	if (DodgeSeq)
+	{
+		TestFalse(TEXT("AS_Ashbound_Dodge disables root motion"), DodgeSeq->bEnableRootMotion);
+		TestTrue(TEXT("AS_Ashbound_Dodge locks root"), DodgeSeq->bForceRootLock);
+	}
 	TestNotNull(TEXT("WBP_AshboundHUD class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/UI/WBP_AshboundHUD.WBP_AshboundHUD_C")));
 	TestNotNull(TEXT("BP_AshboundPlayer class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundPlayer.BP_AshboundPlayer_C")));
 	TestNotNull(TEXT("BP_AshboundDummy class loads"), LoadClass<UObject>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy.BP_AshboundDummy_C")));
@@ -161,6 +189,8 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 	{
 		TestNotNull(TEXT("DeflectClangSFX wired"), Feedback->DeflectClangSFX.Get());
 		TestNotNull(TEXT("DodgeMontage wired"), Feedback->DodgeMontage.Get());
+		TestNotNull(TEXT("ParrySuccessMontage wired"), Feedback->ParrySuccessMontage.Get());
+		TestNotNull(TEXT("DeathMontage wired"), Feedback->DeathMontage.Get());
 		TestNotNull(TEXT("DeathblowAttackerMontage wired"), Feedback->DeathblowAttackerMontage.Get());
 	}
 
@@ -201,6 +231,96 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 		AddError(TEXT("L_AshboundArena map failed to load"));
 	}
 
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAshboundRuntimeFlowsTest,
+	"Ashbound.Combat.RuntimeCharacterFlows",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
+{
+	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false);
+	TestNotNull(TEXT("TestWorld created"), TestWorld);
+	if (!TestWorld)
+	{
+		return false;
+	}
+
+	UClass* PlayerBPClass = LoadClass<AAshboundCharacter>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundPlayer.BP_AshboundPlayer_C"));
+	UClass* DummyBPClass = LoadClass<AAshboundEnemy>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy.BP_AshboundDummy_C"));
+	TestNotNull(TEXT("BP_AshboundPlayer class loads"), PlayerBPClass);
+	TestNotNull(TEXT("BP_AshboundDummy class loads"), DummyBPClass);
+
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAshboundCharacter* Char = PlayerBPClass ? TestWorld->SpawnActor<AAshboundCharacter>(PlayerBPClass, FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams) : nullptr;
+	AAshboundEnemy* Enemy = DummyBPClass ? TestWorld->SpawnActor<AAshboundEnemy>(DummyBPClass, FVector(300.0f, 0.0f, 0.0f), FRotator(0.0f, 180.0f, 0.0f), SpawnParams) : nullptr;
+
+	TestNotNull(TEXT("Player spawned"), Char);
+	TestNotNull(TEXT("Enemy spawned"), Enemy);
+	if (Char)
+	{
+		Char->DispatchBeginPlay();
+	}
+	if (Enemy)
+	{
+		Enemy->DispatchBeginPlay();
+	}
+
+	if (Char && Char->GetCombatStateComponent() && Char->GetPostureComponent() && Char->GetCharacterMovement())
+	{
+		UCombatStateComponent* Combat = Char->GetCombatStateComponent();
+		UPostureComponent* Posture = Char->GetPostureComponent();
+		UCharacterMovementComponent* MoveComp = Char->GetCharacterMovement();
+
+		// 1. Directional dodge obeys lateral input direction and restores friction when ended.
+		const float OrigFriction = MoveComp->GroundFriction;
+		const FVector LeftDir(0.0f, -1.0f, 0.0f);
+		TestTrue(TEXT("TryStartDodge succeeds"), Combat->TryStartDodge(LeftDir));
+		TestTrue(TEXT("Dodge launches toward LeftDir"), MoveComp->Velocity.Y < -500.0f);
+		Combat->InterruptCurrentAction();
+		TestEqual(TEXT("GroundFriction restored after dodge"), MoveComp->GroundFriction, OrigFriction);
+
+		// 2. Guard + resume guard preserves guarding cleanly.
+		TestTrue(TEXT("TryStartGuard succeeds"), Combat->TryStartGuard());
+		TestTrue(TEXT("Has Guarding tag"), Combat->HasTag(AshboundTags::Action_Guarding));
+		Combat->StopGuard();
+		TestFalse(TEXT("StopGuard removes Guarding tag"), Combat->HasTag(AshboundTags::Action_Guarding));
+		Combat->TryResumeHeldGuard();
+		TestTrue(TEXT("TryResumeHeldGuard restores Guarding tag"), Combat->HasTag(AshboundTags::Action_Guarding));
+
+		// 3. Death disables movement and pawn collision; NotifyResurrected restores both.
+		Posture->ApplyHealthDamage(Posture->MaxHealth * 2.0f);
+		TestFalse(TEXT("Player dead after lethal dmg"), Posture->IsAlive());
+		TestTrue(TEXT("Has Status_Dead"), Combat->HasTag(AshboundTags::Status_Dead));
+		TestEqual(TEXT("Movement disabled on death"), MoveComp->MovementMode.GetValue(), MOVE_None);
+		TestEqual(TEXT("Capsule ignores Pawn on death"), Char->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Pawn), ECR_Ignore);
+
+		TestTrue(TEXT("Resurrection consumes node"), Posture->TryConsumeResurrection());
+		Combat->NotifyResurrected();
+		TestTrue(TEXT("Player alive after resurrection"), Posture->IsAlive());
+		TestFalse(TEXT("Status_Dead cleared"), Combat->HasTag(AshboundTags::Status_Dead));
+		TestEqual(TEXT("Movement restored on resurrection"), MoveComp->MovementMode.GetValue(), MOVE_Walking);
+		TestEqual(TEXT("Capsule blocks Pawn on resurrection"), Char->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Pawn), ECR_Block);
+	}
+
+	if (Enemy && Enemy->GetCharacterMovement())
+	{
+		TestTrue(TEXT("Enemy uses acceleration for AI paths"), Enemy->GetCharacterMovement()->UseAccelerationForPathFollowing());
+	}
+
+	if (Char)
+	{
+		Char->Destroy();
+	}
+	if (Enemy)
+	{
+		Enemy->Destroy();
+	}
+	TestWorld->CleanupWorld();
+	TestWorld->DestroyWorld(false);
 	return !HasAnyErrors();
 }
 

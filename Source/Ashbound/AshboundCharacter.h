@@ -177,6 +177,7 @@ private:
 	TWeakObjectPtr<AActor> LockedTarget;
 	float OccludedSeconds = 0.0f;
 	bool bIsSprinting = false;
+	bool bGuardInputHeld = false;
 
 	AActor* FindBestLockOnTarget(float ScreenDirBias = 0.0f) const;
 	void UpdateLockOnCamera(float DeltaSeconds);

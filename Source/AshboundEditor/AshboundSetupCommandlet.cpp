@@ -22,10 +22,20 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimTypes.h"
+#include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
+#include "AnimationGraph.h"
+#include "AnimGraphNode_BlendListByBool.h"
+#include "AnimGraphNode_BlendSpacePlayer.h"
+#include "AnimGraphNode_Root.h"
+#include "AnimGraphNode_SequencePlayer.h"
+#include "AnimGraphNode_Slot.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
 #include "AutomatedAssetImportData.h"
+#include "BlendSpaceController.h"
+#include "BlueprintNodeBinder.h"
+#include "BlueprintVariableNodeSpawner.h"
 #include "Blueprint/WidgetTree.h"
 #include "Builders/CubeBuilder.h"
 #include "Components/Border.h"
@@ -40,6 +50,8 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextBlock.h"
+#include "EdGraph/EdGraphSchema.h"
+#include "EdGraphSchema_K2.h"
 #include "Editor.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -53,6 +65,7 @@
 #include "Components/SkyAtmosphereComponent.h"
 #include "Factories/AnimBlueprintFactory.h"
 #include "Factories/AnimMontageFactory.h"
+#include "Factories/BlendSpaceFactoryNew.h"
 #include "Factories/FbxAnimSequenceImportData.h"
 #include "Factories/FbxFactory.h"
 #include "Factories/FbxImportUI.h"
@@ -65,6 +78,7 @@
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
 #include "InputTriggers.h"
+#include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Materials/MaterialInterface.h"
@@ -72,6 +86,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Modules/ModuleManager.h"
 #include "NavMesh/NavMeshBoundsVolume.h"
 #include "NavigationSystem.h"
 #include "NiagaraSystem.h"
@@ -315,21 +330,107 @@ namespace
 		return nullptr;
 	}
 
-	void ImportAndRetargetMixamoPack(TMap<FString, UAnimSequence*>& OutRetargetedAnims)
+	FString NormalizeClipKey(const FString& RawName)
 	{
-		const FString MixamoDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("SourceArt/Mixamo/SwordAndShieldPack"));
-		const FString XBotPath = MixamoDir / TEXT("X Bot.fbx");
-		if (!FPaths::FileExists(XBotPath))
+		FString Key = RawName.ToLower();
+		Key.ReplaceInline(TEXT("rtg_"), TEXT(""));
+		Key.ReplaceInline(TEXT("great_sword_"), TEXT("gs_"));
+		Key.ReplaceInline(TEXT("draw_a_great_sword_"), TEXT("gs_draw_"));
+		Key.ReplaceInline(TEXT("two_handed_sword_"), TEXT("gs_"));
+		Key.ReplaceInline(TEXT("sword_and_shield_"), TEXT("ss_"));
+		Key.ReplaceInline(TEXT(" "), TEXT("_"));
+		Key.ReplaceInline(TEXT("("), TEXT("_"));
+		Key.ReplaceInline(TEXT(")"), TEXT("_"));
+		return Key;
+	}
+
+	bool IsClipInPlace(const UAnimSequence* Seq, const USkeleton* Skeleton)
+	{
+		if (!Seq || !Skeleton)
 		{
-			UE_LOG(LogAshboundSetup, Warning, TEXT("Mixamo X Bot.fbx not found at %s; skipping Mixamo retargeting."), *XBotPath);
+			return false;
+		}
+		const float Len = Seq->GetPlayLength();
+		if (Len <= 0.05f)
+		{
+			return false;
+		}
+
+		auto CheckBoneDrift = [&](FName BoneName) -> float
+		{
+			const int32 BoneIdx = Skeleton->GetReferenceSkeleton().FindBoneIndex(BoneName);
+			if (BoneIdx == INDEX_NONE)
+			{
+				return 0.0f;
+			}
+			FTransform TStart = FTransform::Identity;
+			FTransform TEnd = FTransform::Identity;
+			FAnimExtractContext CtxStart(0.0);
+			FAnimExtractContext CtxEnd(static_cast<double>(Len));
+			Seq->GetBoneTransform(TStart, FSkeletonPoseBoneIndex(BoneIdx), CtxStart, true);
+			Seq->GetBoneTransform(TEnd, FSkeletonPoseBoneIndex(BoneIdx), CtxEnd, true);
+			return (TEnd.GetTranslation() - TStart.GetTranslation()).Size2D();
+		};
+
+		const float RootDrift = CheckBoneDrift(TEXT("root"));
+		const float PelvisDrift = CheckBoneDrift(TEXT("pelvis"));
+		return (RootDrift < 35.0f) && (PelvisDrift < 40.0f);
+	}
+
+	void ImportAndRetargetSinglePack(
+		const FString& MixamoDir,
+		const FString& MeshFbxFilename,
+		const FString& MeshAssetName,
+		const FString& RigTag,
+		const FString& AnimImportDest,
+		const FString& RetargetDest,
+		const FString& KeyPrefix,
+		USkeletalMesh* MannyMesh,
+		UIKRigDefinition* MannyRig,
+		TMap<FString, UAnimSequence*>& OutRetargetedAnims)
+	{
+		const FString MeshPath = MixamoDir / MeshFbxFilename;
+		if (!FPaths::FileExists(MeshPath))
+		{
+			UE_LOG(LogAshboundSetup, Warning, TEXT("Mixamo mesh %s not found at %s; skipping pack."), *MeshFbxFilename, *MeshPath);
 			return;
 		}
 
 		IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
 
-		// 1. Import X Bot skeletal mesh + skeleton
-		USkeletalMesh* MixamoMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/Ashbound/Mixamo/X_Bot.X_Bot"));
-		if (!MixamoMesh)
+		// Fast path: if this pack was already retargeted onto Manny, reuse existing AnimSequences cleanly
+		IAssetRegistry& AssetReg = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+		AssetReg.ScanPathsSynchronous({ RetargetDest }, false);
+		TArray<FAssetData> ExistingRetargeted;
+		AssetReg.GetAssetsByPath(FName(*RetargetDest), ExistingRetargeted, false);
+		int32 CachedCount = 0;
+		for (const FAssetData& Data : ExistingRetargeted)
+		{
+			if (Data.AssetClassPath == UAnimSequence::StaticClass()->GetClassPathName())
+			{
+				if (UAnimSequence* Seq = Cast<UAnimSequence>(Data.GetAsset()))
+				{
+					if (MannyMesh && Seq->GetSkeleton() != MannyMesh->GetSkeleton())
+					{
+						continue;
+					}
+					const FString Normalized = NormalizeClipKey(Seq->GetName());
+					const FString MapKey = Normalized.StartsWith(KeyPrefix) ? Normalized : (KeyPrefix + Normalized);
+					OutRetargetedAnims.Add(MapKey, Seq);
+					OutRetargetedAnims.Add(Seq->GetName(), Seq);
+					++CachedCount;
+				}
+			}
+		}
+		if (CachedCount >= 40 && !FParse::Param(FCommandLine::Get(), TEXT("ForceReimport")))
+		{
+			UE_LOG(LogAshboundSetup, Log, TEXT("Reused %d existing retargeted Mixamo clips from %s."), CachedCount, *RetargetDest);
+			return;
+		}
+
+		const FString MeshObjectPath = FString::Printf(TEXT("/Game/Ashbound/Mixamo/%s.%s"), *MeshAssetName, *MeshAssetName);
+		USkeletalMesh* MixamoMesh = LoadOrNull<USkeletalMesh>(MeshObjectPath);
+		if (!MixamoMesh || !MixamoMesh->GetSkeleton())
 		{
 			UFbxFactory* MeshFactory = NewObject<UFbxFactory>();
 			MeshFactory->ImportUI = NewObject<UFbxImportUI>(MeshFactory);
@@ -344,7 +445,7 @@ namespace
 			MeshImport->bReplaceExisting = true;
 			MeshImport->DestinationPath = TEXT("/Game/Ashbound/Mixamo");
 			MeshImport->Factory = MeshFactory;
-			MeshImport->Filenames.Add(XBotPath);
+			MeshImport->Filenames.Add(MeshPath);
 			TArray<UObject*> Imported = AssetTools.ImportAssetsAutomated(MeshImport);
 			for (UObject* Obj : Imported)
 			{
@@ -356,34 +457,20 @@ namespace
 			}
 		}
 
-		USkeleton* MixamoSkeleton = MixamoMesh ? MixamoMesh->GetSkeleton() : LoadOrNull<USkeleton>(TEXT("/Game/Ashbound/Mixamo/X_Bot_Skeleton.X_Bot_Skeleton"));
+		USkeleton* MixamoSkeleton = MixamoMesh ? MixamoMesh->GetSkeleton() : nullptr;
+		if (MixamoSkeleton)
+		{
+			SavePackageAsset(MixamoSkeleton);
+		}
 		if (!MixamoMesh || !MixamoSkeleton)
 		{
-			UE_LOG(LogAshboundSetup, Warning, TEXT("Could not obtain Mixamo X Bot mesh/skeleton."));
+			UE_LOG(LogAshboundSetup, Warning, TEXT("Could not obtain Mixamo mesh/skeleton for %s."), *MeshFbxFilename);
 			return;
 		}
 
-		// 2. Import selected core Mixamo sword & shield combat clips
-		const TArray<FString> SelectedClips = {
-			TEXT("sword and shield slash.fbx"),
-			TEXT("sword and shield slash (2).fbx"),
-			TEXT("sword and shield slash (3).fbx"),
-			TEXT("sword and shield slash (4).fbx"),
-			TEXT("sword and shield slash (5).fbx"),
-			TEXT("sword and shield attack.fbx"),
-			TEXT("sword and shield attack (2).fbx"),
-			TEXT("sword and shield attack (3).fbx"),
-			TEXT("sword and shield attack (4).fbx"),
-			TEXT("sword and shield block.fbx"),
-			TEXT("sword and shield block (2).fbx"),
-			TEXT("sword and shield kick.fbx"),
-			TEXT("sword and shield impact.fbx"),
-			TEXT("sword and shield impact (2).fbx"),
-			TEXT("sword and shield death.fbx"),
-			TEXT("sword and shield death (2).fbx"),
-			TEXT("sword and shield jump.fbx"),
-			TEXT("sword and shield power up.fbx")
-		};
+		TArray<FString> FoundFbxFiles;
+		IFileManager::Get().FindFiles(FoundFbxFiles, *(MixamoDir / TEXT("*.fbx")), true, false);
+		FoundFbxFiles.Sort();
 
 		TArray<FAssetData> SourceAnimsToRetarget;
 		UFbxFactory* AnimFactory = NewObject<UFbxFactory>();
@@ -400,16 +487,18 @@ namespace
 
 		UAutomatedAssetImportData* AnimImport = NewObject<UAutomatedAssetImportData>();
 		AnimImport->bReplaceExisting = true;
-		AnimImport->DestinationPath = TEXT("/Game/Ashbound/Mixamo/Anims");
+		AnimImport->DestinationPath = AnimImportDest;
 		AnimImport->Factory = AnimFactory;
 
-		for (const FString& Clip : SelectedClips)
+		for (const FString& FileName : FoundFbxFiles)
 		{
-			const FString FullPath = MixamoDir / Clip;
-			if (FPaths::FileExists(FullPath))
+			if (FileName.Equals(MeshFbxFilename, ESearchCase::IgnoreCase) ||
+				FileName.Equals(TEXT("X Bot.fbx"), ESearchCase::IgnoreCase) ||
+				FileName.Equals(TEXT("Ch24_nonPBR.fbx"), ESearchCase::IgnoreCase))
 			{
-				AnimImport->Filenames.Add(FullPath);
+				continue;
 			}
+			AnimImport->Filenames.Add(MixamoDir / FileName);
 		}
 
 		if (AnimImport->Filenames.Num() > 0)
@@ -425,41 +514,44 @@ namespace
 			}
 		}
 
-		USkeletalMesh* MannyMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple"));
-		if (!MannyMesh || SourceAnimsToRetarget.Num() == 0)
+		if (SourceAnimsToRetarget.Num() == 0 || !MannyMesh || !MannyRig)
 		{
 			return;
 		}
 
-		// 3. Auto-generate IK Rigs + Retargeter
-		auto MakeIKRig = [&](const FString& PkgPath, USkeletalMesh* Mesh) -> UIKRigDefinition*
+		const FString RigPkgPath = FString::Printf(TEXT("/Game/Ashbound/Mixamo/IK_%s"), *RigTag);
+		UPackage* RigPkg = PreparePackage(RigPkgPath);
+		const FString RigName = FPackageName::GetShortName(RigPkgPath);
+		UIKRigDefinition* MixamoRig = FindObject<UIKRigDefinition>(RigPkg, *RigName);
+		if (!MixamoRig)
 		{
-			UPackage* Pkg = PreparePackage(PkgPath);
-			const FString AssetNameStr = FPackageName::GetShortName(PkgPath);
-			UIKRigDefinition* Rig = FindObject<UIKRigDefinition>(Pkg, *AssetNameStr);
-			if (!Rig)
-			{
-				Rig = NewObject<UIKRigDefinition>(Pkg, FName(*AssetNameStr), RF_Public | RF_Standalone);
-			}
-			UIKRigController* Ctrl = UIKRigController::GetController(Rig);
-			Ctrl->SetSkeletalMesh(Mesh);
-			Ctrl->ApplyAutoGeneratedRetargetDefinition();
-			FAssetRegistryModule::AssetCreated(Rig);
-			SavePackageAsset(Rig);
-			return Rig;
-		};
+			MixamoRig = NewObject<UIKRigDefinition>(RigPkg, FName(*RigName), RF_Public | RF_Standalone);
+		}
+		UIKRigController* Ctrl = UIKRigController::GetController(MixamoRig);
+		if (!Ctrl)
+		{
+			UE_LOG(LogAshboundSetup, Error, TEXT("Could not obtain IK Rig controller for %s."), *RigName);
+			return;
+		}
+		Ctrl->SetSkeletalMesh(MixamoMesh);
+		Ctrl->ApplyAutoGeneratedRetargetDefinition();
+		FAssetRegistryModule::AssetCreated(MixamoRig);
+		SavePackageAsset(MixamoRig);
 
-		UIKRigDefinition* MixamoRig = MakeIKRig(TEXT("/Game/Ashbound/Mixamo/IK_Mixamo"), MixamoMesh);
-		UIKRigDefinition* MannyRig = MakeIKRig(TEXT("/Game/Ashbound/Mixamo/IK_Manny"), MannyMesh);
-
-		const FString RtgPkgPath = TEXT("/Game/Ashbound/Mixamo/RTG_MixamoToManny");
+		const FString RtgName = FString::Printf(TEXT("RTG_%s_ToManny"), *RigTag);
+		const FString RtgPkgPath = FString::Printf(TEXT("/Game/Ashbound/Mixamo/%s"), *RtgName);
 		UPackage* RtgPkg = PreparePackage(RtgPkgPath);
-		UIKRetargeter* Retargeter = FindObject<UIKRetargeter>(RtgPkg, TEXT("RTG_MixamoToManny"));
+		UIKRetargeter* Retargeter = FindObject<UIKRetargeter>(RtgPkg, *RtgName);
 		if (!Retargeter)
 		{
-			Retargeter = NewObject<UIKRetargeter>(RtgPkg, TEXT("RTG_MixamoToManny"), RF_Public | RF_Standalone);
+			Retargeter = NewObject<UIKRetargeter>(RtgPkg, FName(*RtgName), RF_Public | RF_Standalone);
 		}
 		UIKRetargeterController* RtgCtrl = UIKRetargeterController::GetController(Retargeter);
+		if (!RtgCtrl)
+		{
+			UE_LOG(LogAshboundSetup, Error, TEXT("Could not obtain IK Retargeter controller for %s."), *RtgName);
+			return;
+		}
 		RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Source, MixamoRig);
 		RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Target, MannyRig);
 		RtgCtrl->RemoveAllOps();
@@ -473,10 +565,11 @@ namespace
 		BatchInputs.SourceMesh = MixamoMesh;
 		BatchInputs.TargetMesh = MannyMesh;
 		BatchInputs.IKRetargetAsset = Retargeter;
-		BatchInputs.TargetPath = TEXT("/Game/Ashbound/Animations/Retargeted");
+		BatchInputs.TargetPath = RetargetDest;
 		BatchInputs.bOverwriteExistingFiles = true;
 		BatchInputs.bIncludeReferencedAssets = false;
 
+		int32 RetargetCount = 0;
 		const TArray<FIKRetargetBatchAssetResult> Results = UIKRetargetBatchOperation::RunBatchRetargetWithResults(BatchInputs);
 		for (const FIKRetargetBatchAssetResult& Res : Results)
 		{
@@ -485,11 +578,261 @@ namespace
 				if (UAnimSequence* RetSeq = Cast<UAnimSequence>(Res.RetargetedAsset.GetAsset()))
 				{
 					SavePackageAsset(RetSeq);
+					const FString Normalized = NormalizeClipKey(RetSeq->GetName());
+					const FString MapKey = Normalized.StartsWith(KeyPrefix) ? Normalized : (KeyPrefix + Normalized);
+					OutRetargetedAnims.Add(MapKey, RetSeq);
 					OutRetargetedAnims.Add(RetSeq->GetName(), RetSeq);
+					++RetargetCount;
 				}
 			}
 		}
-		UE_LOG(LogAshboundSetup, Log, TEXT("Retargeted %d Mixamo clips onto Manny."), OutRetargetedAnims.Num());
+		UE_LOG(LogAshboundSetup, Log, TEXT("Retargeted %d Mixamo clips from %s onto Manny."), RetargetCount, *MixamoDir);
+	}
+
+	void ImportAndRetargetMixamoPack(TMap<FString, UAnimSequence*>& OutRetargetedAnims)
+	{
+		USkeletalMesh* MannyMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple"));
+		if (!MannyMesh)
+		{
+			return;
+		}
+
+		UPackage* MannyRigPkg = PreparePackage(TEXT("/Game/Ashbound/Mixamo/IK_Manny"));
+		UIKRigDefinition* MannyRig = FindObject<UIKRigDefinition>(MannyRigPkg, TEXT("IK_Manny"));
+		if (!MannyRig)
+		{
+			MannyRig = NewObject<UIKRigDefinition>(MannyRigPkg, TEXT("IK_Manny"), RF_Public | RF_Standalone);
+		}
+		UIKRigController* MannyCtrl = UIKRigController::GetController(MannyRig);
+		if (!MannyCtrl)
+		{
+			UE_LOG(LogAshboundSetup, Error, TEXT("Could not obtain IK Rig controller for IK_Manny."));
+			return;
+		}
+		MannyCtrl->SetSkeletalMesh(MannyMesh);
+		MannyCtrl->ApplyAutoGeneratedRetargetDefinition();
+		FAssetRegistryModule::AssetCreated(MannyRig);
+		SavePackageAsset(MannyRig);
+
+		// Pack 1: Two-Handed Great Sword (Katana) Pack — prioritized first
+		ImportAndRetargetSinglePack(
+			FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("SourceArt/Mixamo/GreatSwordPack")),
+			TEXT("Ch24_nonPBR.fbx"),
+			TEXT("Ch24_nonPBR"),
+			TEXT("MixamoGS"),
+			TEXT("/Game/Ashbound/Mixamo/Anims/GreatSword"),
+			TEXT("/Game/Ashbound/Animations/Retargeted/GreatSword"),
+			TEXT("gs_"),
+			MannyMesh,
+			MannyRig,
+			OutRetargetedAnims);
+
+		// Pack 2: Sword & Shield Pack (block idle, crouches, extra slashes/impacts/deaths)
+		ImportAndRetargetSinglePack(
+			FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("SourceArt/Mixamo/SwordAndShieldPack")),
+			TEXT("X Bot.fbx"),
+			TEXT("X_Bot"),
+			TEXT("MixamoSS"),
+			TEXT("/Game/Ashbound/Mixamo/Anims"),
+			TEXT("/Game/Ashbound/Animations/Retargeted"),
+			TEXT("ss_"),
+			MannyMesh,
+			MannyRig,
+			OutRetargetedAnims);
+	}
+
+	UAnimSequence* FindRetargetedClip(const TMap<FString, UAnimSequence*>& RetargetedAnims, const FString& ClipKey)
+	{
+		if (ClipKey.IsEmpty())
+		{
+			return nullptr;
+		}
+		if (UAnimSequence* Exact = RetargetedAnims.FindRef(ClipKey))
+		{
+			return Exact;
+		}
+		TArray<FString> SortedKeys;
+		RetargetedAnims.GetKeys(SortedKeys);
+		SortedKeys.Sort();
+		for (const FString& Key : SortedKeys)
+		{
+			if (Key.Equals(ClipKey, ESearchCase::IgnoreCase) || NormalizeClipKey(Key).Equals(NormalizeClipKey(ClipKey), ESearchCase::IgnoreCase))
+			{
+				return RetargetedAnims.FindRef(Key);
+			}
+		}
+		for (const FString& Key : SortedKeys)
+		{
+			if (Key.Contains(ClipKey, ESearchCase::IgnoreCase))
+			{
+				return RetargetedAnims.FindRef(Key);
+			}
+		}
+		return nullptr;
+	}
+
+	UAnimSequence* CreateNonRootMotionDodgeSequence(UAnimSequence* SourceDash)
+	{
+		if (!SourceDash)
+		{
+			return nullptr;
+		}
+		const FString DestPkgPath = TEXT("/Game/Ashbound/Animations/AS_Ashbound_Dodge");
+		if (UAnimSequence* Existing = LoadOrNull<UAnimSequence>(DestPkgPath + TEXT(".AS_Ashbound_Dodge")))
+		{
+			Existing->bEnableRootMotion = false;
+			Existing->bForceRootLock = true;
+			Existing->PostEditChange();
+			SavePackageAsset(Existing);
+			return Existing;
+		}
+
+		IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
+		UAnimSequence* Dupe = Cast<UAnimSequence>(AssetTools.DuplicateAsset(TEXT("AS_Ashbound_Dodge"), TEXT("/Game/Ashbound/Animations"), SourceDash));
+		if (Dupe)
+		{
+			Dupe->bEnableRootMotion = false;
+			Dupe->bForceRootLock = true;
+			Dupe->PostEditChange();
+			FAssetRegistryModule::AssetCreated(Dupe);
+			SavePackageAsset(Dupe);
+		}
+		return Dupe;
+	}
+
+	UBlendSpace* CreateSwordLocomotionBlendSpace(
+		USkeleton* MannySkeleton,
+		USkeletalMesh* MannyMesh,
+		const TMap<FString, UAnimSequence*>& RetargetedAnims)
+	{
+		if (!MannySkeleton)
+		{
+			return nullptr;
+		}
+
+		const FString BSPkgPath = TEXT("/Game/Ashbound/Animations/BS_Ashbound_SwordLocomotion");
+		UBlendSpace* BlendSpace = LoadOrNull<UBlendSpace>(BSPkgPath + TEXT(".BS_Ashbound_SwordLocomotion"));
+		if (!BlendSpace)
+		{
+			UPackage* Pkg = PreparePackage(BSPkgPath);
+			UBlendSpaceFactoryNew* Factory = NewObject<UBlendSpaceFactoryNew>();
+			Factory->TargetSkeleton = MannySkeleton;
+			Factory->PreviewSkeletalMesh = MannyMesh;
+			BlendSpace = Cast<UBlendSpace>(Factory->FactoryCreateNew(UBlendSpace::StaticClass(), Pkg, TEXT("BS_Ashbound_SwordLocomotion"), RF_Public | RF_Standalone, nullptr, GWarn));
+		}
+		if (!BlendSpace)
+		{
+			return nullptr;
+		}
+
+		auto PickInPlaceLocomotion = [&](const TArray<FString>& MixamoCandidates, const FString& FallbackPath) -> UAnimSequence*
+		{
+			for (const FString& Key : MixamoCandidates)
+			{
+				if (UAnimSequence* Candidate = FindRetargetedClip(RetargetedAnims, Key))
+				{
+					if (Candidate->GetSkeleton() == MannySkeleton && IsClipInPlace(Candidate, MannySkeleton))
+					{
+						return Candidate;
+					}
+				}
+			}
+			UAnimSequence* Fallback = LoadOrNull<UAnimSequence>(FallbackPath);
+			return (Fallback && Fallback->GetSkeleton() == MannySkeleton) ? Fallback : nullptr;
+		};
+
+		UAnimSequence* IdleSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_idle"), TEXT("gs_idle__2_"), TEXT("ss_idle") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle.MM_Idle"));
+		UAnimSequence* WalkFwdSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_walk__2_"), TEXT("gs_walk"), TEXT("ss_walk__2_") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Fwd.MF_Unarmed_Walk_Fwd"));
+		UAnimSequence* WalkBwdSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_strafe__2_"), TEXT("ss_walk_bwd") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Bwd.MF_Unarmed_Walk_Bwd"));
+		UAnimSequence* WalkLeftSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_strafe"), TEXT("ss_strafe") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Left.MF_Unarmed_Walk_Left"));
+		UAnimSequence* WalkRightSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_strafe__3_"), TEXT("ss_strafe__3_") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Right.MF_Unarmed_Walk_Right"));
+
+		UAnimSequence* RunFwdSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_run__2_"), TEXT("gs_run"), TEXT("ss_run__2_") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Fwd.MF_Unarmed_Jog_Fwd"));
+		UAnimSequence* RunBwdSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_strafe__4_"), TEXT("ss_strafe__4_") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Bwd.MF_Unarmed_Jog_Bwd"));
+		UAnimSequence* RunLeftSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_strafe"), TEXT("ss_strafe") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Left.MF_Unarmed_Jog_Left"));
+		UAnimSequence* RunRightSeq = PickInPlaceLocomotion(
+			{ TEXT("gs_strafe__3_"), TEXT("ss_strafe__3_") },
+			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Right.MF_Unarmed_Jog_Right"));
+
+		UBlendSpaceController* BSCtrl = UBlendSpaceController::Get(BlendSpace);
+		if (BSCtrl)
+		{
+			BSCtrl->OpenBracket(FText::FromString(TEXT("Configure Ashbound Sword Locomotion BlendSpace")), false);
+			BSCtrl->ClearSamples(false);
+
+			FBlendParameter DirParam;
+			DirParam.DisplayName = TEXT("Direction");
+			DirParam.Min = -180.0f;
+			DirParam.Max = 180.0f;
+			DirParam.GridNum = 8;
+			DirParam.bWrapInput = true;
+
+			FBlendParameter SpeedParam;
+			SpeedParam.DisplayName = TEXT("Speed");
+			SpeedParam.Min = 0.0f;
+			SpeedParam.Max = 750.0f;
+			SpeedParam.GridNum = 4;
+			SpeedParam.bWrapInput = false;
+
+			BSCtrl->SetAxisParameter(0, DirParam, false);
+			BSCtrl->SetAxisParameter(1, SpeedParam, false);
+
+			auto SafeAddSample = [&](UAnimSequence* Seq, float Dir, float Speed)
+			{
+				if (Seq)
+				{
+					BSCtrl->AddAnimationSample(Seq, FVector(Dir, Speed, 0.0f), false);
+				}
+			};
+
+			// Idle row (Speed = 0)
+			SafeAddSample(IdleSeq, -180.0f, 0.0f);
+			SafeAddSample(IdleSeq, -90.0f, 0.0f);
+			SafeAddSample(IdleSeq, 0.0f, 0.0f);
+			SafeAddSample(IdleSeq, 90.0f, 0.0f);
+			SafeAddSample(IdleSeq, 180.0f, 0.0f);
+
+			// Walk / Patrol / AI chase row (Speed = 380)
+			SafeAddSample(WalkBwdSeq, -180.0f, 380.0f);
+			SafeAddSample(WalkLeftSeq, -90.0f, 380.0f);
+			SafeAddSample(WalkFwdSeq, 0.0f, 380.0f);
+			SafeAddSample(WalkRightSeq, 90.0f, 380.0f);
+			SafeAddSample(WalkBwdSeq, 180.0f, 380.0f);
+
+			// Combat Run / Sprint row (Speed = 720)
+			SafeAddSample(RunBwdSeq, -180.0f, 720.0f);
+			SafeAddSample(RunLeftSeq, -90.0f, 720.0f);
+			SafeAddSample(RunFwdSeq, 0.0f, 720.0f);
+			SafeAddSample(RunRightSeq, 90.0f, 720.0f);
+			SafeAddSample(RunBwdSeq, 180.0f, 720.0f);
+
+			BSCtrl->CloseBracket(false);
+		}
+
+		BlendSpace->ValidateSampleData();
+		BlendSpace->ResampleData();
+		BlendSpace->PostEditChange();
+		FAssetRegistryModule::AssetCreated(BlendSpace);
+		SavePackageAsset(BlendSpace);
+		UE_LOG(LogAshboundSetup, Log, TEXT("Configured BS_Ashbound_SwordLocomotion with Idle=%s WalkFwd=%s RunFwd=%s"),
+			*GetNameSafe(IdleSeq), *GetNameSafe(WalkFwdSeq), *GetNameSafe(RunFwdSeq));
+		return BlendSpace;
 	}
 
 	struct FMontageBuildSpec
@@ -519,18 +862,18 @@ namespace
 		UAnimSequence* SrcSeq = nullptr;
 		if (!Spec.PreferredMixamoClipKey.IsEmpty())
 		{
-			for (const TPair<FString, UAnimSequence*>& Pair : RetargetedMixamoAnims)
-			{
-				if (Pair.Key.Contains(Spec.PreferredMixamoClipKey))
-				{
-					SrcSeq = Pair.Value;
-					break;
-				}
-			}
+			SrcSeq = FindRetargetedClip(RetargetedMixamoAnims, Spec.PreferredMixamoClipKey);
 		}
 		if (!SrcSeq && !Spec.FallbackMannyAnimPath.IsEmpty())
 		{
 			SrcSeq = LoadOrNull<UAnimSequence>(Spec.FallbackMannyAnimPath);
+		}
+		if (SrcSeq && Spec.MontageName == TEXT("AM_Dodge"))
+		{
+			if (UAnimSequence* DodgeNoRM = CreateNonRootMotionDodgeSequence(SrcSeq))
+			{
+				SrcSeq = DodgeNoRM;
+			}
 		}
 		if (!SrcSeq)
 		{
@@ -625,37 +968,318 @@ namespace
 		return Montage;
 	}
 
-	UAnimBlueprint* CreateAshboundAnimBlueprint(USkeleton* MannySkeleton)
+	UAnimBlueprint* CreateAshboundAnimBlueprint(
+		USkeleton* MannySkeleton,
+		USkeletalMesh* MannyMesh,
+		UBlendSpace* SwordLocomotionBS,
+		const TMap<FString, UAnimSequence*>& RetargetedAnims)
 	{
 		const FString DestPath = TEXT("/Game/Ashbound/Animations/ABP_Ashbound");
-		if (UAnimBlueprint* Existing = LoadOrNull<UAnimBlueprint>(DestPath + TEXT(".ABP_Ashbound")))
+		UAnimBlueprint* NewABP = LoadOrNull<UAnimBlueprint>(DestPath + TEXT(".ABP_Ashbound"));
+		if (NewABP && NewABP->ParentClass != UAshboundAnimInstance::StaticClass())
 		{
-			return Existing;
+			if (UPackage* OldPkg = NewABP->GetOutermost())
+			{
+				TArray<UObject*> PkgObjects;
+				GetObjectsWithPackage(OldPkg, PkgObjects, false);
+				for (UObject* Obj : PkgObjects)
+				{
+					if (Obj)
+					{
+						Obj->ClearFlags(RF_Public | RF_Standalone);
+						Obj->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+					}
+				}
+				ResetLoaders(OldPkg);
+			}
+			FString OldFilename;
+			if (FPackageName::TryConvertLongPackageNameToFilename(DestPath, OldFilename, FPackageName::GetAssetPackageExtension()))
+			{
+				IFileManager::Get().Delete(*OldFilename, false, true);
+			}
+			NewABP = nullptr;
 		}
-		UAnimBlueprint* SrcABP = LoadOrNull<UAnimBlueprint>(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed.ABP_Unarmed"));
-		if (!SrcABP)
+
+		if (!NewABP)
 		{
-			return nullptr;
+			UAnimBlueprint* SrcABP = LoadOrNull<UAnimBlueprint>(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed.ABP_Unarmed"));
+			if (SrcABP)
+			{
+				IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
+				NewABP = Cast<UAnimBlueprint>(AssetTools.DuplicateAsset(TEXT("ABP_Ashbound"), TEXT("/Game/Ashbound/Animations"), SrcABP));
+			}
+			else
+			{
+				UPackage* Pkg = PreparePackage(DestPath);
+				UAnimBlueprintFactory* Factory = NewObject<UAnimBlueprintFactory>();
+				Factory->BlueprintType = BPTYPE_Normal;
+				Factory->ParentClass = UAshboundAnimInstance::StaticClass();
+				Factory->TargetSkeleton = MannySkeleton;
+				Factory->PreviewSkeletalMesh = MannyMesh;
+				NewABP = Cast<UAnimBlueprint>(Factory->FactoryCreateNew(UAnimBlueprint::StaticClass(), Pkg, TEXT("ABP_Ashbound"), RF_Public | RF_Standalone, nullptr, GWarn));
+			}
 		}
-		IAssetTools& AssetTools = FAssetToolsModule::GetModule().Get();
-		UAnimBlueprint* NewABP = Cast<UAnimBlueprint>(AssetTools.DuplicateAsset(TEXT("ABP_Ashbound"), TEXT("/Game/Ashbound/Animations"), SrcABP));
 		if (!NewABP)
 		{
 			return nullptr;
 		}
-
-		// Try reparenting cleanly to UAshboundAnimInstance; fallback to keeping valid ABP_Unarmed copy if variable conflict occurs
-		UClass* OriginalParent = NewABP->ParentClass;
-		NewABP->ParentClass = UAshboundAnimInstance::StaticClass();
-		FBlueprintEditorUtils::RefreshAllNodes(NewABP);
-		FKismetEditorUtilities::CompileBlueprint(NewABP);
-		if (NewABP->Status == BS_Error)
+		NewABP->TargetSkeleton = MannySkeleton;
+		if (MannyMesh)
 		{
-			UE_LOG(LogAshboundSetup, Warning, TEXT("ABP_Unarmed reparent hit variable conflict; keeping clean ABP_Ashbound clone of ABP_Unarmed."));
-			NewABP->ParentClass = OriginalParent;
-			FBlueprintEditorUtils::RefreshAllNodes(NewABP);
-			FKismetEditorUtilities::CompileBlueprint(NewABP);
+			NewABP->SetPreviewMesh(MannyMesh);
 		}
+		// Wipe cloned EventGraph/Variables/SubGraphs before reparenting cleanly to UAshboundAnimInstance
+		NewABP->NewVariables.Empty();
+		for (UEdGraph* UG : NewABP->UbergraphPages)
+		{
+			if (UG)
+			{
+				TArray<UEdGraphNode*> OldNodes = UG->Nodes;
+				for (UEdGraphNode* N : OldNodes)
+				{
+					if (N)
+					{
+						UG->RemoveNode(N);
+					}
+				}
+			}
+		}
+		TArray<UEdGraph*> ExtraGraphs;
+		for (UEdGraph* FG : NewABP->FunctionGraphs)
+		{
+			if (FG && !FG->IsA<UAnimationGraph>())
+			{
+				ExtraGraphs.Add(FG);
+			}
+			else if (FG)
+			{
+				FG->SubGraphs.Empty();
+			}
+		}
+		for (UEdGraph* EG : ExtraGraphs)
+		{
+			FBlueprintEditorUtils::RemoveGraph(NewABP, EG, EGraphRemoveFlags::None);
+		}
+		NewABP->DelegateSignatureGraphs.Empty();
+		NewABP->ParentClass = UAshboundAnimInstance::StaticClass();
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(NewABP);
+		FKismetEditorUtilities::CompileBlueprint(NewABP);
+		UE_LOG(LogAshboundSetup, Log, TEXT("ABP_Ashbound ready: Parent=%s SkelClass=%s GenClass=%s"),
+			*GetNameSafe(NewABP->ParentClass), *GetNameSafe(NewABP->SkeletonGeneratedClass), *GetNameSafe(NewABP->GeneratedClass));
+
+		UEdGraph* AnimGraph = nullptr;
+		for (UEdGraph* Graph : NewABP->FunctionGraphs)
+		{
+			if (Graph && Graph->IsA<UAnimationGraph>())
+			{
+				AnimGraph = Graph;
+				break;
+			}
+		}
+
+		if (AnimGraph)
+		{
+			UAnimGraphNode_Root* RootNode = FBlueprintEditorUtils::GetAnimGraphRoot(AnimGraph);
+			if (RootNode)
+			{
+				TArray<UEdGraphNode*> ToRemove;
+				for (UEdGraphNode* Node : AnimGraph->Nodes)
+				{
+					if (Node && Node != RootNode)
+					{
+						ToRemove.Add(Node);
+					}
+				}
+				for (UEdGraphNode* Node : ToRemove)
+				{
+					AnimGraph->RemoveNode(Node);
+				}
+
+				auto FindPoseOutputPin = [](UEdGraphNode* Node) -> UEdGraphPin*
+				{
+					for (UEdGraphPin* Pin : Node->Pins)
+					{
+						if (Pin && Pin->Direction == EGPD_Output)
+						{
+							return Pin;
+						}
+					}
+					return nullptr;
+				};
+
+				auto FindPoseInputPin = [](UEdGraphNode* Node, int32 TargetIdx) -> UEdGraphPin*
+				{
+					int32 Seen = 0;
+					for (UEdGraphPin* Pin : Node->Pins)
+					{
+						if (Pin && Pin->Direction == EGPD_Input && Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Struct)
+						{
+							if (Seen == TargetIdx)
+							{
+								return Pin;
+							}
+							++Seen;
+						}
+					}
+					return nullptr;
+				};
+
+				const UEdGraphSchema* GraphSchema = AnimGraph->GetSchema();
+				auto TryLink = [&](UEdGraphPin* OutPin, UEdGraphPin* InPin, const TCHAR* Desc)
+				{
+					if (!OutPin || !InPin)
+					{
+						UE_LOG(LogAshboundSetup, Warning, TEXT("Missing pin when wiring %s (Out=%s In=%s)"),
+							Desc, OutPin ? *OutPin->PinName.ToString() : TEXT("null"), InPin ? *InPin->PinName.ToString() : TEXT("null"));
+						return;
+					}
+					if (!GraphSchema->TryCreateConnection(OutPin, InPin))
+					{
+						UE_LOG(LogAshboundSetup, Warning, TEXT("Schema TryCreateConnection failed for %s (%s -> %s), falling back to MakeLinkTo"),
+							Desc, *OutPin->PinName.ToString(), *InPin->PinName.ToString());
+						OutPin->MakeLinkTo(InPin);
+					}
+				};
+
+				auto SpawnVarGetter = [&](FName VarName, int32 X, int32 Y) -> UEdGraphPin*
+				{
+					FProperty* Prop = UAshboundAnimInstance::StaticClass()->FindPropertyByName(VarName);
+					if (!Prop)
+					{
+						return nullptr;
+					}
+					UBlueprintVariableNodeSpawner* Spawner = UBlueprintVariableNodeSpawner::CreateFromMemberOrParam(
+						UK2Node_VariableGet::StaticClass(), Prop, nullptr, UAshboundAnimInstance::StaticClass());
+					if (!Spawner)
+					{
+						return nullptr;
+					}
+					UEdGraphNode* Spawned = Spawner->Invoke(AnimGraph, IBlueprintNodeBinder::FBindingSet(), FVector2D(X, Y));
+					if (UK2Node_VariableGet* Getter = Cast<UK2Node_VariableGet>(Spawned))
+					{
+						return Getter->GetValuePin();
+					}
+					return nullptr;
+				};
+
+				// 1. BlendSpace Player (Idle / Walk / Run / Strafe)
+				FGraphNodeCreator<UAnimGraphNode_BlendSpacePlayer> BSCreator(*AnimGraph);
+				UAnimGraphNode_BlendSpacePlayer* BSNode = BSCreator.CreateNode();
+				BSNode->NodePosX = -1100;
+				BSNode->NodePosY = 0;
+				BSCreator.Finalize();
+				BSNode->SetAnimationAsset(SwordLocomotionBS);
+
+				TryLink(SpawnVarGetter(TEXT("MovementDirection"), -1350, 40), BSNode->FindPin(TEXT("X")), TEXT("MovementDirection->BS.X"));
+				TryLink(SpawnVarGetter(TEXT("GroundSpeed"), -1350, 120), BSNode->FindPin(TEXT("Y")), TEXT("GroundSpeed->BS.Y"));
+
+				FGraphNodeCreator<UAnimGraphNode_Slot> SlotCreator(*AnimGraph);
+				UAnimGraphNode_Slot* SlotNode = SlotCreator.CreateNode();
+				SlotNode->NodePosX = 40;
+				SlotNode->NodePosY = -80;
+				SlotNode->Node.SlotName = TEXT("DefaultSlot");
+				SlotNode->Node.bAlwaysUpdateSourcePose = true;
+				SlotCreator.Finalize();
+				TryLink(FindPoseOutputPin(SlotNode), FindPoseInputPin(RootNode, 0), TEXT("DefaultSlot->Root"));
+
+				// 2. Guard Idle Pose (Block Pose when RMB held)
+				UAnimSequence* GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("ss_block_idle"));
+				if (!GuardSeq)
+				{
+					GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_blocking__2_"));
+				}
+				if (!GuardSeq)
+				{
+					GuardSeq = LoadOrNull<UAnimSequence>(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle.MM_Idle"));
+				}
+
+				FGraphNodeCreator<UAnimGraphNode_SequencePlayer> GuardSeqCreator(*AnimGraph);
+				UAnimGraphNode_SequencePlayer* GuardSeqNode = GuardSeqCreator.CreateNode();
+				GuardSeqNode->NodePosX = -1100;
+				GuardSeqNode->NodePosY = -220;
+				GuardSeqCreator.Finalize();
+				GuardSeqNode->SetAnimationAsset(GuardSeq);
+				GuardSeqNode->Node.SetLoopAnimation(true);
+
+				FGraphNodeCreator<UAnimGraphNode_BlendListByBool> GuardBlendCreator(*AnimGraph);
+				UAnimGraphNode_BlendListByBool* GuardBlend = GuardBlendCreator.CreateNode();
+				GuardBlend->NodePosX = -760;
+				GuardBlend->NodePosY = -60;
+				GuardBlendCreator.Finalize();
+
+				TryLink(SpawnVarGetter(TEXT("bIsGuarding"), -960, 80), GuardBlend->FindPin(TEXT("bActiveValue")), TEXT("bIsGuarding->GuardBlend"));
+				TryLink(FindPoseOutputPin(GuardSeqNode), FindPoseInputPin(GuardBlend, 0), TEXT("GuardSeq->GuardBlend.True"));
+				TryLink(FindPoseOutputPin(BSNode), FindPoseInputPin(GuardBlend, 1), TEXT("BS->GuardBlend.False"));
+
+				// 3. Airborne Fall Pose
+				UAnimSequence* FallSeq = LoadOrNull<UAnimSequence>(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Fall_Loop.MM_Fall_Loop"));
+				if (!FallSeq)
+				{
+					FallSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_jump__2_"));
+				}
+
+				FGraphNodeCreator<UAnimGraphNode_SequencePlayer> FallSeqCreator(*AnimGraph);
+				UAnimGraphNode_SequencePlayer* FallSeqNode = FallSeqCreator.CreateNode();
+				FallSeqNode->NodePosX = -760;
+				FallSeqNode->NodePosY = -280;
+				FallSeqCreator.Finalize();
+				FallSeqNode->SetAnimationAsset(FallSeq);
+				FallSeqNode->Node.SetLoopAnimation(true);
+
+				FGraphNodeCreator<UAnimGraphNode_BlendListByBool> AirBlendCreator(*AnimGraph);
+				UAnimGraphNode_BlendListByBool* AirBlend = AirBlendCreator.CreateNode();
+				AirBlend->NodePosX = -460;
+				AirBlend->NodePosY = -80;
+				AirBlendCreator.Finalize();
+
+				TryLink(SpawnVarGetter(TEXT("bIsAirborne"), -660, 120), AirBlend->FindPin(TEXT("bActiveValue")), TEXT("bIsAirborne->AirBlend"));
+				TryLink(FindPoseOutputPin(FallSeqNode), FindPoseInputPin(AirBlend, 0), TEXT("FallSeq->AirBlend.True"));
+				TryLink(FindPoseOutputPin(GuardBlend), FindPoseInputPin(AirBlend, 1), TEXT("GuardBlend->AirBlend.False"));
+
+				// 4. Death Pose (non-looping, holds corpse on ground after DeathMontage ends)
+				UAnimSequence* DeathSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_death"));
+				if (!DeathSeq)
+				{
+					DeathSeq = FindRetargetedClip(RetargetedAnims, TEXT("ss_death"));
+				}
+				if (!DeathSeq)
+				{
+					DeathSeq = LoadOrNull<UAnimSequence>(TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01"));
+				}
+
+				FGraphNodeCreator<UAnimGraphNode_SequencePlayer> DeathSeqCreator(*AnimGraph);
+				UAnimGraphNode_SequencePlayer* DeathSeqNode = DeathSeqCreator.CreateNode();
+				DeathSeqNode->NodePosX = -460;
+				DeathSeqNode->NodePosY = -320;
+				DeathSeqCreator.Finalize();
+				DeathSeqNode->SetAnimationAsset(DeathSeq);
+				DeathSeqNode->Node.SetLoopAnimation(false);
+				if (UEdGraphPin* LoopPin = DeathSeqNode->FindPin(TEXT("bLoopAnimation")))
+				{
+					LoopPin->DefaultValue = TEXT("false");
+				}
+
+				FGraphNodeCreator<UAnimGraphNode_BlendListByBool> DeathBlendCreator(*AnimGraph);
+				UAnimGraphNode_BlendListByBool* DeathBlend = DeathBlendCreator.CreateNode();
+				DeathBlend->NodePosX = -200;
+				DeathBlend->NodePosY = -120;
+				DeathBlendCreator.Finalize();
+
+				TryLink(SpawnVarGetter(TEXT("bIsDead"), -380, 140), DeathBlend->FindPin(TEXT("bActiveValue")), TEXT("bIsDead->DeathBlend"));
+				TryLink(FindPoseOutputPin(DeathSeqNode), FindPoseInputPin(DeathBlend, 0), TEXT("DeathSeq->DeathBlend.True"));
+				TryLink(FindPoseOutputPin(AirBlend), FindPoseInputPin(DeathBlend, 1), TEXT("AirBlend->DeathBlend.False"));
+
+				// 5. Rewire DeathBlend -> DefaultSlot
+				if (UEdGraphPin* SlotSrc = FindPoseInputPin(SlotNode, 0))
+				{
+					SlotSrc->BreakAllPinLinks();
+				}
+				TryLink(FindPoseOutputPin(DeathBlend), FindPoseInputPin(SlotNode, 0), TEXT("DeathBlend->DefaultSlot"));
+			}
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsModified(NewABP);
+		FKismetEditorUtilities::CompileBlueprint(NewABP);
 		FAssetRegistryModule::AssetCreated(NewABP);
 		SavePackageAsset(NewABP);
 		return NewABP;
@@ -696,9 +1320,11 @@ namespace
 		DA->HealDrinkMontage = Montages.FindRef(TEXT("AM_HealDrink"));
 		DA->HitReactMontage = Montages.FindRef(TEXT("AM_HitReact"));
 		DA->DeflectRecoilMontage = Montages.FindRef(TEXT("AM_DeflectRecoil"));
+		DA->ParrySuccessMontage = Montages.FindRef(TEXT("AM_ParrySuccess"));
 		DA->PostureBrokenMontage = Montages.FindRef(TEXT("AM_PostureBroken"));
 		DA->DeathblowAttackerMontage = Montages.FindRef(TEXT("AM_Deathblow_Attacker"));
 		DA->DeathblowVictimCollapseMontage = Montages.FindRef(TEXT("AM_Deathblow_Victim"));
+		DA->DeathMontage = Montages.FindRef(TEXT("AM_Death"));
 		DA->JumpKickMontage = Montages.FindRef(TEXT("AM_Player_JumpKick"));
 
 		FAssetRegistryModule::AssetCreated(DA);
@@ -1050,7 +1676,10 @@ namespace
 			}
 		}
 
-		FFileHelper::SaveStringArrayToFile(Lines, *CsvPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		if (!FFileHelper::SaveStringArrayToFile(Lines, *CsvPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		{
+			UE_LOG(LogAshboundSetup, Error, TEXT("Failed to save updated %s"), *CsvPath);
+		}
 	}
 }
 
@@ -1088,28 +1717,30 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 	TMap<FString, UAnimSequence*> RetargetedAnims;
 	ImportAndRetargetMixamoPack(RetargetedAnims);
 
-	// Create 18 Montages with Ashbound Notifies (preferring retargeted Mixamo clips with Manny clips as safe fallback)
+	// Create 22 Montages with Ashbound Notifies (preferring Two-Handed Great Sword / Sword & Shield Mixamo clips)
 	const TArray<FMontageBuildSpec> MontageSpecs = {
-		{ TEXT("AM_Player_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.15f, 0.16f, 0.14f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.15f, 0.15f, 0.12f, 0.14f, EPerilousType::None, true, true, false, false, TEXT("slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Player_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.10f, 0.18f, 0.14f, 0.16f, EPerilousType::None, true, true, false, false, TEXT("slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Player_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.05f, 0.22f, 0.16f, 0.19f, EPerilousType::None, true, true, false, false, TEXT("slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.10f, 0.34f, 0.26f, 0.30f, EPerilousType::None, true, true, false, false, TEXT("attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.10f, 0.14f, 0.10f, 0.12f, EPerilousType::None, true, false, false, false, TEXT("kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
-		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.05f, 0.28f, 0.22f, 0.25f, EPerilousType::None, true, false, false, false, TEXT("slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.05f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("attack__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.10f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.15f, 0.20f, 0.16f, 0.18f, EPerilousType::None, true, false, false, false, TEXT("slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 0.95f, 0.52f, 0.42f, 0.48f, EPerilousType::None, true, false, false, false, TEXT("attack__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 1.05f, 0.45f, 0.35f, 0.40f, EPerilousType::Thrust, true, false, false, false, TEXT("attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.00f, 0.48f, 0.30f, 0.42f, EPerilousType::Sweep, true, false, false, false, TEXT("slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Dodge"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, true, false, TEXT(""), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash") },
-		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.10f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("power_up"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
-		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.10f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
-		{ TEXT("AM_DeflectRecoil"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("block"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01") },
-		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.90f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("impact__2_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
-		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.00f, 0.20f, 0.15f, 0.18f, EPerilousType::None, false, false, false, true, TEXT("attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("death"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") }
+		{ TEXT("AM_Player_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.15f, 0.16f, 0.14f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("gs_slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.15f, 0.15f, 0.12f, 0.14f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Player_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.10f, 0.18f, 0.14f, 0.16f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Player_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.05f, 0.22f, 0.16f, 0.19f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.10f, 0.34f, 0.26f, 0.30f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.10f, 0.14f, 0.10f, 0.12f, EPerilousType::None, true, false, false, false, TEXT("gs_kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
+		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.05f, 0.28f, 0.22f, 0.25f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.05f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("ss_attack__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.10f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("gs_slide_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.15f, 0.20f, 0.16f, 0.18f, EPerilousType::None, true, false, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 0.95f, 0.52f, 0.42f, 0.48f, EPerilousType::None, true, false, false, false, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 1.05f, 0.45f, 0.35f, 0.40f, EPerilousType::Thrust, true, false, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.00f, 0.48f, 0.30f, 0.42f, EPerilousType::Sweep, true, false, false, false, TEXT("ss_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Dodge"), NAME_None, NAME_None, 1.30f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, true, false, TEXT(""), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash") },
+		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_power_up"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
+		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
+		{ TEXT("AM_DeflectRecoil"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_blocking"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01") },
+		{ TEXT("AM_ParrySuccess"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_block__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.90f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__4_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
+		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.05f, 0.20f, 0.15f, 0.18f, EPerilousType::None, false, false, false, true, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_death__2_"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
+		{ TEXT("AM_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_death"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") }
 	};
 
 	TMap<FString, UAnimMontage*> CreatedMontages;
@@ -1122,7 +1753,8 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 	}
 	UpdateAttackDataCsv(CreatedMontages);
 
-	UAnimBlueprint* AshboundABP = CreateAshboundAnimBlueprint(MannySkeleton);
+	UBlendSpace* SwordLocomotionBS = CreateSwordLocomotionBlendSpace(MannySkeleton, MannyMesh, RetargetedAnims);
+	UAnimBlueprint* AshboundABP = CreateAshboundAnimBlueprint(MannySkeleton, MannyMesh, SwordLocomotionBS, RetargetedAnims);
 	UCombatFeedbackDataAsset* FeedbackDA = CreateFeedbackDataAsset(Sounds, CreatedMontages, DeflectVFX, BlockVFX, FleshVFX, DeathblowVFX);
 
 	TMap<FString, UInputAction*> CustomActions;

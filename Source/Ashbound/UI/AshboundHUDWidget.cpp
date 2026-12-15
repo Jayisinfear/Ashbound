@@ -11,6 +11,7 @@ void UAshboundHUDWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 
+	SetVisibility(ESlateVisibility::HitTestInvisible);
 	if (PerilousKanjiBanner)
 	{
 		PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
@@ -131,8 +132,31 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	}
 	if (DeathblowPrompt)
 	{
-		const bool bCanDeathblow = bHasTarget && TargetPosture->IsPostureBroken();
-		DeathblowPrompt->SetVisibility(bCanDeathblow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		const UPostureComponent* PlayerPosture = CachedPlayer->GetPostureComponent();
+		const bool bPlayerDead = PlayerPosture && !PlayerPosture->IsAlive();
+		if (bPlayerDead)
+		{
+			if (UTextBlock* PromptTextBlock = Cast<UTextBlock>(DeathblowPrompt))
+			{
+				const FString PromptText = (PlayerPosture->GetRemainingResurrectionNodes() > 0)
+					? TEXT("DEATH — PRESS [E] TO RESURRECT")
+					: TEXT("DEATH — PRESS [E] TO RESPAWN AT IDOL");
+				PromptTextBlock->SetText(FText::FromString(PromptText));
+			}
+			DeathblowPrompt->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		else if (bHasTarget && TargetPosture->IsPostureBroken())
+		{
+			if (UTextBlock* PromptTextBlock = Cast<UTextBlock>(DeathblowPrompt))
+			{
+				PromptTextBlock->SetText(FText::FromString(TEXT("DEATHBLOW [LMB]")));
+			}
+			DeathblowPrompt->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		else
+		{
+			DeathblowPrompt->SetVisibility(ESlateVisibility::Collapsed);
+		}
 	}
 	if (PerilousKanjiBanner && GetWorld() && GetWorld()->GetTimeSeconds() >= PerilousHideWorldTime)
 	{

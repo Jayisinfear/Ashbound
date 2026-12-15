@@ -15,12 +15,18 @@ void AAshboundPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (IsLocalPlayerController() && HUDWidgetClass)
+	if (IsLocalPlayerController())
 	{
-		ActiveHUDWidget = CreateWidget<UAshboundHUDWidget>(this, HUDWidgetClass);
-		if (ActiveHUDWidget)
+		SetInputMode(FInputModeGameOnly());
+		SetShowMouseCursor(false);
+
+		if (HUDWidgetClass)
 		{
-			ActiveHUDWidget->AddToViewport(0);
+			ActiveHUDWidget = CreateWidget<UAshboundHUDWidget>(this, HUDWidgetClass);
+			if (ActiveHUDWidget)
+			{
+				ActiveHUDWidget->AddToViewport(0);
+			}
 		}
 	}
 

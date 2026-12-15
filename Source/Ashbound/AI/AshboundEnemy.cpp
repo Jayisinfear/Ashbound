@@ -18,6 +18,10 @@ AAshboundEnemy::AAshboundEnemy()
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 	GetCharacterMovement()->MaxWalkSpeed = 380.0f;
 	GetCharacterMovement()->bOrientRotationToMovement = true;
+	if (FNavMovementProperties* NavProps = GetCharacterMovement()->GetNavMovementProperties())
+	{
+		NavProps->bUseAccelerationForPaths = true;
+	}
 
 	AIControllerClass = AAshboundAIController::StaticClass();
 	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
@@ -56,6 +60,10 @@ void AAshboundEnemy::ResetCombatActor_Implementation()
 	}
 	SetActorHiddenInGame(false);
 	SetActorEnableCollision(true);
+	if (UCapsuleComponent* Cap = GetCapsuleComponent())
+	{
+		Cap->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	}
 
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{

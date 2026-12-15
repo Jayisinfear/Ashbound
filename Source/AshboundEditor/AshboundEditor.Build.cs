@@ -27,6 +27,7 @@ public class AshboundEditor : ModuleRules
 			"KismetCompiler",
 			"BlueprintGraph",
 			"AnimGraph",
+			"AnimationBlueprintLibrary",
 			"AnimationModifiers",
 			"MeshDescription",
 			"StaticMeshDescription",

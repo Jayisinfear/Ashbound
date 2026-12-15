@@ -106,6 +106,15 @@ void AAshboundCharacter::ValidateInputBindings() const
 void AAshboundCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	const bool bDeadOrBroken = CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken));
+	if (bDeadOrBroken)
+	{
+		bGuardInputHeld = false;
+	}
+	else if (bGuardInputHeld && CombatStateComp)
+	{
+		CombatStateComp->TryResumeHeldGuard();
+	}
 	UpdateLockOnCamera(DeltaSeconds);
 	UpdateMovementOrientation(DeltaSeconds);
 }
@@ -320,6 +329,7 @@ void AAshboundCharacter::OnChargedAttackPressed()
 
 void AAshboundCharacter::OnGuardPressed()
 {
+	bGuardInputHeld = true;
 	if (CombatStateComp)
 	{
 		CombatStateComp->TryStartGuard();
@@ -328,6 +338,7 @@ void AAshboundCharacter::OnGuardPressed()
 
 void AAshboundCharacter::OnGuardReleased()
 {
+	bGuardInputHeld = false;
 	if (CombatStateComp)
 	{
 		CombatStateComp->StopGuard();
@@ -341,13 +352,21 @@ void AAshboundCharacter::OnDodgePressed()
 		return;
 	}
 
-	FVector DodgeDir = GetActorForwardVector();
-	if (GetController() && !LastMoveInput.IsNearlyZero())
+	FVector DodgeDir = FVector::ZeroVector;
+	if (!LastMoveInput.IsNearlyZero())
 	{
-		const FRotator YawRot(0.0f, GetController()->GetControlRotation().Yaw, 0.0f);
+		const FRotator YawRot = GetController() ? FRotator(0.0f, GetController()->GetControlRotation().Yaw, 0.0f) : FRotator(0.0f, GetActorRotation().Yaw, 0.0f);
 		const FVector Fwd = FRotationMatrix(YawRot).GetUnitAxis(EAxis::X);
 		const FVector Right = FRotationMatrix(YawRot).GetUnitAxis(EAxis::Y);
-		DodgeDir = (Fwd * LastMoveInput.Y + Right * LastMoveInput.X).GetSafeNormal();
+		DodgeDir = (Fwd * LastMoveInput.Y + Right * LastMoveInput.X).GetSafeNormal2D();
+	}
+	if (DodgeDir.IsNearlyZero())
+	{
+		DodgeDir = GetPendingMovementInputVector().GetSafeNormal2D();
+	}
+	if (DodgeDir.IsNearlyZero())
+	{
+		DodgeDir = GetActorForwardVector().GetSafeNormal2D();
 	}
 	CombatStateComp->TryStartDodge(DodgeDir);
 }
@@ -387,11 +406,56 @@ void AAshboundCharacter::OnHealPressed()
 
 void AAshboundCharacter::OnInteractPressed()
 {
-	if (PostureComp && !PostureComp->IsAlive() && PostureComp->TryConsumeResurrection())
+	if (PostureComp && !PostureComp->IsAlive())
 	{
-		if (CombatStateComp)
+		if (PostureComp->TryConsumeResurrection())
 		{
-			CombatStateComp->RemoveStatusTag(AshboundTags::Status_Dead);
+			if (CombatStateComp)
+			{
+				CombatStateComp->NotifyResurrected();
+			}
+			return;
+		}
+
+		// No resurrection nodes left: respawn cleanly at nearest Sculptor's Idol if present.
+		if (GetWorld())
+		{
+			TArray<AActor*> Idols;
+			UGameplayStatics::GetAllActorsOfClass(GetWorld(), ASculptorsIdol::StaticClass(), Idols);
+			ASculptorsIdol* NearestIdol = nullptr;
+			float BestDistSq = FLT_MAX;
+			for (AActor* Actor : Idols)
+			{
+				if (ASculptorsIdol* Idol = Cast<ASculptorsIdol>(Actor))
+				{
+					const float DistSq = FVector::DistSquared(GetActorLocation(), Idol->GetActorLocation());
+					if (DistSq < BestDistSq)
+					{
+						BestDistSq = DistSq;
+						NearestIdol = Idol;
+					}
+				}
+			}
+			if (NearestIdol && GetWorld())
+			{
+				const FRotator RespawnRotation = GetActorRotation();
+				const auto TryRespawnAt = [this, &RespawnRotation](FVector Candidate) -> bool
+				{
+					return GetWorld() && GetWorld()->FindTeleportSpot(this, Candidate, RespawnRotation) && TeleportTo(Candidate, RespawnRotation, false, true);
+				};
+
+				const FVector PrimaryLoc = NearestIdol->GetActorLocation() + NearestIdol->GetActorForwardVector() * 140.0f + FVector(0.0f, 0.0f, 40.0f);
+				const FVector FallbackLoc = NearestIdol->GetActorLocation() + FVector(0.0f, 0.0f, 80.0f);
+				if (TryRespawnAt(PrimaryLoc) || TryRespawnAt(FallbackLoc))
+				{
+					NearestIdol->RestAtIdol(this);
+					if (CombatStateComp)
+					{
+						CombatStateComp->NotifyResurrected();
+					}
+				}
+				return;
+			}
 		}
 		return;
 	}
@@ -620,17 +684,23 @@ void AAshboundCharacter::UpdateMovementOrientation(float DeltaSeconds)
 		return;
 	}
 
-	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	const bool bDeadOrBroken = CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken));
+	if (bDeadOrBroken)
 	{
+		bGuardInputHeld = false;
 		if (bIsSprinting)
 		{
 			OnSprintEnd();
 		}
 		ClearMoveInput();
+		MoveComp->bOrientRotationToMovement = false;
+		return;
 	}
 
 	const bool bStrafeLocked = LockedTarget.IsValid() && !bIsSprinting;
-	MoveComp->bOrientRotationToMovement = !bStrafeLocked;
+	const bool bGuarding = CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Guarding);
+	const bool bDodging = CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Dodging);
+	MoveComp->bOrientRotationToMovement = !bStrafeLocked && !bGuarding && !bDodging;
 
 	if (bStrafeLocked)
 	{
@@ -641,5 +711,10 @@ void AAshboundCharacter::UpdateMovementOrientation(float DeltaSeconds)
 			const FRotator DesiredActorRot(0.0f, ToTarget.Rotation().Yaw, 0.0f);
 			SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredActorRot, DeltaSeconds, 14.0f));
 		}
+	}
+	else if (bGuarding && GetController())
+	{
+		const FRotator DesiredActorRot(0.0f, GetController()->GetControlRotation().Yaw, 0.0f);
+		SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredActorRot, DeltaSeconds, 16.0f));
 	}
 }

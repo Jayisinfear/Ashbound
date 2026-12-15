@@ -8,6 +8,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "Components/CapsuleComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "MotionWarpingComponent.h"
@@ -58,6 +59,18 @@ void UCombatStateComponent::BeginPlay()
 	}
 }
 
+void UCombatStateComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	RestoreDodgeFriction();
+	RestoreHitstop();
+	ClearFallbackTraceTimers();
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(PerilousClearHandle);
+	}
+	Super::EndPlay(EndPlayReason);
+}
+
 void UCombatStateComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
@@ -65,11 +78,7 @@ void UCombatStateComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	// Real-time Hitstop recovery (immune to CustomTimeDilation freeze)
 	if (bHitstopActive && FPlatformTime::Seconds() >= HitstopEndWallTime)
 	{
-		bHitstopActive = false;
-		if (GetOwner())
-		{
-			GetOwner()->CustomTimeDilation = PreHitstopTimeDilation;
-		}
+		RestoreHitstop();
 	}
 
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
@@ -110,6 +119,7 @@ void UCombatStateComponent::StopAllOwnerMontages(float BlendOut)
 void UCombatStateComponent::PrepareActionTransition()
 {
 	StopGuard();
+	RestoreDodgeFriction();
 	ClearFallbackTraceTimers();
 	++ActionGeneration;
 	SetActionDeadline(0.0);
@@ -130,6 +140,34 @@ void UCombatStateComponent::PrepareActionTransition()
 	StopAllOwnerMontages(0.06f);
 }
 
+void UCombatStateComponent::RestoreDodgeFriction()
+{
+	if (!bDodgeFrictionApplied)
+	{
+		return;
+	}
+	bDodgeFrictionApplied = false;
+	if (OwnerCharacter)
+	{
+		if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())
+		{
+			MoveComp->GroundFriction = PreDodgeGroundFriction;
+			MoveComp->BrakingDecelerationWalking = PreDodgeBrakingDecel;
+		}
+	}
+}
+
+void UCombatStateComponent::RestoreHitstop()
+{
+	if (AActor* Owner = GetOwner(); Owner && bHitstopActive && FMath::IsNearlyEqual(Owner->CustomTimeDilation, 0.03f))
+	{
+		Owner->CustomTimeDilation = PreHitstopTimeDilation;
+	}
+	bHitstopActive = false;
+	HitstopEndWallTime = 0.0;
+	PreHitstopTimeDilation = 1.0f;
+}
+
 void UCombatStateComponent::FinishActiveAction(uint64 ExpectedGenToken)
 {
 	if (ExpectedGenToken != ActionGeneration)
@@ -140,6 +178,7 @@ void UCombatStateComponent::FinishActiveAction(uint64 ExpectedGenToken)
 	const bool bWasDeathblow = HasTag(AshboundTags::Action_Deathblow);
 	SetActionDeadline(0.0);
 	ClearFallbackTraceTimers();
+	RestoreDodgeFriction();
 
 	if (bWasHealing && !bHealAppliedThisDrink && PostureComp)
 	{
@@ -181,6 +220,7 @@ void UCombatStateComponent::ClearFallbackTraceTimers()
 void UCombatStateComponent::InterruptCurrentAction()
 {
 	ClearFallbackTraceTimers();
+	RestoreDodgeFriction();
 	++ActionGeneration;
 	SetActionDeadline(0.0);
 
@@ -553,6 +593,20 @@ bool UCombatStateComponent::TryStartGuard()
 	return true;
 }
 
+void UCombatStateComponent::TryResumeHeldGuard()
+{
+	if (!CanStartAction() || HasTag(AshboundTags::Action_Guarding) || HasTag(AshboundTags::Action_Attacking) ||
+		HasTag(AshboundTags::Action_Dodging) || HasTag(AshboundTags::Action_Healing))
+	{
+		return;
+	}
+	ActiveTags.AddTag(AshboundTags::Action_Guarding);
+	if (PostureComp)
+	{
+		PostureComp->SetGuardingState(true);
+	}
+}
+
 void UCombatStateComponent::StopGuard()
 {
 	ActiveTags.RemoveTag(AshboundTags::Action_Guarding);
@@ -564,7 +618,7 @@ void UCombatStateComponent::StopGuard()
 
 bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 {
-	if (!CanStartAction())
+	if (!CanStartAction() || !OwnerCharacter)
 	{
 		return false;
 	}
@@ -575,19 +629,26 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 		return false;
 	}
 
+	if (DodgeWorldDir.ContainsNaN())
+	{
+		return false;
+	}
+
+	FVector Dir = DodgeWorldDir.GetSafeNormal2D();
+	if (Dir.IsNearlyZero())
+	{
+		Dir = OwnerCharacter->GetActorForwardVector().GetSafeNormal2D();
+	}
+	if (Dir.ContainsNaN() || Dir.IsNearlyZero())
+	{
+		return false;
+	}
+
 	const bool bWasHealing = HasTag(AshboundTags::Action_Healing);
 	PrepareActionTransition();
 	bHealAppliedThisDrink = true;
 	ActiveTags.AddTag(AshboundTags::Action_Dodging);
 	AddStatusTag(AshboundTags::Status_IFrames);
-
-	FVector Dir = DodgeWorldDir;
-	Dir.Z = 0.0f;
-	if (Dir.IsNearlyZero() && OwnerCharacter)
-	{
-		Dir = OwnerCharacter->GetActorForwardVector();
-	}
-	Dir.Normalize();
 
 	bDodgingTowardTarget = false;
 	bMikiriWindowActive = false;
@@ -604,10 +665,22 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 
 	if (OwnerCharacter)
 	{
-		OwnerCharacter->LaunchCharacter(Dir * 680.0f, true, false);
+		if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())
+		{
+			if (!bDodgeFrictionApplied)
+			{
+				PreDodgeGroundFriction = MoveComp->GroundFriction;
+				PreDodgeBrakingDecel = MoveComp->BrakingDecelerationWalking;
+				bDodgeFrictionApplied = true;
+			}
+			MoveComp->GroundFriction = 0.4f;
+			MoveComp->BrakingDecelerationWalking = 240.0f;
+			MoveComp->Velocity.X = Dir.X * 940.0f;
+			MoveComp->Velocity.Y = Dir.Y * 940.0f;
+		}
 		if (FeedbackData && FeedbackData->DodgeMontage && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
 		{
-			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->DodgeMontage, 1.15f);
+			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->DodgeMontage, 1.25f);
 		}
 		else if (bWasHealing)
 		{
@@ -616,7 +689,7 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 	}
 
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-	SetActionDeadline(Now + 0.34);
+	SetActionDeadline(Now + 0.30);
 	return true;
 }
 
@@ -816,6 +889,8 @@ bool UCombatStateComponent::TryStartJumpKick()
 void UCombatStateComponent::ResetToIdle()
 {
 	ClearFallbackTraceTimers();
+	RestoreDodgeFriction();
+	StopAllOwnerMontages(0.05f);
 	++ActionGeneration;
 	++PerilousWarningGeneration;
 	ActiveTags.Reset();
@@ -829,17 +904,18 @@ void UCombatStateComponent::ResetToIdle()
 	bHealAppliedThisDrink = false;
 	SetActionDeadline(0.0);
 	PostureBreakEndWorldTime = 0.0;
-	if (GetOwner() && bHitstopActive)
+	if (OwnerCharacter)
 	{
-		GetOwner()->CustomTimeDilation = PreHitstopTimeDilation;
+		if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())
+		{
+			MoveComp->SetMovementMode(MOVE_Walking);
+		}
+		if (UCapsuleComponent* Cap = OwnerCharacter->GetCapsuleComponent())
+		{
+			Cap->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+		}
 	}
-	else if (GetOwner())
-	{
-		GetOwner()->CustomTimeDilation = 1.0f;
-	}
-	bHitstopActive = false;
-	HitstopEndWallTime = 0.0;
-	PreHitstopTimeDilation = 1.0f;
+	RestoreHitstop();
 	if (WeaponTraceComp && WeaponTraceComp->IsSwingActive())
 	{
 		WeaponTraceComp->EndSwingTrace();
@@ -879,6 +955,20 @@ void UCombatStateComponent::DeliverBladeHitTo(AActor* DefenderActor, const FVect
 		PostureComp->ApplyPostureDamage(Result.AttackerPostureDamage, true);
 	}
 
+	// Recoil non-armored attacker on Deflect / Mikiri / Jump-Kick
+	if ((Result.Outcome == EResolveHitOutcome::Deflected || Result.Outcome == EResolveHitOutcome::MikiriCountered || Result.Outcome == EResolveHitOutcome::JumpKickCountered) &&
+		!EffectiveRow.bAttackerHasSuperArmor && (!PostureComp || PostureComp->IsAlive()))
+	{
+		InterruptCurrentAction();
+		if (OwnerCharacter && FeedbackData && FeedbackData->DeflectRecoilMontage)
+		{
+			if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+			{
+				AnimInst->Montage_Play(FeedbackData->DeflectRecoilMontage, 1.0f);
+			}
+		}
+	}
+
 	if (Result.HitstopDuration > 0.0f)
 	{
 		TriggerActorHitstop(DefenderActor, Result.HitstopDuration);
@@ -890,8 +980,15 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 	const FAttackFrameDataRow& AttackRow,
 	const FVector& HitLocation)
 {
+	if ((PostureComp && !PostureComp->IsAlive()) || HasTag(AshboundTags::Status_Dead))
+	{
+		FResolveHitResult IgnoredResult;
+		IgnoredResult.Outcome = EResolveHitOutcome::Ignored;
+		return IgnoredResult;
+	}
+
 	FDefenderCombatState DefState;
-	DefState.bIsAlive = PostureComp ? PostureComp->IsAlive() : true;
+	DefState.bIsAlive = true;
 	DefState.bIsInvulnerable = HasTag(AshboundTags::Status_Invulnerable);
 	DefState.bHasIFrames = HasTag(AshboundTags::Status_IFrames);
 	DefState.bIsGuarding = HasTag(AshboundTags::Action_Guarding);
@@ -917,7 +1014,7 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 	{
 		const FVector ToAttacker = (AttackerActor->GetActorLocation() - GetOwner()->GetActorLocation()).GetSafeNormal2D();
 		const FVector Fwd = GetOwner()->GetActorForwardVector().GetSafeNormal2D();
-		DefState.bFacingAttacker = FVector::DotProduct(Fwd, ToAttacker) >= -0.15f;
+		DefState.bFacingAttacker = FVector::DotProduct(Fwd, ToAttacker) >= -0.35f;
 	}
 
 	const float CurPosture = PostureComp ? PostureComp->GetPosture() : 0.0f;
@@ -964,11 +1061,15 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 				}
 			}
 		}
-		else if (Res.Outcome == EResolveHitOutcome::Deflected && OwnerCharacter && FeedbackData && FeedbackData->DeflectRecoilMontage)
+		else if (Res.Outcome == EResolveHitOutcome::Deflected && OwnerCharacter && FeedbackData)
 		{
-			if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+			UAnimMontage* ParryAnim = FeedbackData->ParrySuccessMontage ? FeedbackData->ParrySuccessMontage.Get() : FeedbackData->DeflectRecoilMontage.Get();
+			if (ParryAnim)
 			{
-				AnimInst->Montage_Play(FeedbackData->DeflectRecoilMontage, 1.0f);
+				if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+				{
+					AnimInst->Montage_Play(ParryAnim, 1.15f);
+				}
 			}
 		}
 
@@ -1137,6 +1238,51 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 {
 	InterruptCurrentAction();
 	StopGuard();
+	RestoreHitstop();
+	RemoveStatusTag(AshboundTags::Status_PerilousWarning);
+	++PerilousWarningGeneration;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(PerilousClearHandle);
+	}
 	AddStatusTag(AshboundTags::Status_Dead);
 	PostureBreakEndWorldTime = 0.0;
+
+	if (OwnerCharacter)
+	{
+		if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())
+		{
+			MoveComp->StopMovementImmediately();
+			MoveComp->DisableMovement();
+		}
+		if (UCapsuleComponent* Cap = OwnerCharacter->GetCapsuleComponent())
+		{
+			Cap->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		}
+		UAnimMontage* DieAnim = (FeedbackData && FeedbackData->DeathMontage)
+			? FeedbackData->DeathMontage.Get()
+			: (FeedbackData ? FeedbackData->DeathblowVictimCollapseMontage.Get() : nullptr);
+		if (DieAnim && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
+		{
+			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(DieAnim, 1.0f);
+		}
+	}
+}
+
+void UCombatStateComponent::NotifyResurrected()
+{
+	RemoveStatusTag(AshboundTags::Status_Dead);
+	RemoveStatusTag(AshboundTags::Status_PostureBroken);
+	StopAllOwnerMontages(0.15f);
+	if (OwnerCharacter)
+	{
+		if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())
+		{
+			MoveComp->SetMovementMode(MOVE_Walking);
+		}
+		if (UCapsuleComponent* Cap = OwnerCharacter->GetCapsuleComponent())
+		{
+			Cap->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+		}
+	}
 }

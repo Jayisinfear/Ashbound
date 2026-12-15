@@ -69,8 +69,9 @@ void UCombatAIComponent::AcquireTarget()
 	}
 	if (APawn* PlayerPawn = UGameplayStatics::GetPlayerPawn(GetWorld(), 0))
 	{
+		const UPostureComponent* PlayerPosture = PlayerPawn->FindComponentByClass<UPostureComponent>();
 		const float Dist = FVector::Dist(PlayerPawn->GetActorLocation(), Owner->GetActorLocation());
-		if (Dist <= AggroRange)
+		if (PlayerPosture && PlayerPosture->IsAlive() && Dist <= AggroRange)
 		{
 			TargetPlayer = PlayerPawn;
 			if (CombatStateComp)
@@ -164,8 +165,21 @@ void UCombatAIComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 		const float DistToTarget = FVector::Dist(TargetPlayer->GetActorLocation(), GetOwner()->GetActorLocation());
 		if (!PlayerPosture || !PlayerPosture->IsAlive() || DistToTarget > AggroRange * 1.25f)
 		{
+			const bool bPlayerDied = (!PlayerPosture || !PlayerPosture->IsAlive());
 			TargetPlayer.Reset();
 			CombatStateComp->SetCurrentTarget(nullptr);
+			if (bPlayerDied)
+			{
+				CombatStateComp->StopGuard();
+				CombatStateComp->InterruptCurrentAction();
+				if (const APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+				{
+					if (AAIController* AIC = Cast<AAIController>(OwnerPawn->GetController()))
+					{
+						AIC->StopMovement();
+					}
+				}
+			}
 		}
 	}
 
