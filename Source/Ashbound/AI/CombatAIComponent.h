@@ -1,0 +1,83 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Combat/AshboundCombatTypes.h"
+#include "CombatAIComponent.generated.h"
+
+class UDataTable;
+class UCombatStateComponent;
+class UPostureComponent;
+class AAIController;
+
+/**
+ * Data-driven C++ AI controller component for Samurai dummies and Multi-Phase Katana Bosses.
+ * Reads move weights, ranges, cooldowns, and phase gates from Data/DT_BossMoves.csv with seeded RNG.
+ */
+UCLASS(ClassGroup = (Ashbound), meta = (BlueprintSpawnableComponent))
+class ASHBOUND_API UCombatAIComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UCombatAIComponent();
+
+	virtual void BeginPlay() override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Data")
+	TObjectPtr<UDataTable> MoveDataTable;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
+	bool bIsFeelGauntletDummy = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
+	float AggroRange = 1400.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
+	float PreferredCombatDist = 200.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float DeflectReactionChance = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float BlockReactionChance = 0.35f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
+	float DecisionIntervalSec = 0.45f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
+	int32 RandomSeed = 1337;
+
+	UFUNCTION(BlueprintPure, Category = "AI|State")
+	int32 GetCurrentPhase() const { return CurrentPhase; }
+
+	UFUNCTION(BlueprintCallable, Category = "AI|State")
+	void SetPhase(int32 NewPhase) { CurrentPhase = FMath::Max(1, NewPhase); }
+
+	UFUNCTION(BlueprintCallable, Category = "AI|State")
+	void OnIncomingDanger(AActor* DangerSource, EPerilousType PerilousType);
+
+	UFUNCTION(BlueprintCallable, Category = "AI|State")
+	void ResetAI();
+
+private:
+	UPROPERTY(Transient)
+	TObjectPtr<UCombatStateComponent> CombatStateComp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPostureComponent> PostureComp;
+
+	TWeakObjectPtr<AActor> TargetPlayer;
+	FRandomStream RngStream;
+	int32 CurrentPhase = 1;
+	float BaseDecisionIntervalSec = 0.45f;
+	double NextDecisionTime = 0.0;
+	double AIGuardReleaseTime = 0.0;
+
+	TMap<FName, double> MoveCooldownReadyTimes;
+
+	void AcquireTarget();
+	void UpdateMovementAndAttacks(double Now);
+	const FBossMoveRow* PickWeightedMove(float DistanceToTarget, bool bPlayerGuarding, double Now);
+};

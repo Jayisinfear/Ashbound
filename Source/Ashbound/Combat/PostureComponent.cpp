@@ -1,0 +1,215 @@
+#include "Combat/PostureComponent.h"
+#include "Combat/AshboundCombatTypes.h"
+#include "HAL/IConsoleManager.h"
+#include "Engine/World.h"
+
+static TAutoConsoleVariable<int32> CVarInfiniteGourd(
+	TEXT("ashbound.InfiniteGourd"),
+	0,
+	TEXT("Set to 1 to keep Healing Gourd charges infinite during boss playtesting."),
+	ECVF_Cheat);
+
+UPostureComponent::UPostureComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+}
+
+void UPostureComponent::BeginPlay()
+{
+	Super::BeginPlay();
+	RestoreAll();
+}
+
+void UPostureComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	if (bIsDead || bIsPostureBroken || CurrentPosture <= 0.0f)
+	{
+		return;
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if ((Now - LastPostureHitTime) < static_cast<double>(PostureRegenDelaySec))
+	{
+		return;
+	}
+
+	const float RegenRate = AshboundCombat::ComputePostureRegenRate(
+		BasePostureRegenPerSec,
+		CurrentHealth,
+		MaxHealth,
+		bGuarding,
+		bBurning);
+
+	if (RegenRate > 0.0f)
+	{
+		CurrentPosture = FMath::Max(0.0f, CurrentPosture - RegenRate * DeltaTime);
+		BroadcastVitals();
+	}
+}
+
+void UPostureComponent::ApplyHealthDamage(float Amount)
+{
+	if (bIsDead || !FMath::IsFinite(Amount) || Amount <= 0.0f)
+	{
+		return;
+	}
+
+	CurrentHealth = FMath::Max(0.0f, CurrentHealth - Amount);
+	if (CurrentHealth <= 0.0f)
+	{
+		// Health reaching 0 consumes one Deathblow node if multiple nodes remain.
+		if (RemainingDeathblowNodes > 1)
+		{
+			RemainingDeathblowNodes -= 1;
+			CurrentHealth = MaxHealth;
+			CurrentPosture = 0.0f;
+			bIsPostureBroken = false;
+			OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
+		}
+		else
+		{
+			RemainingDeathblowNodes = 0;
+			bIsDead = true;
+			OnDeathblowNodesChanged.Broadcast(0, MaxDeathblowNodes);
+			OnActorDied.Broadcast(GetOwner());
+		}
+	}
+	BroadcastVitals();
+}
+
+bool UPostureComponent::ApplyPostureDamage(float Amount, bool bAllowPostureBreak)
+{
+	if (bIsDead || !FMath::IsFinite(Amount) || Amount <= 0.0f)
+	{
+		return false;
+	}
+
+	LastPostureHitTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	if (!bAllowPostureBreak)
+	{
+		CurrentPosture = FMath::Min(FMath::Max(0.0f, MaxPosture - 1.0f), CurrentPosture + Amount);
+		BroadcastVitals();
+		return false;
+	}
+
+	CurrentPosture = FMath::Min(MaxPosture, CurrentPosture + Amount);
+	const bool bJustBroke = !bIsPostureBroken && (CurrentPosture >= MaxPosture);
+	if (bJustBroke)
+	{
+		bIsPostureBroken = true;
+	}
+	BroadcastVitals();
+	if (bJustBroke)
+	{
+		OnPostureBroken.Broadcast(GetOwner());
+	}
+	return bJustBroke;
+}
+
+void UPostureComponent::ClearPostureBreak()
+{
+	bIsPostureBroken = false;
+	CurrentPosture = 0.0f;
+	BroadcastVitals();
+}
+
+bool UPostureComponent::ConsumeDeathblowNode()
+{
+	if (bIsDead)
+	{
+		return false;
+	}
+
+	RemainingDeathblowNodes = FMath::Max(0, RemainingDeathblowNodes - 1);
+	bIsPostureBroken = false;
+	CurrentPosture = 0.0f;
+	OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
+
+	if (RemainingDeathblowNodes <= 0)
+	{
+		CurrentHealth = 0.0f;
+		bIsDead = true;
+		OnActorDied.Broadcast(GetOwner());
+	}
+	else
+	{
+		CurrentHealth = MaxHealth;
+	}
+
+	BroadcastVitals();
+	return true;
+}
+
+bool UPostureComponent::TryConsumeGourdCharge()
+{
+	if (bIsDead)
+	{
+		return false;
+	}
+	if (CVarInfiniteGourd.GetValueOnGameThread() > 0)
+	{
+		return true;
+	}
+	if (RemainingGourdCharges <= 0)
+	{
+		return false;
+	}
+	RemainingGourdCharges -= 1;
+	return true;
+}
+
+void UPostureComponent::ApplyHealAmount(float Amount)
+{
+	if (bIsDead || !FMath::IsFinite(Amount) || Amount <= 0.0f)
+	{
+		return;
+	}
+	CurrentHealth = FMath::Min(MaxHealth, CurrentHealth + Amount);
+	BroadcastVitals();
+}
+
+bool UPostureComponent::TryConsumeResurrection()
+{
+	if (!bIsDead || RemainingResurrectionNodes <= 0)
+	{
+		return false;
+	}
+	RemainingResurrectionNodes -= 1;
+	bIsDead = false;
+	bIsPostureBroken = false;
+	CurrentHealth = MaxHealth * 0.5f;
+	CurrentPosture = 0.0f;
+	RemainingDeathblowNodes = FMath::Max(1, MaxDeathblowNodes);
+	BroadcastVitals();
+	return true;
+}
+
+void UPostureComponent::RestoreAll()
+{
+	MaxHealth = FMath::Max(1.0f, MaxHealth);
+	MaxPosture = FMath::Max(1.0f, MaxPosture);
+	MaxDeathblowNodes = FMath::Max(1, MaxDeathblowNodes);
+	MaxGourdCharges = FMath::Max(0, MaxGourdCharges);
+	MaxResurrectionNodes = FMath::Max(0, MaxResurrectionNodes);
+
+	bIsDead = false;
+	bIsPostureBroken = false;
+	bGuarding = false;
+	bBurning = false;
+	CurrentHealth = MaxHealth;
+	CurrentPosture = 0.0f;
+	RemainingDeathblowNodes = FMath::Max(1, MaxDeathblowNodes);
+	RemainingGourdCharges = MaxGourdCharges;
+	RemainingResurrectionNodes = MaxResurrectionNodes;
+	LastPostureHitTime = GetWorld() ? (GetWorld()->GetTimeSeconds() - static_cast<double>(PostureRegenDelaySec)) : -10.0;
+	OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
+	BroadcastVitals();
+}
+
+void UPostureComponent::BroadcastVitals()
+{
+	OnVitalsChanged.Broadcast(CurrentHealth, MaxHealth, CurrentPosture, MaxPosture);
+}

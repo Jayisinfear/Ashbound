@@ -1,0 +1,8 @@
+---,AttackId,MinPhase,MaxPhase,MinRange,MaxRange,Weight,CooldownSec,bRequiresPlayerGuarding,bIsDelayedFeint
+Enemy_Slash_1,Enemy_Slash_1,1,2,0,240,1.4,0.8,False,False
+Enemy_Slash_2,Enemy_Slash_2,1,2,0,250,1.1,1.2,False,False
+Boss_Combo_1,Boss_Combo_1,1,2,0,280,1.5,1.0,False,False
+Boss_Combo_2,Boss_Combo_2,1,2,0,270,1.2,1.4,False,False
+Boss_DelayedStrike,Boss_DelayedStrike,1,2,100,340,0.9,3.0,True,True
+Boss_PerilousThrust,Boss_PerilousThrust,1,2,140,420,0.8,4.0,False,False
+Boss_PerilousSweep,Boss_PerilousSweep,2,2,0,260,0.85,4.5,False,False

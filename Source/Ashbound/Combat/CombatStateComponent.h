@@ -1,0 +1,188 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "GameplayTagContainer.h"
+#include "Combat/AshboundCombatTypes.h"
+#include "CombatStateComponent.generated.h"
+
+class UDataTable;
+class UCombatFeedbackDataAsset;
+class UPostureComponent;
+class UInputBufferComponent;
+class UWeaponTraceComponent;
+class UAnimMontage;
+class ACharacter;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnCombatHitResolved, EResolveHitOutcome, Outcome, AActor*, Attacker, FVector, HitLocation);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnPerilousTelegraph, EPerilousType, PerilousType, AActor*, SourceActor);
+
+/**
+ * Orchestrates orthogonal Action/Status GameplayTags, ResolveHit(), actor-only Hitstop,
+ * MotionWarping Deathblows, Healing Gourd rules, and CSV-backed attack frame data.
+ */
+UCLASS(ClassGroup = (Ashbound), meta = (BlueprintSpawnableComponent))
+class ASHBOUND_API UCombatStateComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UCombatStateComponent();
+
+	virtual void BeginPlay() override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	/** Optional DataTable asset override; if null, loads Data/DT_AttackData.csv at BeginPlay. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Data")
+	TObjectPtr<UDataTable> AttackDataTable;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Feedback")
+	TObjectPtr<UCombatFeedbackDataAsset> FeedbackData;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
+	float PostureBrokenDurationSec = 2.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
+	float DeathblowMaxRange = 240.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
+	float DeathblowWarpOffset = 105.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
+	bool bConsumeGourdOnStart = true;
+
+	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
+	FOnCombatHitResolved OnCombatHitResolved;
+
+	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
+	FOnPerilousTelegraph OnPerilousTelegraph;
+
+	// --- Tag & State Queries ---
+	UFUNCTION(BlueprintPure, Category = "Combat|Tags")
+	const FGameplayTagContainer& GetActiveTags() const { return ActiveTags; }
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Tags")
+	bool HasTag(FGameplayTag Tag) const { return ActiveTags.HasTag(Tag); }
+
+	void AddStatusTag(FGameplayTag Tag);
+	void RemoveStatusTag(FGameplayTag Tag);
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Targeting")
+	AActor* GetCurrentTarget() const { return CurrentTarget.Get(); }
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Targeting")
+	void SetCurrentTarget(AActor* NewTarget) { CurrentTarget = NewTarget; }
+
+	// --- Notify Helpers ---
+	bool IsAttackCommitted() const { return bAttackCommitted; }
+	void MarkAttackCommitted() { bAttackCommitted = true; }
+	void SetMikiriWindowActive(bool bActive) { bMikiriWindowActive = bActive; }
+	void SetComboWindowOpen(bool bOpen);
+
+	// --- Player / AI Actions ---
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartLightAttack();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartAttackById(FName AttackId);
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartChargedThrust();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartGuard();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	void StopGuard();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartDodge(FVector DodgeWorldDir);
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartHeal();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartDeathblow(AActor* Victim);
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartJumpKick();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	void ResetToIdle();
+
+	// --- Hit Delivery & Resolution ---
+	void DeliverBladeHitTo(AActor* DefenderActor, const FVector& HitLocation, FName AttackId);
+	FResolveHitResult ReceiveBladeHit(AActor* AttackerActor, const FAttackFrameDataRow& AttackRow, const FVector& HitLocation);
+
+	void ExecutePendingDeathblowCollapse();
+	void BroadcastPerilousTelegraph(EPerilousType Type, AActor* SourceActor);
+
+	const FAttackFrameDataRow* FindAttackRow(FName AttackId) const;
+	void TriggerActorHitstop(AActor* OtherActor, float DurationSec);
+
+private:
+	UPROPERTY(Transient)
+	TObjectPtr<ACharacter> OwnerCharacter;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPostureComponent> PostureComp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputBufferComponent> InputBufferComp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponTraceComponent> WeaponTraceComp;
+
+	FGameplayTagContainer ActiveTags;
+	TWeakObjectPtr<AActor> CurrentTarget;
+	TWeakObjectPtr<AActor> PendingDeathblowVictim;
+
+	int32 ComboIndex = 0;
+	FName ActiveAttackId = NAME_None;
+	bool bAttackCommitted = false;
+	bool bComboWindowOpen = false;
+	bool bMikiriWindowActive = false;
+	bool bDodgingTowardTarget = false;
+	bool bHealAppliedThisDrink = false;
+
+	// AI guard timestamp support (players use UInputBufferComponent)
+	double AIGuardPressedTime = -10.0;
+
+	// Real-time actor hitstop state (uses FPlatformTime::Seconds, never GlobalTimeDilation)
+	bool bHitstopActive = false;
+	double HitstopEndWallTime = 0.0;
+	float PreHitstopTimeDilation = 1.0f;
+
+	// Attack & warning lifecycle guards
+	uint64 ActionGeneration = 0;
+	uint64 PerilousWarningGeneration = 0;
+	FTimerHandle FallbackTraceStartHandle;
+	FTimerHandle FallbackTraceEndHandle;
+	FTimerHandle PerilousClearHandle;
+
+	// Timers for non-montage action fallbacks & posture break recovery
+	uint64 TimedActionGeneration = 0;
+	double ActionEndWorldTime = 0.0;
+	double PostureBreakEndWorldTime = 0.0;
+
+	bool CanStartAction() const;
+	void ClearActionTags();
+	void ClearFallbackTraceTimers();
+	void StopAllOwnerMontages(float BlendOut = 0.08f);
+	void PrepareActionTransition();
+	void SetActionDeadline(double EndWorldTime);
+	void InterruptCurrentAction();
+	bool PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row);
+	void ApplyAttackLunge(float Distance);
+	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location);
+	void HandleBufferedInputIfReady();
+
+	void FinishActiveAction(uint64 ExpectedGenToken);
+	void OnAttackMontageEnded(UAnimMontage* Montage, bool bInterrupted, uint64 GenToken);
+
+	UFUNCTION()
+	void HandlePostureBroken(AActor* BrokenActor);
+
+	UFUNCTION()
+	void HandleActorDied(AActor* DeadActor);
+};

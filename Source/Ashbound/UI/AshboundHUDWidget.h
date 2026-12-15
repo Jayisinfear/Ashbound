@@ -1,0 +1,62 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "Combat/AshboundCombatTypes.h"
+#include "AshboundHUDWidget.generated.h"
+
+class UProgressBar;
+class UTextBlock;
+class UWidget;
+class AAshboundCharacter;
+
+/**
+ * C++ HUD base class with BindWidgetOptional slots for Player/Boss HP, Posture, Gourd, Emblems, and Perilous alerts.
+ */
+UCLASS(Abstract)
+class ASHBOUND_API UAshboundHUDWidget : public UUserWidget
+{
+	GENERATED_BODY()
+
+public:
+	virtual void NativeConstruct() override;
+	virtual void NativeDestruct() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+
+protected:
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UProgressBar> PlayerHealthBar;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UProgressBar> PlayerPostureBar;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> GourdCountText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> EmblemCountText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UProgressBar> TargetHealthBar;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UProgressBar> TargetPostureBar;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> TargetDeathblowPipsText;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> PerilousKanjiBanner;
+
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> DeathblowPrompt;
+
+private:
+	TWeakObjectPtr<AAshboundCharacter> CachedPlayer;
+	double PerilousHideWorldTime = 0.0;
+
+	void CacheAndBindPlayer();
+
+	UFUNCTION()
+	void HandlePerilousTelegraph(EPerilousType PerilousType, AActor* SourceActor);
+};

@@ -1,97 +1,180 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
-// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
-
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "Logging/LogMacros.h"
+#include "Combat/AshboundCombatInterfaces.h"
 #include "AshboundCharacter.generated.h"
 
 class USpringArmComponent;
 class UCameraComponent;
 class UInputAction;
+class UCombatStateComponent;
+class UPostureComponent;
+class UWeaponTraceComponent;
+class UInputBufferComponent;
+class UMotionWarpingComponent;
+class UProstheticComponent;
+class UGrappleComponent;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
 
-/**
- *  A simple player-controllable third person character
- *  Implements a controllable orbiting camera
- */
 UCLASS(abstract)
-class AAshboundCharacter : public ACharacter
+class ASHBOUND_API AAshboundCharacter : public ACharacter, public IAshboundDangerReceiver
 {
 	GENERATED_BODY()
 
-	/** Camera boom positioning the camera behind the character */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
-	USpringArmComponent* CameraBoom;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<USpringArmComponent> CameraBoom;
 
-	/** Follow camera */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
-	UCameraComponent* FollowCamera;
-	
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UCameraComponent> FollowCamera;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UCombatStateComponent> CombatStateComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UPostureComponent> PostureComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UWeaponTraceComponent> WeaponTraceComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UInputBufferComponent> InputBufferComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UMotionWarpingComponent> MotionWarpingComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Stretch", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UProstheticComponent> ProstheticComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Stretch", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UGrappleComponent> GrappleComp;
+
 protected:
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> JumpAction;
 
-	/** Jump Input Action */
-	UPROPERTY(EditAnywhere, Category="Input")
-	UInputAction* JumpAction;
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> MoveAction;
 
-	/** Move Input Action */
-	UPROPERTY(EditAnywhere, Category="Input")
-	UInputAction* MoveAction;
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> LookAction;
 
-	/** Look Input Action */
-	UPROPERTY(EditAnywhere, Category="Input")
-	UInputAction* LookAction;
+	UPROPERTY(EditAnywhere, Category = "Input")
+	TObjectPtr<UInputAction> MouseLookAction;
 
-	/** Mouse Look Input Action */
-	UPROPERTY(EditAnywhere, Category="Input")
-	UInputAction* MouseLookAction;
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> SprintAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> AttackAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> ChargedAttackAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> GuardAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> DodgeAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> LockOnAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> SwitchTargetAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> HealAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Combat")
+	TObjectPtr<UInputAction> InteractAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Stretch")
+	TObjectPtr<UInputAction> ProstheticAction;
+
+	UPROPERTY(EditAnywhere, Category = "Input|Stretch")
+	TObjectPtr<UInputAction> GrappleAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Tuning")
+	float WalkSpeed = 480.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Tuning")
+	float SprintSpeed = 760.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|LockOn")
+	float LockOnRange = 1800.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|LockOn")
+	float LockOnLoSGraceSec = 1.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|LockOn")
+	float LockOnCameraInterpSpeed = 10.0f;
 
 public:
+	AAshboundCharacter();
 
-	/** Constructor */
-	AAshboundCharacter();	
-
-protected:
-
-	/** Initialize input action bindings */
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
-protected:
+	// IAshboundDangerReceiver
+	virtual void NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType) override;
 
-	/** Called for movement input */
-	void Move(const FInputActionValue& Value);
-
-	/** Called for looking input */
-	void Look(const FInputActionValue& Value);
-
-public:
-
-	/** Handles move inputs from either controls or UI interfaces */
-	UFUNCTION(BlueprintCallable, Category="Input")
+	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoMove(float Right, float Forward);
 
-	/** Handles look inputs from either controls or UI interfaces */
-	UFUNCTION(BlueprintCallable, Category="Input")
+	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoLook(float Yaw, float Pitch);
 
-	/** Handles jump pressed inputs from either controls or UI interfaces */
-	UFUNCTION(BlueprintCallable, Category="Input")
+	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoJumpStart();
 
-	/** Handles jump pressed inputs from either controls or UI interfaces */
-	UFUNCTION(BlueprintCallable, Category="Input")
+	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoJumpEnd();
 
-public:
+	UFUNCTION(BlueprintCallable, Category = "Combat|LockOn")
+	void ToggleLockOn();
 
-	/** Returns CameraBoom subobject **/
-	FORCEINLINE class USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
+	UFUNCTION(BlueprintCallable, Category = "Combat|LockOn")
+	void ClearLockOn();
 
-	/** Returns FollowCamera subobject **/
-	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
+	UFUNCTION(BlueprintPure, Category = "Combat|LockOn")
+	AActor* GetLockedTarget() const { return LockedTarget.Get(); }
+
+	FORCEINLINE USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
+	FORCEINLINE UCameraComponent* GetFollowCamera() const { return FollowCamera; }
+	FORCEINLINE UCombatStateComponent* GetCombatStateComponent() const { return CombatStateComp; }
+	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
+
+protected:
+	void Move(const FInputActionValue& Value);
+	void ClearMoveInput();
+	void Look(const FInputActionValue& Value);
+	void OnSprintStart();
+	void OnSprintEnd();
+	void OnAttackPressed();
+	void OnChargedAttackPressed();
+	void OnGuardPressed();
+	void OnGuardReleased();
+	void OnDodgePressed();
+	void OnLockOnPressed();
+	void OnSwitchTarget(const FInputActionValue& Value);
+	void OnHealPressed();
+	void OnInteractPressed();
+	void OnProstheticPressed();
+	void OnGrapplePressed();
+
+private:
+	FVector2D LastMoveInput = FVector2D::ZeroVector;
+	TWeakObjectPtr<AActor> LockedTarget;
+	float OccludedSeconds = 0.0f;
+	bool bIsSprinting = false;
+
+	AActor* FindBestLockOnTarget(float ScreenDirBias = 0.0f) const;
+	void UpdateLockOnCamera(float DeltaSeconds);
+	void UpdateMovementOrientation(float DeltaSeconds);
+	void ValidateInputBindings() const;
 };
-

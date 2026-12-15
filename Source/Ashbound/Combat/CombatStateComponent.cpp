@@ -1,0 +1,1142 @@
+#include "Combat/CombatStateComponent.h"
+#include "Combat/PostureComponent.h"
+#include "Combat/InputBufferComponent.h"
+#include "Combat/WeaponTraceComponent.h"
+#include "Combat/CombatFeedbackDataAsset.h"
+#include "Combat/CombatDebugSubsystem.h"
+#include "Combat/AshboundGameplayTags.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "MotionWarpingComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "Kismet/GameplayStatics.h"
+#include "DrawDebugHelpers.h"
+#include "Engine/DataTable.h"
+#include "Engine/World.h"
+#include "Engine/Engine.h"
+#include "Ashbound.h"
+
+UCombatStateComponent::UCombatStateComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+}
+
+void UCombatStateComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	OwnerCharacter = Cast<ACharacter>(GetOwner());
+	if (OwnerCharacter)
+	{
+		PostureComp = OwnerCharacter->FindComponentByClass<UPostureComponent>();
+		InputBufferComp = OwnerCharacter->FindComponentByClass<UInputBufferComponent>();
+		WeaponTraceComp = OwnerCharacter->FindComponentByClass<UWeaponTraceComponent>();
+	}
+
+	if (!AttackDataTable)
+	{
+		AttackDataTable = AshboundData::LoadCsvTable(this, FAttackFrameDataRow::StaticStruct(), TEXT("DT_AttackData.csv"));
+	}
+
+	if (!AttackDataTable)
+	{
+		const FString Msg = FString::Printf(TEXT("[Ashbound] %s: AttackDataTable failed to load Data/DT_AttackData.csv!"), *GetNameSafe(GetOwner()));
+		UE_LOG(LogAshbound, Error, TEXT("%s"), *Msg);
+		if (GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(-1, 8.0f, FColor::Red, Msg);
+		}
+	}
+
+	if (PostureComp)
+	{
+		PostureComp->OnPostureBroken.AddDynamic(this, &UCombatStateComponent::HandlePostureBroken);
+		PostureComp->OnActorDied.AddDynamic(this, &UCombatStateComponent::HandleActorDied);
+	}
+}
+
+void UCombatStateComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	// Real-time Hitstop recovery (immune to CustomTimeDilation freeze)
+	if (bHitstopActive && FPlatformTime::Seconds() >= HitstopEndWallTime)
+	{
+		bHitstopActive = false;
+		if (GetOwner())
+		{
+			GetOwner()->CustomTimeDilation = PreHitstopTimeDilation;
+		}
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	if (HasTag(AshboundTags::Status_PostureBroken) && Now >= PostureBreakEndWorldTime)
+	{
+		RemoveStatusTag(AshboundTags::Status_PostureBroken);
+		if (PostureComp)
+		{
+			PostureComp->ClearPostureBreak();
+		}
+	}
+
+	// Complete timed fallback actions if no montage is driving recovery
+	if (ActionEndWorldTime > 0.0 && Now >= ActionEndWorldTime)
+	{
+		FinishActiveAction(TimedActionGeneration);
+	}
+}
+
+void UCombatStateComponent::SetActionDeadline(double EndWorldTime)
+{
+	ActionEndWorldTime = EndWorldTime;
+	TimedActionGeneration = (EndWorldTime > 0.0) ? ActionGeneration : 0;
+}
+
+void UCombatStateComponent::StopAllOwnerMontages(float BlendOut)
+{
+	if (OwnerCharacter && OwnerCharacter->GetMesh())
+	{
+		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh()->GetAnimInstance())
+		{
+			AnimInst->StopAllMontages(BlendOut);
+		}
+	}
+}
+
+void UCombatStateComponent::PrepareActionTransition()
+{
+	StopGuard();
+	ClearFallbackTraceTimers();
+	++ActionGeneration;
+	SetActionDeadline(0.0);
+	ClearActionTags();
+	PendingDeathblowVictim.Reset();
+	ActiveAttackId = NAME_None;
+	bAttackCommitted = false;
+	bComboWindowOpen = false;
+	bDodgingTowardTarget = false;
+	bMikiriWindowActive = false;
+	RemoveStatusTag(AshboundTags::Status_IFrames);
+	RemoveStatusTag(AshboundTags::Status_Invulnerable);
+	if (WeaponTraceComp && WeaponTraceComp->IsSwingActive())
+	{
+		WeaponTraceComp->EndSwingTrace();
+	}
+	// Stop any prior montage after incrementing ActionGeneration so old end delegates no-op cleanly.
+	StopAllOwnerMontages(0.06f);
+}
+
+void UCombatStateComponent::FinishActiveAction(uint64 ExpectedGenToken)
+{
+	if (ExpectedGenToken != ActionGeneration)
+	{
+		return;
+	}
+	const bool bWasHealing = HasTag(AshboundTags::Action_Healing);
+	const bool bWasDeathblow = HasTag(AshboundTags::Action_Deathblow);
+	SetActionDeadline(0.0);
+	ClearFallbackTraceTimers();
+
+	if (bWasHealing && !bHealAppliedThisDrink && PostureComp)
+	{
+		bHealAppliedThisDrink = true;
+		PostureComp->ApplyHealAmount(PostureComp->HealPerGourd);
+		if (!bConsumeGourdOnStart)
+		{
+			PostureComp->TryConsumeGourdCharge();
+		}
+	}
+	if (bWasDeathblow && PendingDeathblowVictim.IsValid())
+	{
+		ExecutePendingDeathblowCollapse();
+	}
+
+	ClearActionTags();
+	bDodgingTowardTarget = false;
+	bMikiriWindowActive = false;
+	bComboWindowOpen = false;
+	RemoveStatusTag(AshboundTags::Status_IFrames);
+	RemoveStatusTag(AshboundTags::Status_Invulnerable);
+	if (WeaponTraceComp && WeaponTraceComp->IsSwingActive())
+	{
+		WeaponTraceComp->EndSwingTrace();
+	}
+
+	HandleBufferedInputIfReady();
+}
+
+void UCombatStateComponent::ClearFallbackTraceTimers()
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(FallbackTraceStartHandle);
+		World->GetTimerManager().ClearTimer(FallbackTraceEndHandle);
+	}
+}
+
+void UCombatStateComponent::InterruptCurrentAction()
+{
+	ClearFallbackTraceTimers();
+	++ActionGeneration;
+	SetActionDeadline(0.0);
+
+	ClearActionTags();
+	PendingDeathblowVictim.Reset();
+	ComboIndex = 0;
+	ActiveAttackId = NAME_None;
+	bAttackCommitted = false;
+	bComboWindowOpen = false;
+	bDodgingTowardTarget = false;
+	bMikiriWindowActive = false;
+	bHealAppliedThisDrink = true;
+
+	RemoveStatusTag(AshboundTags::Status_IFrames);
+	RemoveStatusTag(AshboundTags::Status_Invulnerable);
+
+	if (WeaponTraceComp && WeaponTraceComp->IsSwingActive())
+	{
+		WeaponTraceComp->EndSwingTrace();
+	}
+}
+
+void UCombatStateComponent::OnAttackMontageEnded(UAnimMontage* Montage, bool bInterrupted, uint64 GenToken)
+{
+	if (ActionGeneration == GenToken && HasTag(AshboundTags::Action_Attacking))
+	{
+		if (bInterrupted)
+		{
+			InterruptCurrentAction();
+		}
+		else
+		{
+			FinishActiveAction(GenToken);
+		}
+	}
+}
+
+void UCombatStateComponent::AddStatusTag(FGameplayTag Tag)
+{
+	if (Tag.IsValid())
+	{
+		ActiveTags.AddTag(Tag);
+	}
+}
+
+void UCombatStateComponent::RemoveStatusTag(FGameplayTag Tag)
+{
+	if (Tag.IsValid())
+	{
+		ActiveTags.RemoveTag(Tag);
+	}
+}
+
+void UCombatStateComponent::ClearActionTags()
+{
+	ActiveTags.RemoveTag(AshboundTags::Action_Attacking);
+	ActiveTags.RemoveTag(AshboundTags::Action_Dodging);
+	ActiveTags.RemoveTag(AshboundTags::Action_Healing);
+	ActiveTags.RemoveTag(AshboundTags::Action_Deathblow);
+	ActiveTags.RemoveTag(AshboundTags::Action_Mikiri);
+	ActiveTags.RemoveTag(AshboundTags::Action_JumpKick);
+	ActiveTags.RemoveTag(AshboundTags::Action_Prosthetic);
+	ActiveTags.RemoveTag(AshboundTags::Action_Grappling);
+}
+
+bool UCombatStateComponent::CanStartAction() const
+{
+	if (HasTag(AshboundTags::Status_Dead) || HasTag(AshboundTags::Status_PostureBroken) || HasTag(AshboundTags::Status_HitStun))
+	{
+		return false;
+	}
+	if (HasTag(AshboundTags::Action_Deathblow) || HasTag(AshboundTags::Action_Grappling))
+	{
+		return false;
+	}
+	return true;
+}
+
+void UCombatStateComponent::SetComboWindowOpen(bool bOpen)
+{
+	bComboWindowOpen = bOpen;
+	if (bOpen)
+	{
+		HandleBufferedInputIfReady();
+	}
+}
+
+void UCombatStateComponent::HandleBufferedInputIfReady()
+{
+	if (!InputBufferComp)
+	{
+		return;
+	}
+
+	const EBufferedCombatInput Pending = InputBufferComp->PeekValidInput();
+	if (Pending == EBufferedCombatInput::None)
+	{
+		return;
+	}
+
+	bool bConsumed = false;
+	switch (Pending)
+	{
+	case EBufferedCombatInput::LightAttack:
+		bConsumed = TryStartLightAttack();
+		break;
+	case EBufferedCombatInput::ChargedThrust:
+		bConsumed = TryStartChargedThrust();
+		break;
+	case EBufferedCombatInput::Guard:
+		bConsumed = TryStartGuard();
+		break;
+	case EBufferedCombatInput::Heal:
+		bConsumed = TryStartHeal();
+		break;
+	default:
+		break;
+	}
+
+	if (bConsumed)
+	{
+		InputBufferComp->ConsumeBufferedInput();
+	}
+}
+
+const FAttackFrameDataRow* UCombatStateComponent::FindAttackRow(FName AttackId) const
+{
+	if (!AttackDataTable || AttackId.IsNone())
+	{
+		return nullptr;
+	}
+	return AttackDataTable->FindRow<FAttackFrameDataRow>(AttackId, TEXT("AshboundFindAttackRow"), false);
+}
+
+bool UCombatStateComponent::TryStartLightAttack()
+{
+	static const FName ComboIds[] = {
+		TEXT("Player_Light_1"),
+		TEXT("Player_Light_2"),
+		TEXT("Player_Light_3"),
+		TEXT("Player_Light_4")
+	};
+
+	if (HasTag(AshboundTags::Action_Attacking) && !bComboWindowOpen)
+	{
+		if (InputBufferComp)
+		{
+			InputBufferComp->BufferInput(EBufferedCombatInput::LightAttack);
+		}
+		return false;
+	}
+
+	if (!CanStartAction())
+	{
+		return false;
+	}
+
+	const int32 CandidateComboIndex = HasTag(AshboundTags::Action_Attacking) ? ((ComboIndex + 1) % 4) : 0;
+	if (TryStartAttackById(ComboIds[CandidateComboIndex]))
+	{
+		ComboIndex = CandidateComboIndex;
+		return true;
+	}
+	return false;
+}
+
+bool UCombatStateComponent::TryStartChargedThrust()
+{
+	if (HasTag(AshboundTags::Action_Attacking) && !bComboWindowOpen)
+	{
+		if (InputBufferComp)
+		{
+			InputBufferComp->BufferInput(EBufferedCombatInput::ChargedThrust);
+		}
+		return false;
+	}
+	return TryStartAttackById(TEXT("Player_ChargedThrust"));
+}
+
+bool UCombatStateComponent::TryStartAttackById(FName AttackId)
+{
+	if (!CanStartAction() || HasTag(AshboundTags::Action_Healing))
+	{
+		return false;
+	}
+	if (HasTag(AshboundTags::Action_Attacking) && !bComboWindowOpen)
+	{
+		return false;
+	}
+
+	const FAttackFrameDataRow* Row = FindAttackRow(AttackId);
+	if (!Row)
+	{
+		return false;
+	}
+
+	PrepareActionTransition();
+	ActiveTags.AddTag(AshboundTags::Action_Attacking);
+	ActiveAttackId = AttackId;
+
+	if (!PlayAttackMontageOrFallback(*Row))
+	{
+		ClearActionTags();
+		ActiveAttackId = NAME_None;
+		ComboIndex = 0;
+		bAttackCommitted = false;
+		bComboWindowOpen = false;
+		SetActionDeadline(0.0);
+		return false;
+	}
+	ApplyAttackLunge(Row->LungeDistance);
+	return true;
+}
+
+bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	UAnimMontage* LoadedMontage = Row.Montage.IsNull() ? nullptr : Row.Montage.LoadSynchronous();
+
+	if (OwnerCharacter && LoadedMontage)
+	{
+		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+		{
+			const float Duration = AnimInst->Montage_Play(LoadedMontage, FMath::Max(0.1f, Row.PlayRate));
+			if (Duration > 0.0f)
+			{
+				if (!Row.MontageSection.IsNone())
+				{
+					if (LoadedMontage->IsValidSectionName(Row.MontageSection))
+					{
+						AnimInst->Montage_JumpToSection(Row.MontageSection, LoadedMontage);
+					}
+					else
+					{
+						UE_LOG(LogAshbound, Warning, TEXT("[Ashbound] Attack '%s' specifies unknown montage section '%s' on %s"),
+							*Row.AttackId.ToString(), *Row.MontageSection.ToString(), *GetNameSafe(LoadedMontage));
+					}
+				}
+				const uint64 GenToken = ActionGeneration;
+				FOnMontageEnded EndDelegate;
+				EndDelegate.BindWeakLambda(this, [this, GenToken](UAnimMontage* EndedMontage, bool bInterrupted)
+				{
+					OnAttackMontageEnded(EndedMontage, bInterrupted, GenToken);
+				});
+				AnimInst->Montage_SetEndDelegate(EndDelegate, LoadedMontage);
+				SetActionDeadline(Now + static_cast<double>(Duration) + 0.15);
+				return true;
+			}
+		}
+	}
+
+	// Placeholder fallback when montage is not yet assigned in Editor:
+	// Activates trace after startup for a crisp 0.14s swing window so C++ combat & Feel Gauntlet are testable.
+	SetActionDeadline(Now + static_cast<double>(Row.StartupSec + 0.24f));
+	if (WeaponTraceComp)
+	{
+		const FName SwingId = Row.AttackId;
+		const uint64 GenToken = ActionGeneration;
+		TWeakObjectPtr<UWeaponTraceComponent> WeakTrace(WeaponTraceComp);
+		TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+
+		World->GetTimerManager().SetTimer(FallbackTraceStartHandle, [WeakTrace, WeakSelf, SwingId, GenToken]()
+		{
+			if (WeakSelf.IsValid() && WeakSelf->ActionGeneration == GenToken &&
+				WeakSelf->HasTag(AshboundTags::Action_Attacking) && WeakTrace.IsValid())
+			{
+				WeakSelf->MarkAttackCommitted();
+				WeakTrace->BeginSwingTrace(SwingId);
+			}
+		}, FMath::Max(0.02f, Row.StartupSec), false);
+
+		World->GetTimerManager().SetTimer(FallbackTraceEndHandle, [WeakTrace, WeakSelf, GenToken]()
+		{
+			if (WeakSelf.IsValid() && WeakSelf->ActionGeneration == GenToken &&
+				WeakTrace.IsValid() && WeakTrace->IsSwingActive())
+			{
+				WeakTrace->EndSwingTrace();
+			}
+		}, FMath::Max(0.05f, Row.StartupSec + 0.14f), false);
+	}
+	return true;
+}
+
+void UCombatStateComponent::ApplyAttackLunge(float Distance)
+{
+	if (!OwnerCharacter || Distance <= 0.0f)
+	{
+		return;
+	}
+
+	FVector Dir = OwnerCharacter->GetActorForwardVector();
+	if (CurrentTarget.IsValid())
+	{
+		FVector ToTarget = CurrentTarget->GetActorLocation() - OwnerCharacter->GetActorLocation();
+		ToTarget.Z = 0.0f;
+		if (!ToTarget.IsNearlyZero())
+		{
+			Dir = ToTarget.GetSafeNormal();
+			OwnerCharacter->SetActorRotation(Dir.Rotation());
+		}
+	}
+
+	OwnerCharacter->LaunchCharacter(Dir * FMath::Clamp(Distance * 2.2f, 120.0f, 520.0f), true, false);
+}
+
+bool UCombatStateComponent::TryStartGuard()
+{
+	if (!CanStartAction())
+	{
+		return false;
+	}
+
+	// Sekiro rule: guard can cancel attack startup/early-recovery frames before commit!
+	if (HasTag(AshboundTags::Action_Attacking))
+	{
+		if (bAttackCommitted && !bComboWindowOpen)
+		{
+			if (InputBufferComp)
+			{
+				InputBufferComp->BufferInput(EBufferedCombatInput::Guard);
+			}
+			return false;
+		}
+		ClearFallbackTraceTimers();
+		++ActionGeneration;
+		SetActionDeadline(0.0);
+		ClearActionTags();
+		ActiveAttackId = NAME_None;
+		bAttackCommitted = false;
+		bComboWindowOpen = false;
+		bDodgingTowardTarget = false;
+		bMikiriWindowActive = false;
+		RemoveStatusTag(AshboundTags::Status_IFrames);
+		if (WeaponTraceComp && WeaponTraceComp->IsSwingActive())
+		{
+			WeaponTraceComp->EndSwingTrace();
+		}
+		StopAllOwnerMontages(0.08f);
+	}
+
+	if (HasTag(AshboundTags::Action_Healing))
+	{
+		return false;
+	}
+
+	const bool bWasGuarding = HasTag(AshboundTags::Action_Guarding);
+	ActiveTags.AddTag(AshboundTags::Action_Guarding);
+	if (PostureComp)
+	{
+		PostureComp->SetGuardingState(true);
+	}
+
+	if (!bWasGuarding)
+	{
+		if (InputBufferComp)
+		{
+			InputBufferComp->RecordGuardPress();
+		}
+		else if (GetWorld())
+		{
+			AIGuardPressedTime = GetWorld()->GetTimeSeconds();
+		}
+	}
+	return true;
+}
+
+void UCombatStateComponent::StopGuard()
+{
+	ActiveTags.RemoveTag(AshboundTags::Action_Guarding);
+	if (PostureComp)
+	{
+		PostureComp->SetGuardingState(false);
+	}
+}
+
+bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
+{
+	if (!CanStartAction())
+	{
+		return false;
+	}
+
+	// Allow dodge-canceling out of Healing Gourd (explicitly cancels heal before granting heal HP).
+	if (HasTag(AshboundTags::Action_Attacking) && bAttackCommitted && !bComboWindowOpen)
+	{
+		return false;
+	}
+
+	const bool bWasHealing = HasTag(AshboundTags::Action_Healing);
+	PrepareActionTransition();
+	bHealAppliedThisDrink = true;
+	ActiveTags.AddTag(AshboundTags::Action_Dodging);
+	AddStatusTag(AshboundTags::Status_IFrames);
+
+	FVector Dir = DodgeWorldDir;
+	Dir.Z = 0.0f;
+	if (Dir.IsNearlyZero() && OwnerCharacter)
+	{
+		Dir = OwnerCharacter->GetActorForwardVector();
+	}
+	Dir.Normalize();
+
+	bDodgingTowardTarget = false;
+	bMikiriWindowActive = false;
+	if (CurrentTarget.IsValid() && OwnerCharacter)
+	{
+		FVector ToTarget = CurrentTarget->GetActorLocation() - OwnerCharacter->GetActorLocation();
+		ToTarget.Z = 0.0f;
+		if (!ToTarget.IsNearlyZero())
+		{
+			bDodgingTowardTarget = FVector::DotProduct(Dir, ToTarget.GetSafeNormal()) > 0.55f;
+			bMikiriWindowActive = bDodgingTowardTarget;
+		}
+	}
+
+	if (OwnerCharacter)
+	{
+		OwnerCharacter->LaunchCharacter(Dir * 680.0f, true, false);
+		if (FeedbackData && FeedbackData->DodgeMontage && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
+		{
+			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->DodgeMontage, 1.15f);
+		}
+		else if (bWasHealing)
+		{
+			StopAllOwnerMontages(0.06f);
+		}
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	SetActionDeadline(Now + 0.34);
+	return true;
+}
+
+bool UCombatStateComponent::TryStartHeal()
+{
+	if (!CanStartAction() || HasTag(AshboundTags::Action_Attacking) || HasTag(AshboundTags::Action_Healing))
+	{
+		return false;
+	}
+	if (!PostureComp || (bConsumeGourdOnStart && !PostureComp->TryConsumeGourdCharge()))
+	{
+		return false;
+	}
+
+	PrepareActionTransition();
+	ActiveTags.AddTag(AshboundTags::Action_Healing);
+	bHealAppliedThisDrink = false;
+
+	bool bMontageStarted = false;
+	if (OwnerCharacter && FeedbackData && FeedbackData->HealDrinkMontage)
+	{
+		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+		{
+			const float Played = AnimInst->Montage_Play(FeedbackData->HealDrinkMontage, 1.0f);
+			if (Played > 0.0f)
+			{
+				bMontageStarted = true;
+				const uint64 GenToken = ActionGeneration;
+				FOnMontageEnded HealEndDelegate;
+				HealEndDelegate.BindWeakLambda(this, [this, GenToken](UAnimMontage* EndedMontage, bool bInterrupted)
+				{
+					if (ActionGeneration == GenToken && HasTag(AshboundTags::Action_Healing))
+					{
+						if (bInterrupted)
+						{
+							InterruptCurrentAction();
+						}
+						else
+						{
+							FinishActiveAction(GenToken);
+						}
+					}
+				});
+				AnimInst->Montage_SetEndDelegate(HealEndDelegate, FeedbackData->HealDrinkMontage);
+			}
+		}
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	SetActionDeadline(bMontageStarted ? 0.0 : (Now + 0.75));
+	return true;
+}
+
+bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
+{
+	if (!Victim || !OwnerCharacter || !CanStartAction())
+	{
+		return false;
+	}
+
+	const UPostureComponent* VictimPosture = Victim->FindComponentByClass<UPostureComponent>();
+	if (!VictimPosture || !VictimPosture->IsAlive() || !VictimPosture->IsPostureBroken())
+	{
+		return false;
+	}
+
+	const float Dist = FVector::Dist(OwnerCharacter->GetActorLocation(), Victim->GetActorLocation());
+	if (Dist > DeathblowMaxRange)
+	{
+		return false;
+	}
+
+	PrepareActionTransition();
+	ActiveTags.AddTag(AshboundTags::Action_Deathblow);
+	AddStatusTag(AshboundTags::Status_Invulnerable);
+	PendingDeathblowVictim = Victim;
+
+	// Single-character MotionWarping alignment in front of the posture-broken victim.
+	FVector DirFromVictim = (OwnerCharacter->GetActorLocation() - Victim->GetActorLocation()).GetSafeNormal2D();
+	if (DirFromVictim.IsNearlyZero())
+	{
+		DirFromVictim = Victim->GetActorForwardVector().GetSafeNormal2D();
+	}
+	const FVector WarpLocation = Victim->GetActorLocation() + DirFromVictim * DeathblowWarpOffset;
+	const FRotator WarpRotation = (-DirFromVictim).Rotation();
+
+	if (UMotionWarpingComponent* Warping = OwnerCharacter->FindComponentByClass<UMotionWarpingComponent>())
+	{
+		Warping->AddOrUpdateWarpTargetFromLocationAndRotation(TEXT("DeathblowTarget"), WarpLocation, WarpRotation);
+	}
+	else
+	{
+		OwnerCharacter->SetActorLocationAndRotation(WarpLocation, WarpRotation);
+	}
+
+	bool bMontageStarted = false;
+	if (FeedbackData && FeedbackData->DeathblowAttackerMontage && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
+	{
+		UAnimInstance* AnimInst = OwnerCharacter->GetMesh()->GetAnimInstance();
+		const float Played = AnimInst->Montage_Play(FeedbackData->DeathblowAttackerMontage, 1.0f);
+		if (Played > 0.0f)
+		{
+			bMontageStarted = true;
+			const uint64 GenToken = ActionGeneration;
+			FOnMontageEnded DeathblowEndDelegate;
+			DeathblowEndDelegate.BindWeakLambda(this, [this, GenToken](UAnimMontage* EndedMontage, bool bInterrupted)
+			{
+				if (ActionGeneration == GenToken && HasTag(AshboundTags::Action_Deathblow))
+				{
+					if (bInterrupted)
+					{
+						InterruptCurrentAction();
+					}
+					else
+					{
+						FinishActiveAction(GenToken);
+					}
+				}
+			});
+			AnimInst->Montage_SetEndDelegate(DeathblowEndDelegate, FeedbackData->DeathblowAttackerMontage);
+		}
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	SetActionDeadline(bMontageStarted ? 0.0 : (Now + 0.75));
+	return true;
+}
+
+void UCombatStateComponent::ExecutePendingDeathblowCollapse()
+{
+	AActor* Victim = PendingDeathblowVictim.Get();
+	PendingDeathblowVictim.Reset();
+	if (!Victim || (OwnerCharacter && FVector::Dist(OwnerCharacter->GetActorLocation(), Victim->GetActorLocation()) > DeathblowMaxRange * 1.35f))
+	{
+		return;
+	}
+
+	UPostureComponent* VictimPosture = Victim->FindComponentByClass<UPostureComponent>();
+	if (!VictimPosture || !VictimPosture->IsAlive() || !VictimPosture->IsPostureBroken())
+	{
+		return;
+	}
+	VictimPosture->ConsumeDeathblowNode();
+	if (UCombatStateComponent* VictimState = Victim->FindComponentByClass<UCombatStateComponent>())
+	{
+		VictimState->RemoveStatusTag(AshboundTags::Status_PostureBroken);
+		if (FeedbackData && FeedbackData->DeathblowVictimCollapseMontage)
+		{
+			if (const ACharacter* VictimChar = Cast<ACharacter>(Victim))
+			{
+				if (UAnimInstance* AnimInst = VictimChar->GetMesh() ? VictimChar->GetMesh()->GetAnimInstance() : nullptr)
+				{
+					AnimInst->Montage_Play(FeedbackData->DeathblowVictimCollapseMontage, 1.0f);
+				}
+			}
+		}
+	}
+
+	if (FeedbackData)
+	{
+		if (FeedbackData->DeathblowVFX && GetWorld())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DeathblowVFX, Victim->GetActorLocation());
+		}
+		if (FeedbackData->DeathblowSFX && GetWorld())
+		{
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathblowSFX, Victim->GetActorLocation());
+		}
+	}
+}
+
+bool UCombatStateComponent::TryStartJumpKick()
+{
+	if (!OwnerCharacter || !CanStartAction())
+	{
+		return false;
+	}
+	const UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement();
+	if (!MoveComp || !MoveComp->IsFalling())
+	{
+		return false;
+	}
+
+	PrepareActionTransition();
+	ActiveTags.AddTag(AshboundTags::Action_JumpKick);
+
+	if (FeedbackData && FeedbackData->JumpKickMontage && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
+	{
+		OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->JumpKickMontage, 1.1f);
+	}
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	SetActionDeadline(Now + 0.35);
+	return true;
+}
+
+void UCombatStateComponent::ResetToIdle()
+{
+	ClearFallbackTraceTimers();
+	++ActionGeneration;
+	++PerilousWarningGeneration;
+	ActiveTags.Reset();
+	PendingDeathblowVictim.Reset();
+	ComboIndex = 0;
+	ActiveAttackId = NAME_None;
+	bAttackCommitted = false;
+	bComboWindowOpen = false;
+	bMikiriWindowActive = false;
+	bDodgingTowardTarget = false;
+	bHealAppliedThisDrink = false;
+	SetActionDeadline(0.0);
+	PostureBreakEndWorldTime = 0.0;
+	if (GetOwner() && bHitstopActive)
+	{
+		GetOwner()->CustomTimeDilation = PreHitstopTimeDilation;
+	}
+	else if (GetOwner())
+	{
+		GetOwner()->CustomTimeDilation = 1.0f;
+	}
+	bHitstopActive = false;
+	HitstopEndWallTime = 0.0;
+	PreHitstopTimeDilation = 1.0f;
+	if (WeaponTraceComp && WeaponTraceComp->IsSwingActive())
+	{
+		WeaponTraceComp->EndSwingTrace();
+	}
+	if (PostureComp)
+	{
+		PostureComp->RestoreAll();
+	}
+}
+
+void UCombatStateComponent::DeliverBladeHitTo(AActor* DefenderActor, const FVector& HitLocation, FName AttackId)
+{
+	if (!DefenderActor)
+	{
+		return;
+	}
+
+	const FAttackFrameDataRow* Row = FindAttackRow(AttackId);
+	FAttackFrameDataRow DefaultRow;
+	const FAttackFrameDataRow& EffectiveRow = Row ? *Row : DefaultRow;
+
+	UCombatStateComponent* DefenderCombat = DefenderActor->FindComponentByClass<UCombatStateComponent>();
+	if (!DefenderCombat)
+	{
+		if (UPostureComponent* DefenderPosture = DefenderActor->FindComponentByClass<UPostureComponent>())
+		{
+			DefenderPosture->ApplyHealthDamage(EffectiveRow.HealthDamage);
+		}
+		return;
+	}
+
+	const FResolveHitResult Result = DefenderCombat->ReceiveBladeHit(GetOwner(), EffectiveRow, HitLocation);
+
+	// Apply attacker-side posture damage on Deflect / Mikiri / Jump-Kick
+	if (Result.AttackerPostureDamage > 0.0f && PostureComp)
+	{
+		PostureComp->ApplyPostureDamage(Result.AttackerPostureDamage, true);
+	}
+
+	if (Result.HitstopDuration > 0.0f)
+	{
+		TriggerActorHitstop(DefenderActor, Result.HitstopDuration);
+	}
+}
+
+FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
+	AActor* AttackerActor,
+	const FAttackFrameDataRow& AttackRow,
+	const FVector& HitLocation)
+{
+	FDefenderCombatState DefState;
+	DefState.bIsAlive = PostureComp ? PostureComp->IsAlive() : true;
+	DefState.bIsInvulnerable = HasTag(AshboundTags::Status_Invulnerable);
+	DefState.bHasIFrames = HasTag(AshboundTags::Status_IFrames);
+	DefState.bIsGuarding = HasTag(AshboundTags::Action_Guarding);
+	DefState.bIsAirborne = (OwnerCharacter && OwnerCharacter->GetCharacterMovement()) ? OwnerCharacter->GetCharacterMovement()->IsFalling() : false;
+	DefState.bIsPerformingJumpKick = HasTag(AshboundTags::Action_JumpKick);
+	DefState.bIsDodgingTowardAttacker = bDodgingTowardTarget;
+	DefState.bIsInMikiriWindow = bMikiriWindowActive;
+	DefState.bIsHealing = HasTag(AshboundTags::Action_Healing);
+	DefState.HitTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	if (InputBufferComp)
+	{
+		DefState.GuardPressedTime = InputBufferComp->GetLastGuardPressTime();
+		DefState.EffectiveDeflectWindowSec = InputBufferComp->GetEffectiveDeflectWindowSec();
+	}
+	else
+	{
+		DefState.GuardPressedTime = AIGuardPressedTime;
+		DefState.EffectiveDeflectWindowSec = 0.16f;
+	}
+
+	if (AttackerActor && GetOwner())
+	{
+		const FVector ToAttacker = (AttackerActor->GetActorLocation() - GetOwner()->GetActorLocation()).GetSafeNormal2D();
+		const FVector Fwd = GetOwner()->GetActorForwardVector().GetSafeNormal2D();
+		DefState.bFacingAttacker = FVector::DotProduct(Fwd, ToAttacker) >= -0.15f;
+	}
+
+	const float CurPosture = PostureComp ? PostureComp->GetPosture() : 0.0f;
+	const float MaxPosture = PostureComp ? PostureComp->MaxPosture : 100.0f;
+	const FResolveHitResult Res = AshboundCombat::ResolveHit(AttackRow.ToAttackSpec(), DefState, CurPosture, MaxPosture);
+
+	if (GetWorld())
+	{
+		if (UCombatDebugSubsystem* DebugSub = GetWorld()->GetSubsystem<UCombatDebugSubsystem>())
+		{
+			DebugSub->RecordResolutionEvent(AttackerActor, GetOwner(), Res.Outcome, DefState.HitTime - DefState.GuardPressedTime);
+		}
+	}
+
+	if (Res.Outcome == EResolveHitOutcome::Ignored)
+	{
+		return Res;
+	}
+
+	if (PostureComp)
+	{
+		if (Res.DefenderHealthDamage > 0.0f)
+		{
+			PostureComp->ApplyHealthDamage(Res.DefenderHealthDamage);
+		}
+		if (Res.DefenderPostureDamage > 0.0f)
+		{
+			const bool bAllowBreak = (Res.Outcome != EResolveHitOutcome::Deflected);
+			PostureComp->ApplyPostureDamage(Res.DefenderPostureDamage, bAllowBreak);
+		}
+	}
+
+	const bool bStillAlive = !PostureComp || PostureComp->IsAlive();
+	if (bStillAlive)
+	{
+		if (Res.bInterruptDefenderAction)
+		{
+			InterruptCurrentAction();
+			if (OwnerCharacter && FeedbackData && FeedbackData->HitReactMontage)
+			{
+				if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+				{
+					AnimInst->Montage_Play(FeedbackData->HitReactMontage, 1.0f);
+				}
+			}
+		}
+		else if (Res.Outcome == EResolveHitOutcome::Deflected && OwnerCharacter && FeedbackData && FeedbackData->DeflectRecoilMontage)
+		{
+			if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+			{
+				AnimInst->Montage_Play(FeedbackData->DeflectRecoilMontage, 1.0f);
+			}
+		}
+
+		if (Res.PushbackImpulse > 0.0f && OwnerCharacter && AttackerActor)
+		{
+			const FVector PushDir = (OwnerCharacter->GetActorLocation() - AttackerActor->GetActorLocation()).GetSafeNormal2D();
+			OwnerCharacter->LaunchCharacter(PushDir * Res.PushbackImpulse, true, false);
+		}
+	}
+
+	SpawnFeedback(Res.Outcome, HitLocation);
+	OnCombatHitResolved.Broadcast(Res.Outcome, AttackerActor, HitLocation);
+	return Res;
+}
+
+void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location)
+{
+	if (!GetWorld())
+	{
+		return;
+	}
+
+	if (UCombatDebugSubsystem::IsDebugEnabled())
+	{
+		const FColor DebugColor = (Outcome == EResolveHitOutcome::Deflected || Outcome == EResolveHitOutcome::MikiriCountered)
+			? FColor::Orange
+			: (Outcome == EResolveHitOutcome::Blocked ? FColor::Yellow : FColor::Red);
+		DrawDebugSphere(GetWorld(), Location, 22.0f, 10, DebugColor, false, 0.35f);
+	}
+
+	if (!FeedbackData)
+	{
+		return;
+	}
+
+	UNiagaraSystem* Vfx = nullptr;
+	USoundBase* Sfx = nullptr;
+	TSubclassOf<UCameraShakeBase> ShakeClass = nullptr;
+
+	switch (Outcome)
+	{
+	case EResolveHitOutcome::Deflected:
+		Vfx = FeedbackData->DeflectSparkVFX;
+		Sfx = FeedbackData->DeflectClangSFX;
+		ShakeClass = FeedbackData->DeflectCameraShake;
+		break;
+	case EResolveHitOutcome::MikiriCountered:
+		Vfx = FeedbackData->DeflectSparkVFX;
+		Sfx = FeedbackData->MikiriStompSFX ? FeedbackData->MikiriStompSFX : FeedbackData->DeflectClangSFX;
+		ShakeClass = FeedbackData->HeavyHitCameraShake;
+		break;
+	case EResolveHitOutcome::Blocked:
+		Vfx = FeedbackData->BlockSparkVFX;
+		Sfx = FeedbackData->BlockThudSFX;
+		break;
+	case EResolveHitOutcome::Hit:
+	case EResolveHitOutcome::JumpKickCountered:
+		Vfx = FeedbackData->FleshHitVFX;
+		Sfx = FeedbackData->FleshSlashSFX;
+		ShakeClass = FeedbackData->HeavyHitCameraShake;
+		break;
+	default:
+		break;
+	}
+
+	if (Vfx)
+	{
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Vfx, Location);
+	}
+	if (Sfx)
+	{
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location);
+	}
+	if (ShakeClass)
+	{
+		if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+		{
+			PC->ClientStartCameraShake(ShakeClass);
+		}
+	}
+}
+
+void UCombatStateComponent::TriggerActorHitstop(AActor* OtherActor, float DurationSec)
+{
+	if (DurationSec <= 0.0f)
+	{
+		return;
+	}
+	const double EndWall = FPlatformTime::Seconds() + static_cast<double>(DurationSec);
+
+	if (GetOwner())
+	{
+		if (!bHitstopActive)
+		{
+			PreHitstopTimeDilation = GetOwner()->CustomTimeDilation;
+		}
+		GetOwner()->CustomTimeDilation = 0.03f;
+		bHitstopActive = true;
+		HitstopEndWallTime = FMath::Max(HitstopEndWallTime, EndWall);
+	}
+
+	if (OtherActor)
+	{
+		if (UCombatStateComponent* OtherCombat = OtherActor->FindComponentByClass<UCombatStateComponent>())
+		{
+			if (!OtherCombat->bHitstopActive)
+			{
+				OtherCombat->PreHitstopTimeDilation = OtherActor->CustomTimeDilation;
+			}
+			OtherActor->CustomTimeDilation = 0.03f;
+			OtherCombat->bHitstopActive = true;
+			OtherCombat->HitstopEndWallTime = FMath::Max(OtherCombat->HitstopEndWallTime, EndWall);
+		}
+	}
+}
+
+void UCombatStateComponent::BroadcastPerilousTelegraph(EPerilousType Type, AActor* SourceActor)
+{
+	if (Type == EPerilousType::None)
+	{
+		return;
+	}
+
+	AddStatusTag(AshboundTags::Status_PerilousWarning);
+	OnPerilousTelegraph.Broadcast(Type, SourceActor);
+
+	if (FeedbackData && FeedbackData->PerilousAlertSFX && GetWorld() && GetOwner())
+	{
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PerilousAlertSFX, GetOwner()->GetActorLocation());
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(PerilousClearHandle);
+		const uint64 WarnToken = ++PerilousWarningGeneration;
+		TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+		World->GetTimerManager().SetTimer(PerilousClearHandle, [WeakSelf, WarnToken]()
+		{
+			if (WeakSelf.IsValid() && WeakSelf->PerilousWarningGeneration == WarnToken)
+			{
+				WeakSelf->RemoveStatusTag(AshboundTags::Status_PerilousWarning);
+			}
+		}, 0.65f, false);
+	}
+}
+
+void UCombatStateComponent::HandlePostureBroken(AActor* BrokenActor)
+{
+	InterruptCurrentAction();
+	StopGuard();
+	AddStatusTag(AshboundTags::Status_PostureBroken);
+
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	PostureBreakEndWorldTime = Now + static_cast<double>(PostureBrokenDurationSec);
+
+	if (OwnerCharacter && FeedbackData && FeedbackData->PostureBrokenMontage)
+	{
+		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+		{
+			AnimInst->Montage_Play(FeedbackData->PostureBrokenMontage, 1.0f);
+		}
+	}
+}
+
+void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
+{
+	InterruptCurrentAction();
+	StopGuard();
+	AddStatusTag(AshboundTags::Status_Dead);
+	PostureBreakEndWorldTime = 0.0;
+}

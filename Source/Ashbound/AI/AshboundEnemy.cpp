@@ -1,0 +1,76 @@
+#include "AI/AshboundEnemy.h"
+#include "AI/AshboundAIController.h"
+#include "AI/CombatAIComponent.h"
+#include "Combat/CombatStateComponent.h"
+#include "Combat/PostureComponent.h"
+#include "Combat/WeaponTraceComponent.h"
+#include "MotionWarpingComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+
+AAshboundEnemy::AAshboundEnemy()
+{
+	PrimaryActorTick.bCanEverTick = false;
+
+	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
+	GetCharacterMovement()->MaxWalkSpeed = 380.0f;
+	GetCharacterMovement()->bOrientRotationToMovement = true;
+
+	AIControllerClass = AAshboundAIController::StaticClass();
+	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+
+	CombatStateComp = CreateDefaultSubobject<UCombatStateComponent>(TEXT("CombatStateComp"));
+	PostureComp = CreateDefaultSubobject<UPostureComponent>(TEXT("PostureComp"));
+	WeaponTraceComp = CreateDefaultSubobject<UWeaponTraceComponent>(TEXT("WeaponTraceComp"));
+	CombatAIComp = CreateDefaultSubobject<UCombatAIComponent>(TEXT("CombatAIComp"));
+	MotionWarpingComp = CreateDefaultSubobject<UMotionWarpingComponent>(TEXT("MotionWarpingComp"));
+}
+
+void AAshboundEnemy::BeginPlay()
+{
+	Super::BeginPlay();
+	InitialSpawnTransform = GetActorTransform();
+	bHasCapturedSpawnTransform = true;
+}
+
+void AAshboundEnemy::NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType)
+{
+	if (CombatAIComp)
+	{
+		CombatAIComp->OnIncomingDanger(DangerSource, PerilousType);
+	}
+}
+
+void AAshboundEnemy::ResetCombatActor_Implementation()
+{
+	if (bHasCapturedSpawnTransform)
+	{
+		SetActorTransform(InitialSpawnTransform, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	SetActorHiddenInGame(false);
+	SetActorEnableCollision(true);
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+		MoveComp->SetMovementMode(MOVE_Walking);
+	}
+	if (USkeletalMeshComponent* SkelMesh = GetMesh())
+	{
+		if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+		{
+			AnimInst->StopAllMontages(0.0f);
+		}
+	}
+
+	if (CombatStateComp)
+	{
+		CombatStateComp->ResetToIdle();
+	}
+	if (CombatAIComp)
+	{
+		CombatAIComp->ResetAI();
+	}
+}

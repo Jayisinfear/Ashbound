@@ -1,6 +1,3 @@
-// Copyright Epic Games, Inc. All Rights Reserved.
-// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
-
 #include "AshboundCharacter.h"
 #include "Engine/LocalPlayer.h"
 #include "Camera/CameraComponent.h"
@@ -8,114 +5,228 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/PlayerController.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
+#include "MotionWarpingComponent.h"
+#include "Combat/CombatStateComponent.h"
+#include "Combat/PostureComponent.h"
+#include "Combat/WeaponTraceComponent.h"
+#include "Combat/InputBufferComponent.h"
+#include "Combat/AshboundGameplayTags.h"
+#include "Components/ProstheticComponent.h"
+#include "Components/GrappleComponent.h"
+#include "World/SculptorsIdol.h"
+#include "AI/AshboundEnemy.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/World.h"
+#include "Engine/Engine.h"
 #include "Ashbound.h"
+
+DEFINE_LOG_CATEGORY(LogTemplateCharacter);
 
 AAshboundCharacter::AAshboundCharacter()
 {
-	// Set size for collision capsule
+	PrimaryActorTick.bCanEverTick = true;
+
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
-		
-	// Don't rotate when the controller rotates. Let that just affect the camera.
+
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;
 
-	// Configure character movement
 	GetCharacterMovement()->bOrientRotationToMovement = true;
-	GetCharacterMovement()->RotationRate = FRotator(0.0f, 500.0f, 0.0f);
-
-	// Note: For faster iteration times these variables, and many more, can be tweaked in the Character Blueprint
-	// instead of recompiling to adjust them
-	GetCharacterMovement()->JumpZVelocity = 500.f;
+	GetCharacterMovement()->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
+	GetCharacterMovement()->JumpZVelocity = 520.f;
 	GetCharacterMovement()->AirControl = 0.35f;
-	GetCharacterMovement()->MaxWalkSpeed = 500.f;
+	GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
 	GetCharacterMovement()->MinAnalogWalkSpeed = 20.f;
 	GetCharacterMovement()->BrakingDecelerationWalking = 2000.f;
-	GetCharacterMovement()->BrakingDecelerationFalling = 1500.0f;
+	GetCharacterMovement()->BrakingDecelerationFalling = 1500.f;
 
-	// Create a camera boom (pulls in towards the player if there is a collision)
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
-	CameraBoom->TargetArmLength = 400.0f;
+	CameraBoom->TargetArmLength = 360.0f;
+	CameraBoom->SocketOffset = FVector(0.0f, 35.0f, 55.0f);
 	CameraBoom->bUsePawnControlRotation = true;
+	CameraBoom->bEnableCameraLag = true;
+	CameraBoom->CameraLagSpeed = 12.0f;
 
-	// Create a follow camera
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	FollowCamera->bUsePawnControlRotation = false;
 
-	// Note: The skeletal mesh and anim blueprint references on the Mesh component (inherited from Character) 
-	// are set in the derived blueprint asset named ThirdPersonCharacter (to avoid direct content references in C++)
+	CombatStateComp = CreateDefaultSubobject<UCombatStateComponent>(TEXT("CombatStateComp"));
+	PostureComp = CreateDefaultSubobject<UPostureComponent>(TEXT("PostureComp"));
+	WeaponTraceComp = CreateDefaultSubobject<UWeaponTraceComponent>(TEXT("WeaponTraceComp"));
+	InputBufferComp = CreateDefaultSubobject<UInputBufferComponent>(TEXT("InputBufferComp"));
+	MotionWarpingComp = CreateDefaultSubobject<UMotionWarpingComponent>(TEXT("MotionWarpingComp"));
+	ProstheticComp = CreateDefaultSubobject<UProstheticComponent>(TEXT("ProstheticComp"));
+	GrappleComp = CreateDefaultSubobject<UGrappleComponent>(TEXT("GrappleComp"));
+}
+
+void AAshboundCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+	GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+	ValidateInputBindings();
+}
+
+void AAshboundCharacter::ValidateInputBindings() const
+{
+	if (!GEngine)
+	{
+		return;
+	}
+	TArray<FString> Missing;
+	if (!AttackAction) Missing.Add(TEXT("AttackAction"));
+	if (!GuardAction) Missing.Add(TEXT("GuardAction"));
+	if (!DodgeAction) Missing.Add(TEXT("DodgeAction"));
+	if (!LockOnAction) Missing.Add(TEXT("LockOnAction"));
+	if (!HealAction) Missing.Add(TEXT("HealAction"));
+
+	if (Missing.Num() > 0)
+	{
+		const FString Msg = FString::Printf(
+			TEXT("[Ashbound] %s missing EnhancedInput actions in Blueprint: %s"),
+			*GetNameSafe(this),
+			*FString::Join(Missing, TEXT(", ")));
+		UE_LOG(LogAshbound, Warning, TEXT("%s"), *Msg);
+		GEngine->AddOnScreenDebugMessage(-1, 8.0f, FColor::Yellow, Msg);
+	}
+}
+
+void AAshboundCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	UpdateLockOnCamera(DeltaSeconds);
+	UpdateMovementOrientation(DeltaSeconds);
 }
 
 void AAshboundCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
-	// Set up action bindings
-	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent)) {
-		
-		// Jumping
-		EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
-		EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
-
-		// Moving
-		EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AAshboundCharacter::Move);
-		EnhancedInputComponent->BindAction(MouseLookAction, ETriggerEvent::Triggered, this, &AAshboundCharacter::Look);
-
-		// Looking
-		EnhancedInputComponent->BindAction(LookAction, ETriggerEvent::Triggered, this, &AAshboundCharacter::Look);
+	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+	{
+		if (JumpAction)
+		{
+			EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Started, this, &AAshboundCharacter::DoJumpStart);
+			EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Completed, this, &AAshboundCharacter::DoJumpEnd);
+		}
+		if (MoveAction)
+		{
+			EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AAshboundCharacter::Move);
+			EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Completed, this, &AAshboundCharacter::ClearMoveInput);
+			EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Canceled, this, &AAshboundCharacter::ClearMoveInput);
+		}
+		if (LookAction)
+		{
+			EnhancedInputComponent->BindAction(LookAction, ETriggerEvent::Triggered, this, &AAshboundCharacter::Look);
+		}
+		if (MouseLookAction)
+		{
+			EnhancedInputComponent->BindAction(MouseLookAction, ETriggerEvent::Triggered, this, &AAshboundCharacter::Look);
+		}
+		if (SprintAction)
+		{
+			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnSprintStart);
+			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Completed, this, &AAshboundCharacter::OnSprintEnd);
+			EnhancedInputComponent->BindAction(SprintAction, ETriggerEvent::Canceled, this, &AAshboundCharacter::OnSprintEnd);
+		}
+		if (AttackAction)
+		{
+			EnhancedInputComponent->BindAction(AttackAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnAttackPressed);
+		}
+		if (ChargedAttackAction)
+		{
+			EnhancedInputComponent->BindAction(ChargedAttackAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnChargedAttackPressed);
+		}
+		if (GuardAction)
+		{
+			EnhancedInputComponent->BindAction(GuardAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnGuardPressed);
+			EnhancedInputComponent->BindAction(GuardAction, ETriggerEvent::Completed, this, &AAshboundCharacter::OnGuardReleased);
+			EnhancedInputComponent->BindAction(GuardAction, ETriggerEvent::Canceled, this, &AAshboundCharacter::OnGuardReleased);
+		}
+		if (DodgeAction)
+		{
+			EnhancedInputComponent->BindAction(DodgeAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnDodgePressed);
+		}
+		if (LockOnAction)
+		{
+			EnhancedInputComponent->BindAction(LockOnAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnLockOnPressed);
+		}
+		if (SwitchTargetAction)
+		{
+			EnhancedInputComponent->BindAction(SwitchTargetAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnSwitchTarget);
+		}
+		if (HealAction)
+		{
+			EnhancedInputComponent->BindAction(HealAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnHealPressed);
+		}
+		if (InteractAction)
+		{
+			EnhancedInputComponent->BindAction(InteractAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnInteractPressed);
+		}
+		if (ProstheticAction)
+		{
+			EnhancedInputComponent->BindAction(ProstheticAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnProstheticPressed);
+		}
+		if (GrappleAction)
+		{
+			EnhancedInputComponent->BindAction(GrappleAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnGrapplePressed);
+		}
 	}
 	else
 	{
-		UE_LOG(LogAshbound, Error, TEXT("'%s' Failed to find an Enhanced Input component! This template is built to use the Enhanced Input system. If you intend to use the legacy system, then you will need to update this C++ file."), *GetNameSafe(this));
+		UE_LOG(LogAshbound, Error, TEXT("'%s' Failed to find EnhancedInputComponent!"), *GetNameSafe(this));
 	}
 }
 
 void AAshboundCharacter::Move(const FInputActionValue& Value)
 {
-	// input is a Vector2D
-	FVector2D MovementVector = Value.Get<FVector2D>();
+	LastMoveInput = Value.Get<FVector2D>();
+	DoMove(LastMoveInput.X, LastMoveInput.Y);
+}
 
-	// route the input
-	DoMove(MovementVector.X, MovementVector.Y);
+void AAshboundCharacter::ClearMoveInput()
+{
+	LastMoveInput = FVector2D::ZeroVector;
 }
 
 void AAshboundCharacter::Look(const FInputActionValue& Value)
 {
-	// input is a Vector2D
-	FVector2D LookAxisVector = Value.Get<FVector2D>();
-
-	// route the input
+	const FVector2D LookAxisVector = Value.Get<FVector2D>();
 	DoLook(LookAxisVector.X, LookAxisVector.Y);
 }
 
 void AAshboundCharacter::DoMove(float Right, float Forward)
 {
-	if (GetController() != nullptr)
+	if (!GetController() || !CombatStateComp)
 	{
-		// find out which way is forward
-		const FRotator Rotation = GetController()->GetControlRotation();
-		const FRotator YawRotation(0, Rotation.Yaw, 0);
-
-		// get forward vector
-		const FVector ForwardDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
-
-		// get right vector 
-		const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
-
-		// add movement 
-		AddMovementInput(ForwardDirection, Forward);
-		AddMovementInput(RightDirection, Right);
+		return;
 	}
+	if (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	{
+		return;
+	}
+
+	const FRotator Rotation = GetController()->GetControlRotation();
+	const FRotator YawRotation(0.0f, Rotation.Yaw, 0.0f);
+	const FVector ForwardDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+
+	AddMovementInput(ForwardDirection, Forward);
+	AddMovementInput(RightDirection, Right);
 }
 
 void AAshboundCharacter::DoLook(float Yaw, float Pitch)
 {
-	if (GetController() != nullptr)
+	if (!GetController())
 	{
-		// add yaw and pitch input to controller
+		return;
+	}
+	if (!LockedTarget.IsValid())
+	{
 		AddControllerYawInput(Yaw);
 		AddControllerPitchInput(Pitch);
 	}
@@ -123,12 +234,406 @@ void AAshboundCharacter::DoLook(float Yaw, float Pitch)
 
 void AAshboundCharacter::DoJumpStart()
 {
-	// signal the character to jump
+	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	{
+		return;
+	}
 	Jump();
 }
 
 void AAshboundCharacter::DoJumpEnd()
 {
-	// signal the character to stop jumping
 	StopJumping();
+}
+
+void AAshboundCharacter::OnSprintStart()
+{
+	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	{
+		OnSprintEnd();
+		return;
+	}
+	bIsSprinting = true;
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->MaxWalkSpeed = SprintSpeed;
+	}
+	if (CombatStateComp)
+	{
+		CombatStateComp->AddStatusTag(AshboundTags::Status_Sprinting);
+	}
+}
+
+void AAshboundCharacter::OnSprintEnd()
+{
+	bIsSprinting = false;
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->MaxWalkSpeed = WalkSpeed;
+	}
+	if (CombatStateComp)
+	{
+		CombatStateComp->RemoveStatusTag(AshboundTags::Status_Sprinting);
+	}
+}
+
+void AAshboundCharacter::OnAttackPressed()
+{
+	if (!CombatStateComp)
+	{
+		return;
+	}
+
+	// Airborne attack executes v1.1 Jump-Kick against Sweep threats.
+	if (const UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		if (MoveComp->IsFalling())
+		{
+			CombatStateComp->TryStartJumpKick();
+			return;
+		}
+	}
+
+	// Check if locked target (or nearest enemy in range) is posture-broken for a Deathblow!
+	AActor* DeathblowTarget = LockedTarget.Get();
+	if (DeathblowTarget && CombatStateComp->TryStartDeathblow(DeathblowTarget))
+	{
+		return;
+	}
+
+	CombatStateComp->TryStartLightAttack();
+}
+
+void AAshboundCharacter::OnChargedAttackPressed()
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->TryStartChargedThrust();
+	}
+}
+
+void AAshboundCharacter::OnGuardPressed()
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->TryStartGuard();
+	}
+}
+
+void AAshboundCharacter::OnGuardReleased()
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->StopGuard();
+	}
+}
+
+void AAshboundCharacter::OnDodgePressed()
+{
+	if (!CombatStateComp)
+	{
+		return;
+	}
+
+	FVector DodgeDir = GetActorForwardVector();
+	if (GetController() && !LastMoveInput.IsNearlyZero())
+	{
+		const FRotator YawRot(0.0f, GetController()->GetControlRotation().Yaw, 0.0f);
+		const FVector Fwd = FRotationMatrix(YawRot).GetUnitAxis(EAxis::X);
+		const FVector Right = FRotationMatrix(YawRot).GetUnitAxis(EAxis::Y);
+		DodgeDir = (Fwd * LastMoveInput.Y + Right * LastMoveInput.X).GetSafeNormal();
+	}
+	CombatStateComp->TryStartDodge(DodgeDir);
+}
+
+void AAshboundCharacter::OnLockOnPressed()
+{
+	ToggleLockOn();
+}
+
+void AAshboundCharacter::OnSwitchTarget(const FInputActionValue& Value)
+{
+	if (!LockedTarget.IsValid())
+	{
+		return;
+	}
+	const float Dir = Value.Get<float>();
+	if (FMath::Abs(Dir) > 0.25f)
+	{
+		if (AActor* Next = FindBestLockOnTarget(Dir))
+		{
+			LockedTarget = Next;
+			if (CombatStateComp)
+			{
+				CombatStateComp->SetCurrentTarget(Next);
+			}
+		}
+	}
+}
+
+void AAshboundCharacter::OnHealPressed()
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->TryStartHeal();
+	}
+}
+
+void AAshboundCharacter::OnInteractPressed()
+{
+	if (PostureComp && !PostureComp->IsAlive() && PostureComp->TryConsumeResurrection())
+	{
+		if (CombatStateComp)
+		{
+			CombatStateComp->RemoveStatusTag(AshboundTags::Status_Dead);
+		}
+		return;
+	}
+
+	if (!GetWorld())
+	{
+		return;
+	}
+
+	TArray<AActor*> Idols;
+	UGameplayStatics::GetAllActorsOfClass(GetWorld(), ASculptorsIdol::StaticClass(), Idols);
+	for (AActor* Actor : Idols)
+	{
+		if (ASculptorsIdol* Idol = Cast<ASculptorsIdol>(Actor))
+		{
+			if (FVector::Dist(GetActorLocation(), Idol->GetActorLocation()) <= Idol->InteractionRadius)
+			{
+				Idol->RestAtIdol(this);
+				break;
+			}
+		}
+	}
+}
+
+void AAshboundCharacter::OnProstheticPressed()
+{
+	if (ProstheticComp)
+	{
+		ProstheticComp->TryUseActiveProsthetic(LockedTarget.Get());
+	}
+}
+
+void AAshboundCharacter::OnGrapplePressed()
+{
+	if (GrappleComp)
+	{
+		GrappleComp->TryStartGrapple();
+	}
+}
+
+void AAshboundCharacter::NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType)
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->BroadcastPerilousTelegraph(PerilousType, DangerSource);
+	}
+}
+
+void AAshboundCharacter::ToggleLockOn()
+{
+	if (LockedTarget.IsValid())
+	{
+		ClearLockOn();
+		return;
+	}
+
+	if (AActor* Target = FindBestLockOnTarget(0.0f))
+	{
+		LockedTarget = Target;
+		OccludedSeconds = 0.0f;
+		if (CombatStateComp)
+		{
+			CombatStateComp->SetCurrentTarget(Target);
+			CombatStateComp->AddStatusTag(AshboundTags::Status_LockedOn);
+		}
+	}
+}
+
+void AAshboundCharacter::ClearLockOn()
+{
+	LockedTarget.Reset();
+	OccludedSeconds = 0.0f;
+	if (CombatStateComp)
+	{
+		CombatStateComp->SetCurrentTarget(nullptr);
+		CombatStateComp->RemoveStatusTag(AshboundTags::Status_LockedOn);
+	}
+}
+
+AActor* AAshboundCharacter::FindBestLockOnTarget(float ScreenDirBias) const
+{
+	if (!GetWorld())
+	{
+		return nullptr;
+	}
+
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	TArray<AActor*> Enemies;
+	UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Enemies);
+
+	struct FCandidateTarget
+	{
+		AActor* Actor = nullptr;
+		float ScreenX = 0.0f;
+		float CenterScore = 0.0f;
+	};
+	TArray<FCandidateTarget> ValidTargets;
+	const FVector MyLoc = GetActorLocation();
+
+	for (AActor* Candidate : Enemies)
+	{
+		if (!IsValid(Candidate) || Candidate == this)
+		{
+			continue;
+		}
+		const UPostureComponent* TargetPosture = Candidate->FindComponentByClass<UPostureComponent>();
+		if (!TargetPosture || !TargetPosture->IsAlive())
+		{
+			continue;
+		}
+
+		const float Dist = FVector::Dist(MyLoc, Candidate->GetActorLocation());
+		if (Dist > LockOnRange)
+		{
+			continue;
+		}
+
+		float ScreenX = 0.0f;
+		float CenterScore = Dist;
+		if (PC)
+		{
+			FVector2D ScreenPos;
+			int32 ViewW = 0, ViewH = 0;
+			PC->GetViewportSize(ViewW, ViewH);
+			if (!PC->ProjectWorldLocationToScreen(Candidate->GetActorLocation(), ScreenPos) ||
+				ViewW <= 0 || ViewH <= 0 ||
+				ScreenPos.X < 0.0f || ScreenPos.X > ViewW ||
+				ScreenPos.Y < 0.0f || ScreenPos.Y > ViewH)
+			{
+				continue;
+			}
+			ScreenX = ScreenPos.X;
+			CenterScore = FMath::Abs(ScreenPos.X - (ViewW * 0.5f)) + Dist * 0.25f;
+		}
+		ValidTargets.Add({Candidate, ScreenX, CenterScore});
+	}
+
+	if (ValidTargets.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	if (FMath::Abs(ScreenDirBias) > 0.1f && LockedTarget.IsValid() && ValidTargets.Num() > 1)
+	{
+		ValidTargets.Sort([](const FCandidateTarget& A, const FCandidateTarget& B) { return A.ScreenX < B.ScreenX; });
+		const int32 CurIdx = ValidTargets.IndexOfByPredicate([this](const FCandidateTarget& T) { return T.Actor == LockedTarget.Get(); });
+		if (CurIdx != INDEX_NONE)
+		{
+			const int32 Step = (ScreenDirBias > 0.0f) ? 1 : -1;
+			const int32 NextIdx = (CurIdx + Step + ValidTargets.Num()) % ValidTargets.Num();
+			return ValidTargets[NextIdx].Actor;
+		}
+	}
+
+	AActor* Best = nullptr;
+	float BestScore = MAX_flt;
+	for (const FCandidateTarget& T : ValidTargets)
+	{
+		if (T.CenterScore < BestScore && (FMath::Abs(ScreenDirBias) > 0.1f || T.Actor != LockedTarget.Get()))
+		{
+			BestScore = T.CenterScore;
+			Best = T.Actor;
+		}
+	}
+	return Best;
+}
+
+void AAshboundCharacter::UpdateLockOnCamera(float DeltaSeconds)
+{
+	if (!LockedTarget.IsValid() || !GetController() || !GetWorld())
+	{
+		return;
+	}
+
+	const UPostureComponent* TargetPosture = LockedTarget->FindComponentByClass<UPostureComponent>();
+	if (!TargetPosture || !TargetPosture->IsAlive())
+	{
+		ClearLockOn();
+		return;
+	}
+
+	const float Dist = FVector::Dist(GetActorLocation(), LockedTarget->GetActorLocation());
+	if (Dist > LockOnRange * 1.35f)
+	{
+		ClearLockOn();
+		return;
+	}
+
+	// Line-of-sight occlusion grace timer
+	FHitResult LoSHit;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(AshboundLockOnLoS), false, this);
+	Params.AddIgnoredActor(LockedTarget.Get());
+	const FVector CamLoc = FollowCamera ? FollowCamera->GetComponentLocation() : GetActorLocation();
+	const bool bBlocked = GetWorld() && GetWorld()->LineTraceSingleByChannel(
+		LoSHit, CamLoc, LockedTarget->GetActorLocation() + FVector(0.0f, 0.0f, 50.0f), ECC_Visibility, Params);
+	if (bBlocked)
+	{
+		OccludedSeconds += DeltaSeconds;
+		if (OccludedSeconds >= LockOnLoSGraceSec)
+		{
+			ClearLockOn();
+			return;
+		}
+	}
+	else
+	{
+		OccludedSeconds = 0.0f;
+	}
+
+	const FVector TargetAimLoc = LockedTarget->GetActorLocation() + FVector(0.0f, 0.0f, 40.0f);
+	FRotator DesiredRot = (TargetAimLoc - GetActorLocation()).Rotation();
+	// Clamp pitch to avoid gimbal flip when jumping close to boss.
+	DesiredRot.Pitch = FMath::ClampAngle(DesiredRot.Pitch - 10.0f, -35.0f, 15.0f);
+	DesiredRot.Roll = 0.0f;
+
+	const FRotator CurrentCtrl = GetController()->GetControlRotation();
+	const FRotator SmoothCtrl = FMath::RInterpTo(CurrentCtrl, DesiredRot, DeltaSeconds, LockOnCameraInterpSpeed);
+	GetController()->SetControlRotation(SmoothCtrl);
+}
+
+void AAshboundCharacter::UpdateMovementOrientation(float DeltaSeconds)
+{
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (!MoveComp)
+	{
+		return;
+	}
+
+	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	{
+		if (bIsSprinting)
+		{
+			OnSprintEnd();
+		}
+		ClearMoveInput();
+	}
+
+	const bool bStrafeLocked = LockedTarget.IsValid() && !bIsSprinting;
+	MoveComp->bOrientRotationToMovement = !bStrafeLocked;
+
+	if (bStrafeLocked)
+	{
+		FVector ToTarget = LockedTarget->GetActorLocation() - GetActorLocation();
+		ToTarget.Z = 0.0f;
+		if (!ToTarget.IsNearlyZero())
+		{
+			const FRotator DesiredActorRot(0.0f, ToTarget.Rotation().Yaw, 0.0f);
+			SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredActorRot, DeltaSeconds, 14.0f));
+		}
+	}
 }
