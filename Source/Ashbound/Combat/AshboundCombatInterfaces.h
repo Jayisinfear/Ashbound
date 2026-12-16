@@ -21,6 +21,9 @@ class ASHBOUND_API IAshboundDangerReceiver
 public:
 	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Combat|Danger")
 	void NotifyDanger(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType);
+
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Combat|Danger")
+	void NotifyIncomingAttack(AActor* Attacker, FName AttackId, EPerilousType PerilousType, float StartupSec);
 };
 
 UINTERFACE(MinimalAPI, Blueprintable)

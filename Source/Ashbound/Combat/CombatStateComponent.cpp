@@ -69,6 +69,8 @@ void UCombatStateComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		World->GetTimerManager().ClearTimer(PerilousClearHandle);
 		World->GetTimerManager().ClearTimer(HitStunClearHandle);
+		World->GetTimerManager().ClearTimer(ParryGlintCueHandle);
+		World->GetTimerManager().ClearTimer(ResurrectInvulnHandle);
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -216,6 +218,7 @@ void UCombatStateComponent::ClearFallbackTraceTimers()
 	{
 		World->GetTimerManager().ClearTimer(FallbackTraceStartHandle);
 		World->GetTimerManager().ClearTimer(FallbackTraceEndHandle);
+		World->GetTimerManager().ClearTimer(ParryGlintCueHandle);
 	}
 }
 
@@ -223,6 +226,7 @@ void UCombatStateComponent::InterruptCurrentAction()
 {
 	ClearFallbackTraceTimers();
 	RestoreDodgeFriction();
+	StopAllOwnerMontages(0.08f);
 	++ActionGeneration;
 	SetActionDeadline(0.0);
 
@@ -399,6 +403,10 @@ bool UCombatStateComponent::TryStartChargedThrust()
 		}
 		return false;
 	}
+	if (HasTag(AshboundTags::Action_Guarding) || HasTag(AshboundTags::Action_Dodging) || HasTag(AshboundTags::Action_Healing))
+	{
+		return false;
+	}
 	return TryStartAttackById(TEXT("Player_ChargedThrust"));
 }
 
@@ -471,11 +479,57 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		return false;
 	}
 	ApplyAttackLunge(Row->LungeDistance);
-	if (Row->PerilousType != EPerilousType::None && CurrentTarget.IsValid() &&
-		CurrentTarget->GetClass()->ImplementsInterface(UAshboundDangerReceiver::StaticClass()))
+	const float EffectiveStartupSec = FMath::Max(0.12f, Row->StartupSec / FMath::Max(0.1f, Row->PlayRate));
+	if (CurrentTarget.IsValid() && CurrentTarget->GetClass()->ImplementsInterface(UAshboundDangerReceiver::StaticClass()))
 	{
-		const FVector Origin = OwnerCharacter ? OwnerCharacter->GetActorLocation() : FVector::ZeroVector;
-		IAshboundDangerReceiver::Execute_NotifyDanger(CurrentTarget.Get(), Origin, GetOwner(), Row->PerilousType);
+		IAshboundDangerReceiver::Execute_NotifyIncomingAttack(CurrentTarget.Get(), GetOwner(), AttackId, Row->PerilousType, EffectiveStartupSec);
+		if (Row->PerilousType != EPerilousType::None)
+		{
+			const FVector Origin = OwnerCharacter ? OwnerCharacter->GetActorLocation() : FVector::ZeroVector;
+			IAshboundDangerReceiver::Execute_NotifyDanger(CurrentTarget.Get(), Origin, GetOwner(), Row->PerilousType);
+		}
+	}
+
+	// Spawn a visible blade glint flash right as the deflect/counter timing window opens (~0.20s before blade contact).
+	if (GetWorld() && OwnerCharacter && FeedbackData)
+	{
+		const uint64 GlintGen = ActionGeneration;
+		const EPerilousType AttackPerilous = Row->PerilousType;
+		const float GlintDelay = FMath::Max(0.03f, EffectiveStartupSec - 0.20f);
+		TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+		GetWorld()->GetTimerManager().SetTimer(ParryGlintCueHandle, [WeakSelf, GlintGen, AttackPerilous]()
+		{
+			if (!WeakSelf.IsValid() || WeakSelf->ActionGeneration != GlintGen || !WeakSelf->HasTag(AshboundTags::Action_Attacking))
+			{
+				return;
+			}
+			ACharacter* Char = WeakSelf->OwnerCharacter.Get();
+			const UCombatFeedbackDataAsset* FB = WeakSelf->FeedbackData.Get();
+			if (!Char || !FB || !WeakSelf->GetWorld())
+			{
+				return;
+			}
+			UNiagaraSystem* GlintSys = (AttackPerilous != EPerilousType::None)
+				? (FB->PerilousGlintVFX ? FB->PerilousGlintVFX.Get() : FB->DeflectSparkVFX.Get())
+				: (FB->ParryGlintVFX ? FB->ParryGlintVFX.Get() : FB->DeflectSparkVFX.Get());
+			if (!GlintSys)
+			{
+				return;
+			}
+			FVector GlintLoc = Char->GetActorLocation() + Char->GetActorForwardVector() * 55.0f + FVector(0.0f, 0.0f, 35.0f);
+			if (const USkeletalMeshComponent* MeshComp = Char->GetMesh())
+			{
+				if (MeshComp->DoesSocketExist(TEXT("weapon_tip")))
+				{
+					GlintLoc = MeshComp->GetSocketLocation(TEXT("weapon_tip"));
+				}
+				else if (MeshComp->DoesSocketExist(TEXT("weapon_base")))
+				{
+					GlintLoc = MeshComp->GetSocketLocation(TEXT("weapon_base"));
+				}
+			}
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(WeakSelf->GetWorld(), GlintSys, GlintLoc, Char->GetActorRotation());
+		}, GlintDelay, false);
 	}
 	return true;
 }
@@ -563,18 +617,27 @@ void UCombatStateComponent::ApplyAttackLunge(float Distance)
 	}
 
 	FVector Dir = OwnerCharacter->GetActorForwardVector();
+	float LaunchSpeed = FMath::Clamp(Distance * 2.2f, 120.0f, 520.0f);
 	if (CurrentTarget.IsValid())
 	{
 		FVector ToTarget = CurrentTarget->GetActorLocation() - OwnerCharacter->GetActorLocation();
 		ToTarget.Z = 0.0f;
+		const float Dist2D = ToTarget.Size();
 		if (!ToTarget.IsNearlyZero())
 		{
 			Dir = ToTarget.GetSafeNormal();
 			OwnerCharacter->SetActorRotation(Dir.Rotation());
 		}
+		// Stop lunging once within ideal katana spacing (~125cm) so duelists never clip inside each other.
+		const float RemainingGap = FMath::Max(0.0f, Dist2D - 125.0f);
+		LaunchSpeed = FMath::Min(LaunchSpeed, RemainingGap * 2.4f);
+		if (LaunchSpeed < 20.0f)
+		{
+			return;
+		}
 	}
 
-	OwnerCharacter->LaunchCharacter(Dir * FMath::Clamp(Distance * 2.2f, 120.0f, 520.0f), true, false);
+	OwnerCharacter->LaunchCharacter(Dir * LaunchSpeed, true, false);
 }
 
 bool UCombatStateComponent::TryStartGuard()
@@ -964,6 +1027,8 @@ void UCombatStateComponent::ResetToIdle()
 	{
 		World->GetTimerManager().ClearTimer(PerilousClearHandle);
 		World->GetTimerManager().ClearTimer(HitStunClearHandle);
+		World->GetTimerManager().ClearTimer(ParryGlintCueHandle);
+		World->GetTimerManager().ClearTimer(ResurrectInvulnHandle);
 	}
 	ActiveTags.Reset();
 	PendingDeathblowVictim.Reset();
@@ -1304,6 +1369,24 @@ void UCombatStateComponent::BroadcastPerilousTelegraph(EPerilousType Type, AActo
 	}
 }
 
+void UCombatStateComponent::BroadcastIncomingAttackTelegraph(AActor* Attacker, FName AttackId, EPerilousType Type, float StartupSec)
+{
+	OnIncomingAttackTelegraph.Broadcast(Attacker, AttackId, Type, StartupSec);
+}
+
+bool UCombatStateComponent::TryPlayProstheticCastAnimation()
+{
+	if (!OwnerCharacter || !FeedbackData || !FeedbackData->ProstheticCastMontage || !CanStartAction())
+	{
+		return false;
+	}
+	if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+	{
+		return AnimInst->Montage_Play(FeedbackData->ProstheticCastMontage, 1.35f) > 0.0f;
+	}
+	return false;
+}
+
 void UCombatStateComponent::HandlePostureBroken(AActor* BrokenActor)
 {
 	InterruptCurrentAction();
@@ -1335,6 +1418,8 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 	{
 		World->GetTimerManager().ClearTimer(PerilousClearHandle);
 		World->GetTimerManager().ClearTimer(HitStunClearHandle);
+		World->GetTimerManager().ClearTimer(ParryGlintCueHandle);
+		World->GetTimerManager().ClearTimer(ResurrectInvulnHandle);
 	}
 	AddStatusTag(AshboundTags::Status_Dead);
 	PostureBreakEndWorldTime = 0.0;
@@ -1364,7 +1449,20 @@ void UCombatStateComponent::NotifyResurrected()
 {
 	RemoveStatusTag(AshboundTags::Status_Dead);
 	RemoveStatusTag(AshboundTags::Status_PostureBroken);
+	AddStatusTag(AshboundTags::Status_Invulnerable);
 	StopAllOwnerMontages(0.15f);
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(ResurrectInvulnHandle);
+		TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+		World->GetTimerManager().SetTimer(ResurrectInvulnHandle, [WeakSelf]()
+		{
+			if (WeakSelf.IsValid())
+			{
+				WeakSelf->RemoveStatusTag(AshboundTags::Status_Invulnerable);
+			}
+		}, 1.35f, false);
+	}
 	if (OwnerCharacter)
 	{
 		if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())

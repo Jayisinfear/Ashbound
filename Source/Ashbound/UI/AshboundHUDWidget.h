@@ -72,12 +72,18 @@ private:
 	TWeakObjectPtr<ABossArenaGate> CachedArenaGate;
 	TWeakObjectPtr<AActor> BoundBossActor;
 	double PerilousHideWorldTime = 0.0;
+	double ParryCueStartWorldTime = 0.0;
+	double ParryCueEndWorldTime = 0.0;
 	double VictoryHideWorldTime = 0.0;
+	FString BaseIncomingLabel;
 
 	void CacheAndBindPlayer();
 
 	UFUNCTION()
 	void HandlePerilousTelegraph(EPerilousType PerilousType, AActor* SourceActor);
+
+	UFUNCTION()
+	void HandleIncomingAttackTelegraph(AActor* Attacker, FName AttackId, EPerilousType PerilousType, float StartupSec);
 
 	UFUNCTION()
 	void HandleBossDefeated(AActor* DeadBoss);

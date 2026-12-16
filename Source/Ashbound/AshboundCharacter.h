@@ -132,6 +132,7 @@ public:
 
 	// IAshboundDangerReceiver
 	virtual void NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType) override;
+	virtual void NotifyIncomingAttack_Implementation(AActor* Attacker, FName AttackId, EPerilousType PerilousType, float StartupSec) override;
 
 	UFUNCTION(BlueprintCallable, Category = "Input")
 	virtual void DoMove(float Right, float Forward);
@@ -186,9 +187,11 @@ private:
 	float OccludedSeconds = 0.0f;
 	bool bIsSprinting = false;
 	bool bGuardInputHeld = false;
+	bool bRestoreCameraLagNextTick = false;
 
 	AActor* FindBestLockOnTarget(float ScreenDirBias = 0.0f) const;
 	void UpdateLockOnCamera(float DeltaSeconds);
 	void UpdateMovementOrientation(float DeltaSeconds);
+	void EnforceMeleeCapsuleSeparation(float DeltaSeconds);
 	void ValidateInputBindings() const;
 };

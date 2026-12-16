@@ -1,9 +1,21 @@
 #include "AI/AshboundBossCharacter.h"
 #include "AI/CombatAIComponent.h"
 #include "Combat/PostureComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 
 AAshboundBossCharacter::AAshboundBossCharacter()
 {
+	if (GetCapsuleComponent())
+	{
+		GetCapsuleComponent()->InitCapsuleSize(46.0f, 104.0f);
+		GetCapsuleComponent()->CanCharacterStepUpOn = ECB_No;
+	}
+	if (GetMesh())
+	{
+		GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -104.0f));
+		GetMesh()->SetRelativeScale3D(FVector(1.08f, 1.08f, 1.08f));
+	}
 	if (PostureComp)
 	{
 		PostureComp->MaxHealth = 220.0f;

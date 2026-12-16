@@ -43,7 +43,10 @@ void UAshboundHUDWidget::NativeConstruct()
 	}
 
 	PerilousHideWorldTime = 0.0;
+	ParryCueStartWorldTime = 0.0;
+	ParryCueEndWorldTime = 0.0;
 	VictoryHideWorldTime = 0.0;
+	BaseIncomingLabel.Reset();
 	CacheAndBindPlayer();
 }
 
@@ -54,6 +57,7 @@ void UAshboundHUDWidget::NativeDestruct()
 		if (UCombatStateComponent* CombatState = CachedPlayer->GetCombatStateComponent())
 		{
 			CombatState->OnPerilousTelegraph.RemoveDynamic(this, &UAshboundHUDWidget::HandlePerilousTelegraph);
+			CombatState->OnIncomingAttackTelegraph.RemoveDynamic(this, &UAshboundHUDWidget::HandleIncomingAttackTelegraph);
 		}
 	}
 	if (BoundBossActor.IsValid())
@@ -74,9 +78,13 @@ void UAshboundHUDWidget::CacheAndBindPlayer()
 		if (CachedPlayer.IsValid() && CachedPlayer->GetCombatStateComponent())
 		{
 			CachedPlayer->GetCombatStateComponent()->OnPerilousTelegraph.RemoveDynamic(this, &UAshboundHUDWidget::HandlePerilousTelegraph);
+			CachedPlayer->GetCombatStateComponent()->OnIncomingAttackTelegraph.RemoveDynamic(this, &UAshboundHUDWidget::HandleIncomingAttackTelegraph);
 		}
 		CachedPlayer = OwningChar;
 		PerilousHideWorldTime = 0.0;
+		ParryCueStartWorldTime = 0.0;
+		ParryCueEndWorldTime = 0.0;
+		BaseIncomingLabel.Reset();
 		if (PerilousKanjiBanner)
 		{
 			PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
@@ -85,6 +93,7 @@ void UAshboundHUDWidget::CacheAndBindPlayer()
 	if (CachedPlayer.IsValid() && CachedPlayer->GetCombatStateComponent())
 	{
 		CachedPlayer->GetCombatStateComponent()->OnPerilousTelegraph.AddUniqueDynamic(this, &UAshboundHUDWidget::HandlePerilousTelegraph);
+		CachedPlayer->GetCombatStateComponent()->OnIncomingAttackTelegraph.AddUniqueDynamic(this, &UAshboundHUDWidget::HandleIncomingAttackTelegraph);
 	}
 	if (!CachedArenaGate.IsValid() && GetWorld())
 	{
@@ -147,21 +156,57 @@ void UAshboundHUDWidget::HandlePerilousTelegraph(EPerilousType PerilousType, AAc
 	switch (PerilousType)
 	{
 	case EPerilousType::Thrust:
-		Label = TEXT("危  PERILOUS THRUST  [SHIFT] MIKIRI");
+		Label = TEXT("PERILOUS THRUST  -  [SHIFT] MIKIRI COUNTER");
 		break;
 	case EPerilousType::Sweep:
-		Label = TEXT("危  PERILOUS SWEEP  [SPACE] JUMP");
+		Label = TEXT("PERILOUS SWEEP  -  [SPACE] JUMP");
 		break;
 	default:
 		return;
 	}
 
-	if (UTextBlock* KanjiText = Cast<UTextBlock>(PerilousKanjiBanner))
+	BaseIncomingLabel = Label;
+	ParryCueStartWorldTime = 0.0;
+	ParryCueEndWorldTime = 0.0;
+	if (UTextBlock* BannerText = Cast<UTextBlock>(PerilousKanjiBanner))
 	{
-		KanjiText->SetText(FText::FromString(Label));
+		BannerText->SetText(FText::FromString(Label));
+		BannerText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.14f, 0.12f, 1.0f)));
 	}
 	PerilousKanjiBanner->SetVisibility(ESlateVisibility::HitTestInvisible);
-	PerilousHideWorldTime = GetWorld()->GetTimeSeconds() + 0.85;
+	PerilousHideWorldTime = GetWorld()->GetTimeSeconds() + 0.90;
+}
+
+void UAshboundHUDWidget::HandleIncomingAttackTelegraph(AActor* Attacker, FName AttackId, EPerilousType PerilousType, float StartupSec)
+{
+	if (!PerilousKanjiBanner || !GetWorld() || PerilousType != EPerilousType::None)
+	{
+		return;
+	}
+
+	FString AttackDesc = TEXT("INCOMING SLASH  -  WATCH SWORD, [RMB] PARRY");
+	const FString IdStr = AttackId.ToString();
+	if (IdStr.Contains(TEXT("Delayed")))
+	{
+		AttackDesc = TEXT("DELAYED OVERHEAD  -  WAIT FOR SWING, [RMB] PARRY");
+	}
+	else if (IdStr.Contains(TEXT("Combo_2")) || IdStr.Contains(TEXT("Slash_2")))
+	{
+		AttackDesc = TEXT("FAST FOLLOW-UP  -  [RMB] PARRY");
+	}
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	BaseIncomingLabel = AttackDesc;
+	ParryCueStartWorldTime = Now + FMath::Max(0.04, static_cast<double>(StartupSec) - 0.24);
+	ParryCueEndWorldTime = Now + static_cast<double>(StartupSec) + 0.08;
+	PerilousHideWorldTime = ParryCueEndWorldTime + 0.10;
+
+	if (UTextBlock* BannerText = Cast<UTextBlock>(PerilousKanjiBanner))
+	{
+		BannerText->SetText(FText::FromString(BaseIncomingLabel));
+		BannerText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.78f, 0.30f, 1.0f)));
+	}
+	PerilousKanjiBanner->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
@@ -169,9 +214,25 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	Super::NativeTick(MyGeometry, InDeltaTime);
 
 	CacheAndBindPlayer();
-	if (PerilousKanjiBanner && PerilousKanjiBanner->GetVisibility() != ESlateVisibility::Collapsed && GetWorld() && GetWorld()->GetTimeSeconds() >= PerilousHideWorldTime)
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (PerilousKanjiBanner && PerilousKanjiBanner->GetVisibility() != ESlateVisibility::Collapsed && GetWorld())
 	{
-		PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
+		if (Now >= PerilousHideWorldTime)
+		{
+			PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
+			BaseIncomingLabel.Reset();
+		}
+		else if (ParryCueEndWorldTime > ParryCueStartWorldTime)
+		{
+			if (UTextBlock* BannerText = Cast<UTextBlock>(PerilousKanjiBanner))
+			{
+				if (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime)
+				{
+					BannerText->SetText(FText::FromString(TEXT("PARRY NOW!  [RMB]")));
+					BannerText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.86f, 0.18f, 1.0f)));
+				}
+			}
+		}
 	}
 	if (VictoryBannerText && VictoryBannerText->GetVisibility() != ESlateVisibility::Collapsed && GetWorld() && GetWorld()->GetTimeSeconds() >= VictoryHideWorldTime)
 	{
@@ -219,8 +280,10 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		}
 	}
 
+	const UPostureComponent* PlayerPostureCheck = CachedPlayer->GetPostureComponent();
+	const bool bPlayerAliveHUD = !PlayerPostureCheck || PlayerPostureCheck->IsAlive();
 	const AActor* Target = CachedPlayer->GetLockedTarget();
-	if (!Target && CachedArenaGate.IsValid() && CachedArenaGate->IsEncounterActive() && CachedArenaGate->LinkedBoss)
+	if (!Target && bPlayerAliveHUD && CachedArenaGate.IsValid() && CachedArenaGate->IsEncounterActive() && CachedArenaGate->LinkedBoss && CachedPlayer->GetActorLocation().X > -50.0f)
 	{
 		Target = CachedArenaGate->LinkedBoss.Get();
 	}
@@ -256,7 +319,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				{
 					Pips += TEXT(" ");
 				}
-				Pips += TEXT("◆");
+				Pips += TEXT("[*]");
 			}
 			TargetDeathblowPipsText->SetText(FText::FromString(Pips.IsEmpty() ? TEXT("0") : Pips));
 		}
@@ -271,7 +334,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				const UCombatAIComponent* BossAI = BossChar->GetCombatAIComponent();
 				const int32 Phase = BossAI ? BossAI->GetCurrentPhase() : 1;
 				const FString NameText = (Phase >= 2)
-					? FString::Printf(TEXT("%s  •  PHASE II"), *BossChar->BossDisplayName.ToString().ToUpper())
+					? FString::Printf(TEXT("%s  -  PHASE II"), *BossChar->BossDisplayName.ToString().ToUpper())
 					: BossChar->BossDisplayName.ToString().ToUpper();
 				BossNameplateText->SetText(FText::FromString(NameText));
 			}
@@ -293,14 +356,20 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	{
 		return VPW > 0 && VPH > 0 && Pos.X >= 0.0f && Pos.X <= static_cast<float>(VPW) && Pos.Y >= 0.0f && Pos.Y <= static_cast<float>(VPH);
 	};
+	const auto IsInSafeViewport = [&](const FVector2D& Pos) -> bool
+	{
+		return VPW > 0 && VPH > 0 &&
+			Pos.X >= static_cast<float>(VPW) * 0.14f && Pos.X <= static_cast<float>(VPW) * 0.86f &&
+			Pos.Y >= static_cast<float>(VPH) * 0.12f && Pos.Y <= static_cast<float>(VPH) * 0.85f;
+	};
 	const float DPIScale = FMath::Max(0.25f, UWidgetLayoutLibrary::GetViewportScale(this));
 	if (LockOnReticle)
 	{
 		const AActor* Locked = CachedPlayer->GetLockedTarget();
 		const UPostureComponent* LockedPosture = Locked ? Locked->FindComponentByClass<UPostureComponent>() : nullptr;
 		FVector2D ScreenPos = FVector2D::ZeroVector;
-		if (PC && Locked && LockedPosture && LockedPosture->IsAlive() &&
-			PC->ProjectWorldLocationToScreen(Locked->GetActorLocation() + FVector(0.0f, 0.0f, 38.0f), ScreenPos, true) &&
+		if (PC && bPlayerAliveHUD && Locked && LockedPosture && LockedPosture->IsAlive() &&
+			PC->ProjectWorldLocationToScreen(Locked->GetActorLocation() + FVector(0.0f, 0.0f, 14.0f), ScreenPos, true) &&
 			IsInViewport(ScreenPos))
 		{
 			if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(LockOnReticle->Slot))
@@ -308,8 +377,13 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				CanvasSlot->SetPosition(ScreenPos / DPIScale);
 			}
 			const bool bBroken = LockedPosture->IsPostureBroken();
-			LockOnReticle->SetText(FText::FromString(bBroken ? TEXT("●") : TEXT("◉")));
-			LockOnReticle->SetColorAndOpacity(FSlateColor(bBroken ? FLinearColor(0.98f, 0.12f, 0.12f, 1.0f) : FLinearColor(0.98f, 0.98f, 0.98f, 0.95f)));
+			const bool bParryFlash = (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime);
+			const FString ReticleStr = bBroken ? TEXT("[DEATHBLOW]") : (bParryFlash ? TEXT("(PARRY)") : TEXT("(+)"));
+			const FLinearColor ReticleCol = bBroken
+				? FLinearColor(0.98f, 0.14f, 0.12f, 1.0f)
+				: (bParryFlash ? FLinearColor(1.0f, 0.85f, 0.15f, 1.0f) : FLinearColor(0.98f, 0.98f, 0.98f, 0.95f));
+			LockOnReticle->SetText(FText::FromString(ReticleStr));
+			LockOnReticle->SetColorAndOpacity(FSlateColor(ReticleCol));
 			LockOnReticle->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}
 		else
@@ -321,8 +395,11 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	{
 		FVector2D GrappleScreenPos = FVector2D::ZeroVector;
 		const UGrappleComponent* GrappleComp = CachedPlayer->FindComponentByClass<UGrappleComponent>();
-		const AGrapplePoint* GrapplePt = (PC && GrappleComp && !GrappleComp->IsGrappling()) ? GrappleComp->FindBestGrapplePoint() : nullptr;
-		if (PC && GrapplePt && PC->ProjectWorldLocationToScreen(GrapplePt->GetActorLocation(), GrappleScreenPos, true) && IsInViewport(GrappleScreenPos))
+		const bool bBossFightActive = CachedArenaGate.IsValid() && CachedArenaGate->IsEncounterActive();
+		const AGrapplePoint* GrapplePt = (PC && bPlayerAliveHUD && !bBossFightActive && !CachedPlayer->GetLockedTarget() && GrappleComp && !GrappleComp->IsGrappling())
+			? GrappleComp->FindBestGrapplePoint()
+			: nullptr;
+		if (PC && GrapplePt && PC->ProjectWorldLocationToScreen(GrapplePt->GetActorLocation(), GrappleScreenPos, true) && IsInSafeViewport(GrappleScreenPos))
 		{
 			if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(GrappleIndicatorText->Slot))
 			{
@@ -341,11 +418,15 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		const bool bPlayerDead = PlayerPosture && !PlayerPosture->IsAlive();
 		if (bPlayerDead)
 		{
+			if (PerilousKanjiBanner)
+			{
+				PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
+			}
 			if (UTextBlock* PromptTextBlock = Cast<UTextBlock>(DeathblowPrompt))
 			{
 				const FString PromptText = (PlayerPosture->GetRemainingResurrectionNodes() > 0)
-					? TEXT("DEATH — PRESS [E] TO RESURRECT")
-					: TEXT("DEATH — PRESS [E] TO RESPAWN AT IDOL");
+					? TEXT("YOU DIED  -  PRESS [E] TO RESURRECT")
+					: TEXT("YOU DIED  -  PRESS [E] TO RESPAWN AT IDOL");
 				PromptTextBlock->SetText(FText::FromString(PromptText));
 			}
 			DeathblowPrompt->SetVisibility(ESlateVisibility::HitTestInvisible);

@@ -26,7 +26,14 @@ AGrapplePoint* UGrappleComponent::FindBestGrapplePoint() const
 	AGrapplePoint* Best = nullptr;
 	float BestScore = -1.0f;
 	const FVector Origin = Owner->GetActorLocation();
-	const FVector Fwd = Owner->GetActorForwardVector();
+	FVector ViewFwd = Owner->GetActorForwardVector();
+	if (const APawn* OwnerPawn = Cast<APawn>(Owner))
+	{
+		if (const AController* Ctrl = OwnerPawn->GetController())
+		{
+			ViewFwd = Ctrl->GetControlRotation().Vector();
+		}
+	}
 
 	for (AActor* Actor : Points)
 	{
@@ -37,16 +44,22 @@ AGrapplePoint* UGrappleComponent::FindBestGrapplePoint() const
 		}
 		const FVector ToPt = Pt->GetActorLocation() - Origin;
 		const float Dist = ToPt.Size();
-		if (Dist > MaxGrappleRange || Dist < 120.0f)
+		if (Dist > FMath::Min(MaxGrappleRange, 1450.0f) || Dist < 180.0f)
 		{
 			continue;
 		}
-		const float Dot = FVector::DotProduct(Fwd, ToPt / Dist);
+		const float Dot = FVector::DotProduct(ViewFwd, ToPt / Dist);
 		const float Score = Dot - (Dist / FMath::Max(1.0f, MaxGrappleRange)) * 0.25f;
-		if (Dot > 0.35f && Score > BestScore)
+		if (Dot > 0.62f && Score > BestScore)
 		{
-			BestScore = Score;
-			Best = Pt;
+			FHitResult VisHit;
+			FCollisionQueryParams VisParams(SCENE_QUERY_STAT(AshboundGrappleLoS), false, Owner);
+			VisParams.AddIgnoredActor(Pt);
+			if (!GetWorld()->LineTraceSingleByChannel(VisHit, Origin + FVector(0.0f, 0.0f, 50.0f), Pt->GetActorLocation(), ECC_Visibility, VisParams))
+			{
+				BestScore = Score;
+				Best = Pt;
+			}
 		}
 	}
 	return Best;
@@ -86,7 +99,13 @@ bool UGrappleComponent::TryStartGrapple()
 	ActiveTarget = Target;
 	GrappleElapsed = 0.0f;
 	GrappleStartLoc = Char->GetActorLocation();
-	GrappleEndLoc = Target->GetLandingLocation();
+	const FVector RawEnd = Target->GetLandingLocation();
+	const FVector ApproachDir = (RawEnd - GrappleStartLoc).GetSafeNormal2D();
+	GrappleEndLoc = RawEnd - ApproachDir * 28.0f + FVector(0.0f, 0.0f, 12.0f);
+	if (!ApproachDir.IsNearlyZero())
+	{
+		Char->SetActorRotation(ApproachDir.Rotation());
+	}
 
 	PreviousMovementMode = Move->MovementMode;
 	Move->SetMovementMode(MOVE_Flying);
@@ -114,10 +133,10 @@ void UGrappleComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 		return;
 	}
 
-	GrappleEndLoc = ActiveTarget->GetLandingLocation();
 	GrappleElapsed += DeltaTime;
 	const float Alpha = FMath::Clamp(GrappleElapsed / FMath::Max(0.1f, GrappleDurationSec), 0.0f, 1.0f);
-	const float ArcLift = FMath::Sin(Alpha * PI) * 180.0f;
+	const float TotalDist = FVector::Dist(GrappleStartLoc, GrappleEndLoc);
+	const float ArcLift = FMath::Sin(Alpha * PI) * FMath::Min(110.0f, TotalDist * 0.10f);
 	const FVector Pos = FMath::Lerp(GrappleStartLoc, GrappleEndLoc, Alpha) + FVector(0.0f, 0.0f, ArcLift);
 
 	FHitResult SweepHit;

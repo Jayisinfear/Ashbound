@@ -81,6 +81,10 @@
 #include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionParticleColor.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 #include "Misc/FileHelper.h"
@@ -88,9 +92,15 @@
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "NavMesh/NavMeshBoundsVolume.h"
+#include "NavMesh/RecastNavMesh.h"
 #include "NavigationSystem.h"
+#include "NiagaraEmitter.h"
+#include "NiagaraRibbonRendererProperties.h"
+#include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraSystem.h"
 #include "ObjectTools.h"
+#include "Animation/AnimData/IAnimationDataController.h"
+#include "Animation/AnimData/IAnimationDataModel.h"
 #include "RetargetEditor/IKRetargetBatchOperation.h"
 #include "RetargetEditor/IKRetargeterController.h"
 #include "Retargeter/RetargetOps/PelvisMotionOp.h"
@@ -203,6 +213,223 @@ namespace
 		EmitQuad(3, 0, 4, 7, FVector3f(-1, 0, 0));
 	}
 
+	UMaterial* CreatePbrMaterial(
+		const FString& DestFolder,
+		const FString& MatName,
+		const FLinearColor& BaseColor,
+		float Roughness,
+		float Metallic,
+		const FLinearColor& EmissiveColor = FLinearColor::Black,
+		float Opacity = 1.0f)
+	{
+		const FString PkgPath = DestFolder / MatName;
+		UPackage* Pkg = PreparePackage(PkgPath);
+		UMaterial* Mat = FindObject<UMaterial>(Pkg, *MatName);
+		if (!Mat)
+		{
+			Mat = NewObject<UMaterial>(Pkg, FName(*MatName), RF_Public | RF_Standalone);
+		}
+		UMaterialEditorOnlyData* EdData = Mat->GetEditorOnlyData();
+		if (!EdData)
+		{
+			return Mat;
+		}
+		EdData->ExpressionCollection.Expressions.Empty();
+		EdData->BaseColor.Expression = nullptr;
+		EdData->Roughness.Expression = nullptr;
+		EdData->Metallic.Expression = nullptr;
+		EdData->EmissiveColor.Expression = nullptr;
+		EdData->Opacity.Expression = nullptr;
+
+		auto* ColExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+		ColExpr->Constant = BaseColor;
+		Mat->GetExpressionCollection().AddExpression(ColExpr);
+		EdData->BaseColor.Connect(0, ColExpr);
+
+		auto* RoughExpr = NewObject<UMaterialExpressionConstant>(Mat);
+		RoughExpr->R = Roughness;
+		Mat->GetExpressionCollection().AddExpression(RoughExpr);
+		EdData->Roughness.Connect(0, RoughExpr);
+
+		auto* MetExpr = NewObject<UMaterialExpressionConstant>(Mat);
+		MetExpr->R = Metallic;
+		Mat->GetExpressionCollection().AddExpression(MetExpr);
+		EdData->Metallic.Connect(0, MetExpr);
+
+		if (!EmissiveColor.Equals(FLinearColor::Black, 0.001f))
+		{
+			auto* EmExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+			EmExpr->Constant = EmissiveColor;
+			Mat->GetExpressionCollection().AddExpression(EmExpr);
+			EdData->EmissiveColor.Connect(0, EmExpr);
+		}
+
+		if (Opacity < 0.99f)
+		{
+			Mat->BlendMode = BLEND_Translucent;
+			Mat->SetShadingModel(MSM_Unlit);
+			Mat->TwoSided = true;
+			auto* OpExpr = NewObject<UMaterialExpressionConstant>(Mat);
+			OpExpr->R = Opacity;
+			Mat->GetExpressionCollection().AddExpression(OpExpr);
+			EdData->Opacity.Connect(0, OpExpr);
+		}
+		else
+		{
+			Mat->BlendMode = BLEND_Opaque;
+			Mat->SetShadingModel(MSM_DefaultLit);
+			Mat->TwoSided = false;
+		}
+		Mat->bUsedWithSkeletalMesh = true;
+		Mat->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Mat);
+		SavePackageAsset(Mat);
+		return Mat;
+	}
+
+	UMaterial* CreateParticleMaterial(const FString& MatName, const FLinearColor& EmissiveColor)
+	{
+		const FString PkgPath = TEXT("/Game/Ashbound/Materials") / MatName;
+		UPackage* Pkg = PreparePackage(PkgPath);
+		UMaterial* Mat = FindObject<UMaterial>(Pkg, *MatName);
+		if (!Mat)
+		{
+			Mat = NewObject<UMaterial>(Pkg, FName(*MatName), RF_Public | RF_Standalone);
+		}
+		UMaterialEditorOnlyData* EdData = Mat->GetEditorOnlyData();
+		if (EdData)
+		{
+			EdData->ExpressionCollection.Expressions.Empty();
+			EdData->EmissiveColor.Expression = nullptr;
+			EdData->Opacity.Expression = nullptr;
+
+			auto* EmExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+			EmExpr->Constant = EmissiveColor;
+			Mat->GetExpressionCollection().AddExpression(EmExpr);
+			EdData->EmissiveColor.Connect(0, EmExpr);
+
+			auto* OpExpr = NewObject<UMaterialExpressionConstant>(Mat);
+			OpExpr->R = 0.85f;
+			Mat->GetExpressionCollection().AddExpression(OpExpr);
+			EdData->Opacity.Connect(0, OpExpr);
+		}
+		Mat->BlendMode = BLEND_Additive;
+		Mat->SetShadingModel(MSM_Unlit);
+		Mat->bUsedWithNiagaraSprites = true;
+		Mat->bUsedWithNiagaraRibbons = true;
+		Mat->bUsedWithNiagaraMeshParticles = true;
+		Mat->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Mat);
+		SavePackageAsset(Mat);
+		return Mat;
+	}
+
+	void CustomizeNiagaraSystem(UNiagaraSystem* Sys, UMaterialInterface* ParticleMat, bool bDisableRibbons)
+	{
+		if (!Sys || !ParticleMat)
+		{
+			return;
+		}
+		TArray<FNiagaraEmitterHandle>& Handles = Sys->GetEmitterHandles();
+		for (FNiagaraEmitterHandle& Handle : Handles)
+		{
+			const FString HandleName = Handle.GetName().ToString();
+			const bool bIsRibbon = HandleName.Contains(TEXT("Ribbon"), ESearchCase::IgnoreCase);
+			if (bDisableRibbons && bIsRibbon)
+			{
+				Handle.SetIsEnabled(false, *Sys, false);
+				continue;
+			}
+			Handle.SetIsEnabled(true, *Sys, false);
+			if (FVersionedNiagaraEmitterData* EmitterData = Handle.GetEmitterData())
+			{
+				for (UNiagaraRendererProperties* Renderer : EmitterData->GetRenderers())
+				{
+					if (UNiagaraSpriteRendererProperties* Sprite = Cast<UNiagaraSpriteRendererProperties>(Renderer))
+					{
+						Sprite->Material = ParticleMat;
+					}
+					else if (UNiagaraRibbonRendererProperties* Ribbon = Cast<UNiagaraRibbonRendererProperties>(Renderer))
+					{
+						Ribbon->Material = ParticleMat;
+					}
+				}
+			}
+		}
+		Sys->RequestCompile(false);
+		Sys->PostEditChange();
+		SavePackageAsset(Sys);
+	}
+
+	bool BakeMixamoRootToPelvis(UAnimSequence* Seq)
+	{
+		if (!Seq || !Seq->GetSkeleton())
+		{
+			return false;
+		}
+		const IAnimationDataModel* Model = Seq->GetDataModel();
+		if (!Model || !Model->IsValidBoneTrackName(TEXT("root")) || !Model->IsValidBoneTrackName(TEXT("pelvis")))
+		{
+			return false;
+		}
+		TArray<FTransform> RootKeys;
+		TArray<FTransform> PelvisKeys;
+		Model->GetBoneTrackTransforms(TEXT("root"), RootKeys);
+		Model->GetBoneTrackTransforms(TEXT("pelvis"), PelvisKeys);
+		if (RootKeys.Num() == 0 || PelvisKeys.Num() == 0)
+		{
+			return false;
+		}
+
+		const FTransform& R0 = RootKeys[0];
+		const bool bNeedsBake = (R0.GetLocation().Z > 15.0f) || (!R0.GetRotation().Equals(FQuat::Identity, 0.02f));
+		if (!bNeedsBake)
+		{
+			return false;
+		}
+
+		const int32 NumKeys = PelvisKeys.Num();
+		TArray<FVector> PelvisPos;
+		TArray<FQuat> PelvisRot;
+		TArray<FVector> PelvisScale;
+		TArray<FVector> RootPos;
+		TArray<FQuat> RootRot;
+		TArray<FVector> RootScale;
+		PelvisPos.Reserve(NumKeys);
+		PelvisRot.Reserve(NumKeys);
+		PelvisScale.Reserve(NumKeys);
+		RootPos.Reserve(NumKeys);
+		RootRot.Reserve(NumKeys);
+		RootScale.Reserve(NumKeys);
+
+		for (int32 i = 0; i < NumKeys; ++i)
+		{
+			const FTransform& Rk = RootKeys[FMath::Min(i, RootKeys.Num() - 1)];
+			// Preserve root vertical height and hip facing while stripping horizontal root travel so clips stay centered in-capsule.
+			const FTransform CleanRoot(Rk.GetRotation(), FVector(0.0f, 0.0f, Rk.GetLocation().Z), FVector::OneVector);
+			const FTransform NewPelvis = PelvisKeys[i] * CleanRoot;
+			PelvisPos.Add(NewPelvis.GetLocation());
+			PelvisRot.Add(NewPelvis.GetRotation().GetNormalized());
+			PelvisScale.Add(NewPelvis.GetScale3D());
+
+			RootPos.Add(FVector::ZeroVector);
+			RootRot.Add(FQuat::Identity);
+			RootScale.Add(FVector::OneVector);
+		}
+
+		IAnimationDataController& DataCtrl = Seq->GetController();
+		DataCtrl.OpenBracket(FText::FromString(TEXT("Bake Mixamo Root To Pelvis")), false);
+		DataCtrl.SetBoneTrackKeys(TEXT("pelvis"), PelvisPos, PelvisRot, PelvisScale, false);
+		DataCtrl.SetBoneTrackKeys(TEXT("root"), RootPos, RootRot, RootScale, false);
+		DataCtrl.CloseBracket(false);
+
+		Seq->bEnableRootMotion = false;
+		Seq->bForceRootLock = true;
+		Seq->PostEditChange();
+		SavePackageAsset(Seq);
+		return true;
+	}
+
 	bool EnsureMannyWeaponSockets()
 	{
 		USkeleton* Skeleton = LoadOrNull<USkeleton>(TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin"));
@@ -227,8 +454,9 @@ namespace
 			Socket->RelativeScale = FVector::OneVector;
 		};
 
-		const FRotator GripRot(75.0f, 0.0f, 0.0f);
-		const FVector BaseLoc(2.0f, 5.0f, 0.0f);
+		// Point blade distally forward along hand_r (-X grip axis) rather than backwards over the shoulder.
+		const FRotator GripRot(-78.0f, -15.0f, 0.0f);
+		const FVector BaseLoc(-3.0f, 3.5f, 0.0f);
 		const FVector TipOffset = GripRot.RotateVector(FVector(0.0f, 0.0f, 102.0f));
 		EnsureSocket(TEXT("weapon_base"), TEXT("hand_r"), BaseLoc, GripRot);
 		EnsureSocket(TEXT("weapon_tip"), TEXT("hand_r"), BaseLoc + TipOffset, GripRot);
@@ -251,25 +479,27 @@ namespace
 		FStaticMeshAttributes Attrs(MeshDesc);
 		Attrs.Register();
 
-		const FPolygonGroupID PG = MeshDesc.CreatePolygonGroup();
-		Attrs.GetPolygonGroupMaterialSlotNames()[PG] = TEXT("KatanaSteel");
+		const FPolygonGroupID BladePG = MeshDesc.CreatePolygonGroup();
+		Attrs.GetPolygonGroupMaterialSlotNames()[BladePG] = TEXT("KatanaSteel");
+		const FPolygonGroupID HiltPG = MeshDesc.CreatePolygonGroup();
+		Attrs.GetPolygonGroupMaterialSlotNames()[HiltPG] = TEXT("KatanaHilt");
 
-		// Sleek curved Katana silhouette oriented along +Z (matches weapon_base -> weapon_tip socket)
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-1.2f, -1.5f, -24.0f), FVector3f(1.2f, 1.5f, 0.0f));    // Tsuka hilt
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-4.4f, -4.4f, 0.0f), FVector3f(4.4f, 4.4f, 1.5f));       // Tsuba guard
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.42f, -1.35f, 1.5f), FVector3f(0.42f, 1.35f, 38.0f));  // Base blade
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.40f, -1.05f, 38.0f), FVector3f(0.40f, 1.55f, 72.0f)); // Mid curved blade
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.32f, -0.55f, 72.0f), FVector3f(0.32f, 1.70f, 96.0f)); // Upper curved blade
-		AddBoxTriangles(MeshDesc, Attrs, PG, FVector3f(-0.22f, 0.05f, 96.0f), FVector3f(0.22f, 1.45f, 105.0f)); // Kissaki tip
+		// Hilt + Bronze Tsuba guard
+		AddBoxTriangles(MeshDesc, Attrs, HiltPG, FVector3f(-1.2f, -1.5f, -24.0f), FVector3f(1.2f, 1.5f, 0.0f));    // Tsuka hilt
+		AddBoxTriangles(MeshDesc, Attrs, HiltPG, FVector3f(-4.4f, -4.4f, 0.0f), FVector3f(4.4f, 4.4f, 1.5f));       // Tsuba guard
+		// Forged curved Katana steel blade (+Z)
+		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.42f, -1.35f, 1.5f), FVector3f(0.42f, 1.35f, 38.0f));  // Base blade
+		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.40f, -1.05f, 38.0f), FVector3f(0.40f, 1.55f, 72.0f)); // Mid curved blade
+		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.32f, -0.55f, 72.0f), FVector3f(0.32f, 1.70f, 96.0f)); // Upper curved blade
+		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.22f, 0.05f, 96.0f), FVector3f(0.22f, 1.45f, 105.0f)); // Kissaki tip
+
+		UMaterial* BladeMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_KatanaBlade"), FLinearColor(0.76f, 0.78f, 0.84f), 0.22f, 0.92f);
+		UMaterial* HiltMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_KatanaHilt"), FLinearColor(0.16f, 0.11f, 0.07f), 0.55f, 0.45f);
 
 		TArray<const FMeshDescription*> Descs = { &MeshDesc };
 		Mesh->GetStaticMaterials().Reset();
-		UMaterialInterface* Mat = LoadOrNull<UMaterialInterface>(TEXT("/Game/LevelPrototyping/Materials/M_FlatCol.M_FlatCol"));
-		if (!Mat)
-		{
-			Mat = LoadOrNull<UMaterialInterface>(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-		}
-		Mesh->GetStaticMaterials().Add(FStaticMaterial(Mat, TEXT("KatanaSteel")));
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(BladeMat, TEXT("KatanaSteel")));
+		Mesh->GetStaticMaterials().Add(FStaticMaterial(HiltMat, TEXT("KatanaHilt")));
 
 		UStaticMesh::FBuildMeshDescriptionsParams Params;
 		Params.bFastBuild = true;
@@ -418,7 +648,8 @@ namespace
 					{
 						continue;
 					}
-					if (Seq->bEnableRootMotion || !Seq->bForceRootLock)
+					const bool bBaked = BakeMixamoRootToPelvis(Seq);
+					if (!bBaked && (Seq->bEnableRootMotion || !Seq->bForceRootLock))
 					{
 						Seq->bEnableRootMotion = false;
 						Seq->bForceRootLock = true;
@@ -599,10 +830,13 @@ namespace
 			{
 				if (UAnimSequence* RetSeq = Cast<UAnimSequence>(Res.RetargetedAsset.GetAsset()))
 				{
-					RetSeq->bEnableRootMotion = false;
-					RetSeq->bForceRootLock = true;
-					RetSeq->PostEditChange();
-					SavePackageAsset(RetSeq);
+					if (!BakeMixamoRootToPelvis(RetSeq))
+					{
+						RetSeq->bEnableRootMotion = false;
+						RetSeq->bForceRootLock = true;
+						RetSeq->PostEditChange();
+						SavePackageAsset(RetSeq);
+					}
 					const FString Normalized = NormalizeClipKey(RetSeq->GetName());
 					const FString MapKey = Normalized.StartsWith(KeyPrefix) ? Normalized : (KeyPrefix + Normalized);
 					OutRetargetedAnims.Add(MapKey, RetSeq);
@@ -1223,11 +1457,11 @@ namespace
 				SlotCreator.Finalize();
 				TryLink(FindPoseOutputPin(SlotNode), FindPoseInputPin(RootNode, 0), TEXT("DefaultSlot->Root"));
 
-				// 2. Guard Idle Pose (Block Pose when RMB held)
-				UAnimSequence* GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("ss_block_idle"));
+				// 2. Guard Idle Pose (Two-Handed Katana Guard when RMB held)
+				UAnimSequence* GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_blocking"));
 				if (!GuardSeq)
 				{
-					GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_blocking__2_"));
+					GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_idle"));
 				}
 				if (!GuardSeq)
 				{
@@ -1332,7 +1566,11 @@ namespace
 		UNiagaraSystem* DeflectVFX,
 		UNiagaraSystem* BlockVFX,
 		UNiagaraSystem* FleshVFX,
-		UNiagaraSystem* DeathblowVFX)
+		UNiagaraSystem* DeathblowVFX,
+		UNiagaraSystem* FlameVentVFX,
+		UNiagaraSystem* FirecrackerVFX,
+		UNiagaraSystem* ParryGlintVFX,
+		UNiagaraSystem* PerilousGlintVFX)
 	{
 		const FString PkgPath = TEXT("/Game/Ashbound/Data/DA_CombatFeedback");
 		UPackage* Pkg = PreparePackage(PkgPath);
@@ -1353,6 +1591,10 @@ namespace
 		DA->BlockSparkVFX = BlockVFX;
 		DA->FleshHitVFX = FleshVFX;
 		DA->DeathblowVFX = DeathblowVFX;
+		DA->FlameVentVFX = FlameVentVFX;
+		DA->FirecrackerVFX = FirecrackerVFX;
+		DA->ParryGlintVFX = ParryGlintVFX;
+		DA->PerilousGlintVFX = PerilousGlintVFX;
 
 		DA->DeflectCameraShake = UAshboundDeflectCameraShake::StaticClass();
 		DA->HeavyHitCameraShake = UAshboundHeavyHitCameraShake::StaticClass();
@@ -1367,6 +1609,7 @@ namespace
 		DA->DeathblowVictimCollapseMontage = Montages.FindRef(TEXT("AM_Deathblow_Victim"));
 		DA->DeathMontage = Montages.FindRef(TEXT("AM_Death"));
 		DA->JumpKickMontage = Montages.FindRef(TEXT("AM_Player_JumpKick"));
+		DA->ProstheticCastMontage = Montages.FindRef(TEXT("AM_ProstheticCast"));
 
 		FAssetRegistryModule::AssetCreated(DA);
 		SavePackageAsset(DA);
@@ -1509,19 +1752,19 @@ namespace
 		AddLabel(TEXT("BossNameplateText"), TEXT("KENSAI OF THE ASH GATE"), FVector2D(0.5f, 0), FVector2D(0, 20), FVector2D(0.5f, 0), FLinearColor(0.96f, 0.88f, 0.70f, 1.0f), 18);
 		AddBar(TEXT("TargetHealthBar"), FVector2D(0.5f, 0), FVector2D(0.5f, 0), FVector2D(0, 48), FVector2D(520, 18), FVector2D(0.5f, 0), FLinearColor(0.80f, 0.10f, 0.12f, 1.0f));
 		AddBar(TEXT("TargetPostureBar"), FVector2D(0.5f, 0), FVector2D(0.5f, 0), FVector2D(0, 74), FVector2D(420, 12), FVector2D(0.5f, 0), FLinearColor(0.95f, 0.62f, 0.12f, 1.0f));
-		AddLabel(TEXT("TargetDeathblowPipsText"), TEXT("◆ ◆"), FVector2D(0.5f, 0), FVector2D(-285, 42), FVector2D(1, 0), FLinearColor(0.95f, 0.15f, 0.15f, 1.0f), 22);
+		AddLabel(TEXT("TargetDeathblowPipsText"), TEXT("[*] [*]"), FVector2D(0.5f, 0), FVector2D(-285, 42), FVector2D(1, 0), FLinearColor(0.95f, 0.15f, 0.15f, 1.0f), 20);
 
 		// Screen-projected Lock-On / Deathblow Reticle & Grapple Prompt
-		AddLabel(TEXT("LockOnReticle"), TEXT("◉"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.98f, 0.98f, 1.0f), 24);
-		AddLabel(TEXT("GrappleIndicatorText"), TEXT("◈ [F] GRAPPLE"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.35f, 0.96f, 0.45f, 1.0f), 18);
+		AddLabel(TEXT("LockOnReticle"), TEXT("(+)"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.98f, 0.98f, 1.0f), 20);
+		AddLabel(TEXT("GrappleIndicatorText"), TEXT("[F] GRAPPLE"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.35f, 0.96f, 0.45f, 1.0f), 18);
 
-		// Victory Banner & Bottom-Right Sekiro Controls Legend
-		AddLabel(TEXT("VictoryBannerText"), TEXT("SHINOBI EXECUTION"), FVector2D(0.5f, 0.28f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.96f, 0.78f, 0.26f, 1.0f), 44);
-		AddLabel(TEXT("ControlsLegendText"), TEXT("LMB Attack | RMB Parry/Guard | Hold RMB+LMB Whirlwind | Shift Dodge/Mikiri | Ctrl+LMB Chasing Slice | X/Tab Prosthetic | F Grapple | E Resurrect"), FVector2D(1.0f, 1.0f), FVector2D(-24, -20), FVector2D(1.0f, 1.0f), FLinearColor(0.82f, 0.82f, 0.86f, 0.85f), 12);
+		// Victory Banner & Bottom-Right Controls Legend
+		AddLabel(TEXT("VictoryBannerText"), TEXT("BOSS DEFEATED - SHINOBI EXECUTION"), FVector2D(0.5f, 0.28f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.96f, 0.78f, 0.26f, 1.0f), 40);
+		AddLabel(TEXT("ControlsLegendText"), TEXT("LMB Attack | RMB Parry/Guard | Hold RMB+LMB Whirlwind | Shift Dodge/Mikiri | Space Jump | X/Tab Prosthetic | Ctrl/Middle Prosthetic Use | F Grapple | E Resurrect"), FVector2D(1.0f, 1.0f), FVector2D(-24, -20), FVector2D(1.0f, 1.0f), FLinearColor(0.94f, 0.94f, 0.96f, 0.95f), 13);
 
-		// Center Perilous Kanji Banner & Deathblow Prompt
-		AddLabel(TEXT("PerilousKanjiBanner"), TEXT("危  PERILOUS"), FVector2D(0.5f, 0.35f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.95f, 0.08f, 0.08f, 1.0f), 40);
-		AddLabel(TEXT("DeathblowPrompt"), TEXT("忍  DEATHBLOW [LMB]"), FVector2D(0.5f, 0.52f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(1.0f, 0.22f, 0.15f, 1.0f), 28);
+		// Center Attack Telegraph / Perilous Banner & Deathblow/Death Prompt (separated Y anchors so never overlapping)
+		AddLabel(TEXT("PerilousKanjiBanner"), TEXT("INCOMING ATTACK"), FVector2D(0.5f, 0.27f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.16f, 0.14f, 1.0f), 32);
+		AddLabel(TEXT("DeathblowPrompt"), TEXT("DEATHBLOW [LMB]"), FVector2D(0.5f, 0.56f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(1.0f, 0.22f, 0.15f, 1.0f), 28);
 
 		FKismetEditorUtilities::CompileBlueprint(WidgetBP);
 		FAssetRegistryModule::AssetCreated(WidgetBP);
@@ -1585,25 +1828,31 @@ namespace
 
 		UStaticMesh* CubeMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/LevelPrototyping/Meshes/SM_Cube.SM_Cube"));
 		UStaticMesh* CylinderMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/LevelPrototyping/Meshes/SM_Cylinder.SM_Cylinder"));
-		UMaterialInterface* DarkMat = LoadOrNull<UMaterialInterface>(TEXT("/Game/LevelPrototyping/Materials/MI_PrototypeGrid_TopDark.MI_PrototypeGrid_TopDark"));
-		UMaterialInterface* GrayMat = LoadOrNull<UMaterialInterface>(TEXT("/Game/LevelPrototyping/Materials/MI_PrototypeGrid_Gray.MI_PrototypeGrid_Gray"));
+		UMaterial* FloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StoneFloor"), FLinearColor(0.11f, 0.12f, 0.13f), 0.78f, 0.08f);
+		UMaterial* WallMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleWall"), FLinearColor(0.17f, 0.17f, 0.19f), 0.85f, 0.05f);
+		UMaterial* ToriiMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ToriiCrimson"), FLinearColor(0.42f, 0.06f, 0.05f), 0.52f, 0.10f);
+		UMaterial* GrapplePillarMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_GrapplePillar"), FLinearColor(0.24f, 0.22f, 0.18f), 0.68f, 0.15f);
+		UMaterial* IdolStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolStone"), FLinearColor(0.14f, 0.14f, 0.16f), 0.70f, 0.15f);
+		UMaterial* IdolEmberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolEmber"), FLinearColor(1.0f, 0.45f, 0.08f), 0.2f, 0.0f, FLinearColor(3.5f, 1.1f, 0.15f));
+		CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossFogWall"), FLinearColor(0.55f, 0.62f, 0.72f), 0.3f, 0.0f, FLinearColor(0.32f, 0.42f, 0.60f), 0.48f);
 
 		// Dusk Sun Atmosphere, Fog & Sky
-		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 800), FRotator(-28.0f, -45.0f, 0.0f)))
+		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 800), FRotator(-24.0f, -45.0f, 0.0f)))
 		{
-			Sun->GetLightComponent()->SetIntensity(6.5f);
+			Sun->GetLightComponent()->SetIntensity(5.2f);
+			Sun->GetLightComponent()->SetLightColor(FColor(255, 224, 185));
 		}
 		if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 900), FRotator::ZeroRotator))
 		{
-			Sky->GetLightComponent()->SetIntensity(1.5f);
+			Sky->GetLightComponent()->SetIntensity(1.35f);
 		}
 		World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
 		if (AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 200), FRotator::ZeroRotator))
 		{
 			if (UExponentialHeightFogComponent* FogComp = Fog->GetComponent())
 			{
-				FogComp->StartDistance = 1400.0f;
-				FogComp->FogDensity = 0.01f;
+				FogComp->StartDistance = 900.0f;
+				FogComp->FogDensity = 0.015f;
 			}
 		}
 
@@ -1629,48 +1878,65 @@ namespace
 		};
 
 		// Courtyard Floor (X: [-2500..2500], Y: [-2000..2000], Z: [-100..0], top walkable surface at Z=0)
-		SpawnBlock(FVector(0.0f, 0.0f, -50.0f), FVector(50.0f, 40.0f, 1.0f), CubeMesh, DarkMat);
-		SpawnBlock(FVector(-2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, GrayMat);
-		SpawnBlock(FVector(2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, GrayMat);
-		SpawnBlock(FVector(0.0f, -1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, GrayMat);
-		SpawnBlock(FVector(0.0f, 1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, GrayMat);
+		SpawnBlock(FVector(0.0f, 0.0f, -50.0f), FVector(50.0f, 40.0f, 1.0f), CubeMesh, FloorMat);
+		SpawnBlock(FVector(-2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, WallMat);
+		SpawnBlock(FVector(2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, WallMat);
+		SpawnBlock(FVector(0.0f, -1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, WallMat);
+		SpawnBlock(FVector(0.0f, 1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, WallMat);
 
-		// Gatehouse Divider Walls (X = 0) + Torii Arch Lintel leaving 560cm clear central opening at Y in [-280, 280]
-		SpawnBlock(FVector(0.0f, -1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, GrayMat);
-		SpawnBlock(FVector(0.0f, 1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, GrayMat);
-		SpawnBlock(FVector(0.0f, -340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, DarkMat);
-		SpawnBlock(FVector(0.0f, 340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, DarkMat);
-		SpawnBlock(FVector(0.0f, 0.0f, 560.0f), FVector(1.4f, 9.2f, 0.85f), CubeMesh, DarkMat);
+		// Gatehouse Divider Walls (X = 0) + Crimson Torii Arch Lintel leaving 560cm clear central opening at Y in [-280, 280]
+		SpawnBlock(FVector(0.0f, -1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, WallMat);
+		SpawnBlock(FVector(0.0f, 1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, WallMat);
+		SpawnBlock(FVector(0.0f, -340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, ToriiMat);
+		SpawnBlock(FVector(0.0f, 340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, ToriiMat);
+		SpawnBlock(FVector(0.0f, 0.0f, 560.0f), FVector(1.4f, 9.2f, 0.85f), CubeMesh, ToriiMat);
+		// Decorative courtyard stone lantern plinths
+		SpawnBlock(FVector(-1100.0f, -260.0f, 45.0f), FVector(0.6f, 0.6f, 0.9f), CubeMesh, WallMat);
+		SpawnBlock(FVector(-1100.0f, 260.0f, 45.0f), FVector(0.6f, 0.6f, 0.9f), CubeMesh, WallMat);
 
 		// Elevated Grapple Towers in Courtyard & Boss Arena
-		SpawnBlock(FVector(-450.0f, -850.0f, 240.0f), FVector(1.8f, 1.8f, 5.0f), CylinderMesh, GrayMat);
-		SpawnBlock(FVector(650.0f, 850.0f, 240.0f), FVector(1.8f, 1.8f, 5.0f), CylinderMesh, GrayMat);
+		SpawnBlock(FVector(-450.0f, -850.0f, 240.0f), FVector(1.8f, 1.8f, 5.0f), CylinderMesh, GrapplePillarMat);
+		SpawnBlock(FVector(650.0f, 850.0f, 240.0f), FVector(1.8f, 1.8f, 5.0f), CylinderMesh, GrapplePillarMat);
 		World->SpawnActor<AGrapplePoint>(FVector(-450.0f, -850.0f, 510.0f), FRotator::ZeroRotator);
 		World->SpawnActor<AGrapplePoint>(FVector(650.0f, 850.0f, 510.0f), FRotator::ZeroRotator);
 
-		// Player Start + Sculptor's Idol (with shrine marker) + Feel Gauntlet Dummy
-		World->SpawnActor<APlayerStart>(FVector(-1500.0f, 0.0f, 102.0f), FRotator::ZeroRotator);
-		World->SpawnActor<ASculptorsIdol>(FVector(-1200.0f, -350.0f, 0.0f), FRotator::ZeroRotator);
-		SpawnBlock(FVector(-1200.0f, -350.0f, 60.0f), FVector(0.8f, 0.8f, 1.2f), CylinderMesh, GrayMat);
+		// Player Start + Visible Sculptor's Idol (placed cleanly out of immediate enemy aggro range)
+		World->SpawnActor<APlayerStart>(FVector(-1550.0f, 0.0f, 102.0f), FRotator::ZeroRotator);
+		if (ASculptorsIdol* Idol = World->SpawnActor<ASculptorsIdol>(FVector(-1420.0f, -320.0f, 0.0f), FRotator::ZeroRotator))
+		{
+			if (Idol->GetIdolBaseMesh() && IdolStoneMat)
+			{
+				Idol->GetIdolBaseMesh()->SetMaterial(0, IdolStoneMat);
+			}
+			if (Idol->GetIdolPillarMesh() && IdolStoneMat)
+			{
+				Idol->GetIdolPillarMesh()->SetMaterial(0, IdolStoneMat);
+			}
+			if (Idol->GetIdolFlameMesh() && IdolEmberMat)
+			{
+				Idol->GetIdolFlameMesh()->SetMaterial(0, IdolEmberMat);
+			}
+		}
 
 		if (DummyBP && DummyBP->GeneratedClass)
 		{
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-720.0f, -140.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-360.0f, 420.0f, 98.0f), FRotator(0.0f, 45.0f, 0.0f));
+			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-600.0f, -140.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
+			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-300.0f, 380.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
 		}
 
 		// Boss + Linked Fog-Gate
 		AAshboundBossCharacter* SpawnedBoss = nullptr;
 		if (BossBP && BossBP->GeneratedClass)
 		{
-			SpawnedBoss = World->SpawnActor<AAshboundBossCharacter>(BossBP->GeneratedClass, FVector(1050.0f, 0.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
+			SpawnedBoss = World->SpawnActor<AAshboundBossCharacter>(BossBP->GeneratedClass, FVector(1050.0f, 0.0f, 106.0f), FRotator(0.0f, 180.0f, 0.0f));
 		}
 		if (ABossArenaGate* Gate = World->SpawnActor<ABossArenaGate>(FVector(0.0f, 0.0f, 180.0f), FRotator::ZeroRotator))
 		{
 			Gate->SetLinkedBoss(SpawnedBoss);
 		}
 
-		// NavMeshBoundsVolume covering full courtyard + arena
+		// RecastNavMesh + NavMeshBoundsVolume covering full courtyard + arena
+		World->SpawnActor<ARecastNavMesh>(FVector::ZeroVector, FRotator::ZeroRotator);
 		if (ANavMeshBoundsVolume* NavVol = World->SpawnActor<ANavMeshBoundsVolume>(FVector(0.0f, 0.0f, 150.0f), FRotator::ZeroRotator))
 		{
 			NavVol->Brush = NewObject<UModel>(NavVol, NAME_None, RF_Transactional);
@@ -1683,6 +1949,11 @@ namespace
 			NavVol->GetBrushComponent()->Brush = NavVol->Brush;
 			NavVol->GetBrushComponent()->BuildSimpleBrushCollision();
 			NavVol->GetBrushComponent()->UpdateBounds();
+			NavVol->PostEditChange();
+			if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+			{
+				NavSys->OnNavigationBoundsUpdated(NavVol);
+			}
 			FNavigationSystem::Build(*World);
 		}
 
@@ -1786,11 +2057,31 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 	UNiagaraSystem* BlockVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_BlockSpark"));
 	UNiagaraSystem* FleshVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_FleshHit"));
 	UNiagaraSystem* DeathblowVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/SimpleExplosion.SimpleExplosion"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_Deathblow"));
+	UNiagaraSystem* FlameVentVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/SimpleExplosion.SimpleExplosion"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_FlameVent"));
+	UNiagaraSystem* FirecrackerVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_Firecracker"));
+	UNiagaraSystem* ParryGlintVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_ParryGlint"));
+	UNiagaraSystem* PerilousGlintVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_PerilousGlint"));
+
+	UMaterial* GoldSparkMat = CreateParticleMaterial(TEXT("M_VFX_GoldSpark"), FLinearColor(6.0f, 3.2f, 0.25f));
+	UMaterial* SilverBlockMat = CreateParticleMaterial(TEXT("M_VFX_SilverBlock"), FLinearColor(1.4f, 1.5f, 1.8f));
+	UMaterial* BloodCrimsonMat = CreateParticleMaterial(TEXT("M_VFX_BloodCrimson"), FLinearColor(5.5f, 0.18f, 0.12f));
+	UMaterial* FlameFireMat = CreateParticleMaterial(TEXT("M_VFX_FlameFire"), FLinearColor(8.0f, 1.8f, 0.08f));
+	UMaterial* FlashWhiteGoldMat = CreateParticleMaterial(TEXT("M_VFX_Firecracker"), FLinearColor(7.0f, 6.0f, 3.5f));
+	UMaterial* PerilousRedMat = CreateParticleMaterial(TEXT("M_VFX_PerilousRed"), FLinearColor(9.0f, 0.20f, 0.12f));
+
+	CustomizeNiagaraSystem(DeflectVFX, GoldSparkMat, false);
+	CustomizeNiagaraSystem(BlockVFX, SilverBlockMat, true);
+	CustomizeNiagaraSystem(FleshVFX, BloodCrimsonMat, true);
+	CustomizeNiagaraSystem(DeathblowVFX, BloodCrimsonMat, true);
+	CustomizeNiagaraSystem(FlameVentVFX, FlameFireMat, true);
+	CustomizeNiagaraSystem(FirecrackerVFX, FlashWhiteGoldMat, true);
+	CustomizeNiagaraSystem(ParryGlintVFX, GoldSparkMat, true);
+	CustomizeNiagaraSystem(PerilousGlintVFX, PerilousRedMat, true);
 
 	TMap<FString, UAnimSequence*> RetargetedAnims;
 	ImportAndRetargetMixamoPack(RetargetedAnims);
 
-	// Create 22 Montages with Ashbound Notifies (preferring Two-Handed Great Sword / Sword & Shield Mixamo clips)
+	// Create 23 Montages with Ashbound Notifies (preferring Two-Handed Great Sword / Sword & Shield Mixamo clips)
 	const TArray<FMontageBuildSpec> MontageSpecs = {
 		{ TEXT("AM_Player_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.35f, 0.16f, 0.14f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("gs_slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
 		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.35f, 0.15f, 0.12f, 0.14f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
@@ -1800,13 +2091,13 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		{ TEXT("AM_Player_Whirlwind"), TEXT("Whirlwind"), TEXT("Player_CombatArt_Whirlwind"), 1.35f, 0.22f, 0.18f, 0.20f, EPerilousType::None, true, false, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
 		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.30f, 0.30f, 0.24f, 0.28f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
 		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.30f, 0.14f, 0.10f, 0.12f, EPerilousType::None, true, false, false, false, TEXT("gs_kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
-		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.15f, 0.26f, 0.20f, 0.23f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.15f, 0.24f, 0.18f, 0.21f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.20f, 0.24f, 0.18f, 0.21f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.25f, 0.20f, 0.16f, 0.18f, EPerilousType::None, true, false, false, false, TEXT("ss_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 1.05f, 0.50f, 0.40f, 0.46f, EPerilousType::None, true, false, false, false, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 1.15f, 0.45f, 0.35f, 0.40f, EPerilousType::Thrust, true, false, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.10f, 0.48f, 0.30f, 0.42f, EPerilousType::Sweep, true, false, false, false, TEXT("ss_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.05f, 0.42f, 0.28f, 0.36f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.05f, 0.40f, 0.26f, 0.34f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.05f, 0.44f, 0.28f, 0.38f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.10f, 0.36f, 0.22f, 0.30f, EPerilousType::None, true, false, false, false, TEXT("ss_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 0.95f, 0.62f, 0.44f, 0.54f, EPerilousType::None, true, false, false, false, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 1.05f, 0.56f, 0.38f, 0.48f, EPerilousType::Thrust, true, false, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.00f, 0.58f, 0.36f, 0.50f, EPerilousType::Sweep, true, false, false, false, TEXT("ss_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
 		{ TEXT("AM_Dodge"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, true, false, TEXT(""), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash") },
 		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.30f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_power_up"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
 		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
@@ -1815,7 +2106,8 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.95f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__4_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
 		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.20f, 0.20f, 0.15f, 0.18f, EPerilousType::None, false, false, false, true, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
 		{ TEXT("AM_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death__2_"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
-		{ TEXT("AM_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") }
+		{ TEXT("AM_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
+		{ TEXT("AM_ProstheticCast"), NAME_None, NAME_None, 1.40f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_casting__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") }
 	};
 
 	TMap<FString, UAnimMontage*> CreatedMontages;
@@ -1830,7 +2122,17 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 
 	UBlendSpace* SwordLocomotionBS = CreateSwordLocomotionBlendSpace(MannySkeleton, MannyMesh, RetargetedAnims);
 	UAnimBlueprint* AshboundABP = CreateAshboundAnimBlueprint(MannySkeleton, MannyMesh, SwordLocomotionBS, RetargetedAnims);
-	UCombatFeedbackDataAsset* FeedbackDA = CreateFeedbackDataAsset(Sounds, CreatedMontages, DeflectVFX, BlockVFX, FleshVFX, DeathblowVFX);
+	UCombatFeedbackDataAsset* FeedbackDA = CreateFeedbackDataAsset(
+		Sounds, CreatedMontages,
+		DeflectVFX, BlockVFX, FleshVFX, DeathblowVFX,
+		FlameVentVFX, FirecrackerVFX, ParryGlintVFX, PerilousGlintVFX);
+
+	UMaterial* ShinobiClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiCloth"), FLinearColor(0.08f, 0.10f, 0.18f), 0.72f, 0.12f);
+	UMaterial* ShinobiArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiArmor"), FLinearColor(0.28f, 0.09f, 0.06f), 0.55f, 0.45f);
+	UMaterial* SamuraiClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_SamuraiCloth"), FLinearColor(0.22f, 0.24f, 0.26f), 0.75f, 0.15f);
+	UMaterial* SamuraiArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_SamuraiArmor"), FLinearColor(0.28f, 0.24f, 0.19f), 0.45f, 0.65f);
+	UMaterial* BossClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossCloth"), FLinearColor(0.07f, 0.07f, 0.09f), 0.45f, 0.45f);
+	UMaterial* BossArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossArmor"), FLinearColor(0.45f, 0.06f, 0.05f), 0.35f, 0.75f, FLinearColor(0.06f, 0.01f, 0.01f));
 
 	TMap<FString, UInputAction*> CustomActions;
 	UInputMappingContext* AshboundIMC = nullptr;
@@ -1847,8 +2149,10 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 			if (MannyMesh && PlayerCDO->GetMesh())
 			{
 				PlayerCDO->GetMesh()->SetSkeletalMesh(MannyMesh);
-				PlayerCDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -90.0f));
+				PlayerCDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
 				PlayerCDO->GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+				PlayerCDO->GetMesh()->SetMaterial(0, ShinobiClothMat);
+				PlayerCDO->GetMesh()->SetMaterial(1, ShinobiArmorMat);
 				if (AshboundABP && AshboundABP->GeneratedClass)
 				{
 					PlayerCDO->GetMesh()->SetAnimInstanceClass(AshboundABP->GeneratedClass);
@@ -1885,7 +2189,7 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		SavePackageAsset(PlayerBP);
 	}
 
-	auto ConfigureEnemyBP = [&](const FString& Path, UClass* BaseClass, USkeletalMesh* MeshToUse, bool bIsDummy) -> UBlueprint*
+	auto ConfigureEnemyBP = [&](const FString& Path, UClass* BaseClass, USkeletalMesh* MeshToUse, bool bIsDummy, UMaterialInterface* BodyMat, UMaterialInterface* ArmorMat) -> UBlueprint*
 	{
 		UBlueprint* BP = CreateSubclassBlueprint(Path, BaseClass);
 		if (BP && BP->GeneratedClass)
@@ -1895,8 +2199,16 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 				if (MeshToUse && CDO->GetMesh())
 				{
 					CDO->GetMesh()->SetSkeletalMesh(MeshToUse);
-					CDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -90.0f));
+					CDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, bIsDummy ? -96.0f : -104.0f));
 					CDO->GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+					if (BodyMat)
+					{
+						CDO->GetMesh()->SetMaterial(0, BodyMat);
+					}
+					if (ArmorMat)
+					{
+						CDO->GetMesh()->SetMaterial(1, ArmorMat);
+					}
 					if (AshboundABP && AshboundABP->GeneratedClass)
 					{
 						CDO->GetMesh()->SetAnimInstanceClass(AshboundABP->GeneratedClass);
@@ -1921,8 +2233,8 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		return BP;
 	};
 
-	UBlueprint* DummyBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy"), AAshboundEnemy::StaticClass(), MannyMesh, true);
-	UBlueprint* BossBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundBoss"), AAshboundBossCharacter::StaticClass(), QuinnMesh ? QuinnMesh : MannyMesh, false);
+	UBlueprint* DummyBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy"), AAshboundEnemy::StaticClass(), MannyMesh, true, SamuraiClothMat, SamuraiArmorMat);
+	UBlueprint* BossBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundBoss"), AAshboundBossCharacter::StaticClass(), QuinnMesh ? QuinnMesh : MannyMesh, false, BossClothMat, BossArmorMat);
 
 	UBlueprint* ControllerBP = CreateSubclassBlueprint(TEXT("/Game/Ashbound/Blueprints/BP_AshboundPlayerController"), AAshboundPlayerController::StaticClass());
 	if (ControllerBP && ControllerBP->GeneratedClass)

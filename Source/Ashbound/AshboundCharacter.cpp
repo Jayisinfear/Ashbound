@@ -33,6 +33,9 @@ AAshboundCharacter::AAshboundCharacter()
 	PrimaryActorTick.bCanEverTick = true;
 
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
+	GetCapsuleComponent()->CanCharacterStepUpOn = ECB_No;
+	GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
+	GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
 
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
@@ -106,7 +109,17 @@ void AAshboundCharacter::ValidateInputBindings() const
 void AAshboundCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	const bool bDeadOrBroken = CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken));
+	if (bRestoreCameraLagNextTick && CameraBoom)
+	{
+		CameraBoom->bEnableCameraLag = true;
+		bRestoreCameraLagNextTick = false;
+	}
+	const bool bIsDead = CombatStateComp && CombatStateComp->HasTag(AshboundTags::Status_Dead);
+	if (bIsDead && LockedTarget.IsValid())
+	{
+		ClearLockOn();
+	}
+	const bool bDeadOrBroken = bIsDead || (CombatStateComp && CombatStateComp->HasTag(AshboundTags::Status_PostureBroken));
 	if (bDeadOrBroken)
 	{
 		bGuardInputHeld = false;
@@ -121,6 +134,7 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	}
 	UpdateLockOnCamera(DeltaSeconds);
 	UpdateMovementOrientation(DeltaSeconds);
+	EnforceMeleeCapsuleSeparation(DeltaSeconds);
 	if (FollowCamera)
 	{
 		const float TargetFOV = LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f);
@@ -369,10 +383,11 @@ void AAshboundCharacter::OnAttackPressed()
 
 void AAshboundCharacter::OnChargedAttackPressed()
 {
-	if (CombatStateComp)
+	if (!CombatStateComp || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
-		CombatStateComp->TryStartChargedThrust();
+		return;
 	}
+	CombatStateComp->TryStartChargedThrust();
 }
 
 void AAshboundCharacter::OnGuardPressed()
@@ -446,7 +461,7 @@ void AAshboundCharacter::OnSwitchTarget(const FInputActionValue& Value)
 
 void AAshboundCharacter::OnHealPressed()
 {
-	if (CombatStateComp)
+	if (CombatStateComp && !CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		CombatStateComp->TryStartHeal();
 	}
@@ -486,20 +501,30 @@ void AAshboundCharacter::OnInteractPressed()
 			}
 			if (NearestIdol && GetWorld())
 			{
-				const FRotator RespawnRotation = GetActorRotation();
+				ClearLockOn();
+				const FRotator RespawnRotation(0.0f, 0.0f, 0.0f);
 				const auto TryRespawnAt = [this, &RespawnRotation](FVector Candidate) -> bool
 				{
 					return GetWorld() && GetWorld()->FindTeleportSpot(this, Candidate, RespawnRotation) && TeleportTo(Candidate, RespawnRotation, false, true);
 				};
 
-				const FVector PrimaryLoc = NearestIdol->GetActorLocation() + NearestIdol->GetActorForwardVector() * 140.0f + FVector(0.0f, 0.0f, 40.0f);
-				const FVector FallbackLoc = NearestIdol->GetActorLocation() + FVector(0.0f, 0.0f, 80.0f);
+				const FVector PrimaryLoc = NearestIdol->GetActorLocation() + NearestIdol->GetActorForwardVector() * 140.0f + FVector(0.0f, 0.0f, 100.0f);
+				const FVector FallbackLoc = NearestIdol->GetActorLocation() + FVector(0.0f, 0.0f, 105.0f);
 				if (TryRespawnAt(PrimaryLoc) || TryRespawnAt(FallbackLoc))
 				{
 					NearestIdol->RestAtIdol(this);
 					if (CombatStateComp)
 					{
 						CombatStateComp->NotifyResurrected();
+					}
+					if (Controller)
+					{
+						Controller->SetControlRotation(FRotator(-12.0f, 0.0f, 0.0f));
+					}
+					if (CameraBoom)
+					{
+						CameraBoom->bEnableCameraLag = false;
+						bRestoreCameraLagNextTick = true;
 					}
 				}
 				return;
@@ -530,6 +555,10 @@ void AAshboundCharacter::OnInteractPressed()
 
 void AAshboundCharacter::OnProstheticPressed()
 {
+	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	{
+		return;
+	}
 	if (ProstheticComp)
 	{
 		ProstheticComp->TryUseActiveProsthetic(LockedTarget.Get());
@@ -546,7 +575,7 @@ void AAshboundCharacter::OnCycleProstheticPressed()
 
 void AAshboundCharacter::OnCombatArtPressed()
 {
-	if (CombatStateComp)
+	if (CombatStateComp && !CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		CombatStateComp->TryStartCombatArt();
 	}
@@ -554,6 +583,10 @@ void AAshboundCharacter::OnCombatArtPressed()
 
 void AAshboundCharacter::OnGrapplePressed()
 {
+	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	{
+		return;
+	}
 	if (GrappleComp)
 	{
 		GrappleComp->TryStartGrapple();
@@ -565,6 +598,14 @@ void AAshboundCharacter::NotifyDanger_Implementation(const FVector& DangerLocati
 	if (CombatStateComp)
 	{
 		CombatStateComp->BroadcastPerilousTelegraph(PerilousType, DangerSource);
+	}
+}
+
+void AAshboundCharacter::NotifyIncomingAttack_Implementation(AActor* Attacker, FName AttackId, EPerilousType PerilousType, float StartupSec)
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->BroadcastIncomingAttackTelegraph(Attacker, AttackId, PerilousType, StartupSec);
 	}
 }
 
@@ -648,6 +689,14 @@ AActor* AAshboundCharacter::FindBestLockOnTarget(float ScreenDirBias) const
 				ViewW <= 0 || ViewH <= 0 ||
 				ScreenPos.X < 0.0f || ScreenPos.X > ViewW ||
 				ScreenPos.Y < 0.0f || ScreenPos.Y > ViewH)
+			{
+				continue;
+			}
+			FHitResult VisHit;
+			FCollisionQueryParams VisParams(SCENE_QUERY_STAT(AshboundLockOnVis), false, this);
+			VisParams.AddIgnoredActor(Candidate);
+			const FVector CamStart = FollowCamera ? FollowCamera->GetComponentLocation() : (MyLoc + FVector(0.0f, 0.0f, 55.0f));
+			if (GetWorld()->LineTraceSingleByChannel(VisHit, CamStart, Candidate->GetActorLocation() + FVector(0.0f, 0.0f, 35.0f), ECC_Visibility, VisParams))
 			{
 				continue;
 			}
@@ -780,5 +829,46 @@ void AAshboundCharacter::UpdateMovementOrientation(float DeltaSeconds)
 	{
 		const FRotator DesiredActorRot(0.0f, GetController()->GetControlRotation().Yaw, 0.0f);
 		SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredActorRot, DeltaSeconds, 16.0f));
+	}
+}
+
+void AAshboundCharacter::EnforceMeleeCapsuleSeparation(float DeltaSeconds)
+{
+	if (!GetWorld() || !PostureComp || !PostureComp->IsAlive() || (GrappleComp && GrappleComp->IsGrappling()))
+	{
+		return;
+	}
+	// Accumulate a bounded horizontal separation vector across nearby living duelists so bodies never fuse.
+	const FVector MyLoc = GetActorLocation();
+	TArray<AActor*> Enemies;
+	UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Enemies);
+	FVector AccumulatedPush = FVector::ZeroVector;
+	for (AActor* Actor : Enemies)
+	{
+		const AAshboundEnemy* Enemy = Cast<AAshboundEnemy>(Actor);
+		const UPostureComponent* EnemyPosture = Enemy ? Enemy->GetPostureComponent() : nullptr;
+		if (!Enemy || !EnemyPosture || !EnemyPosture->IsAlive())
+		{
+			continue;
+		}
+		const FVector Delta = MyLoc - Enemy->GetActorLocation();
+		const float Dist2D = Delta.Size2D();
+		const float HeightDiff = FMath::Abs(Delta.Z);
+		const float MinSeparation = 96.0f;
+		if (Dist2D < MinSeparation && HeightDiff < 175.0f)
+		{
+			FVector PushDir = FVector(Delta.X, Delta.Y, 0.0f).GetSafeNormal();
+			if (PushDir.IsNearlyZero())
+			{
+				PushDir = -GetActorForwardVector().GetSafeNormal2D();
+			}
+			AccumulatedPush += PushDir * (MinSeparation - Dist2D);
+		}
+	}
+	if (!AccumulatedPush.IsNearlyZero())
+	{
+		const float StepScale = FMath::Clamp(DeltaSeconds * 10.0f, 0.1f, 0.55f);
+		const FVector BoundedStep = AccumulatedPush.GetClampedToMaxSize(48.0f) * StepScale;
+		AddActorWorldOffset(BoundedStep, true);
 	}
 }

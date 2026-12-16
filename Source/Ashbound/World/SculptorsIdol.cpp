@@ -1,5 +1,8 @@
 #include "World/SculptorsIdol.h"
 #include "Components/SphereComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
+#include "UObject/ConstructorHelpers.h"
 #include "AshboundCharacter.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
@@ -16,6 +19,47 @@ ASculptorsIdol::ASculptorsIdol()
 	TriggerSphere->InitSphereRadius(InteractionRadius);
 	TriggerSphere->SetCollisionProfileName(TEXT("OverlapAllDynamic"));
 	RootComponent = TriggerSphere;
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+
+	IdolBaseMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolBaseMesh"));
+	IdolBaseMesh->SetupAttachment(RootComponent);
+	IdolBaseMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 18.0f));
+	IdolBaseMesh->SetRelativeScale3D(FVector(1.05f, 1.05f, 0.36f));
+	IdolBaseMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (CubeFinder.Succeeded())
+	{
+		IdolBaseMesh->SetStaticMesh(CubeFinder.Object);
+	}
+
+	IdolPillarMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolPillarMesh"));
+	IdolPillarMesh->SetupAttachment(RootComponent);
+	IdolPillarMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 74.0f));
+	IdolPillarMesh->SetRelativeScale3D(FVector(0.46f, 0.46f, 0.85f));
+	IdolPillarMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (CylFinder.Succeeded())
+	{
+		IdolPillarMesh->SetStaticMesh(CylFinder.Object);
+	}
+
+	IdolFlameMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolFlameMesh"));
+	IdolFlameMesh->SetupAttachment(RootComponent);
+	IdolFlameMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 134.0f));
+	IdolFlameMesh->SetRelativeScale3D(FVector(0.28f, 0.28f, 0.34f));
+	IdolFlameMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (SphereFinder.Succeeded())
+	{
+		IdolFlameMesh->SetStaticMesh(SphereFinder.Object);
+	}
+
+	EmberLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("EmberLight"));
+	EmberLight->SetupAttachment(RootComponent);
+	EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, 145.0f));
+	EmberLight->SetLightColor(FColor(255, 135, 45));
+	EmberLight->SetIntensity(3200.0f);
+	EmberLight->SetAttenuationRadius(520.0f);
 }
 
 void ASculptorsIdol::RestAtIdol(AAshboundCharacter* PlayerChar)

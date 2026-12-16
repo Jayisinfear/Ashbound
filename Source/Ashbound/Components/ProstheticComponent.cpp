@@ -1,4 +1,5 @@
 #include "Components/ProstheticComponent.h"
+#include "Components/AshboundShurikenProjectile.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/PostureComponent.h"
@@ -7,7 +8,8 @@
 #include "Kismet/GameplayStatics.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
-#include "DrawDebugHelpers.h"
+#include "Components/PointLightComponent.h"
+#include "TimerManager.h"
 
 UProstheticComponent::UProstheticComponent()
 {
@@ -72,45 +74,26 @@ bool UProstheticComponent::ExecuteShuriken(AActor* TargetActor)
 		return false;
 	}
 
-	const FVector Start = Owner->GetActorLocation() + FVector(0.0f, 0.0f, 45.0f);
-	const FVector TargetAim = TargetActor ? (TargetActor->GetActorLocation() + FVector(0.0f, 0.0f, 45.0f)) : (Start + Owner->GetActorForwardVector() * ShurikenRange);
+	const FVector Start = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 55.0f + FVector(0.0f, 0.0f, 30.0f);
+	const FVector TargetAim = TargetActor ? (TargetActor->GetActorLocation() + FVector(0.0f, 0.0f, 20.0f)) : (Start + Owner->GetActorForwardVector() * ShurikenRange);
 	const FVector ToTarget = TargetAim - Start;
-	if (ToTarget.IsNearlyZero() || (TargetActor && ToTarget.SizeSquared() > FMath::Square(ShurikenRange)))
+	if (ToTarget.IsNearlyZero())
 	{
 		return false;
 	}
-	const FVector Dir = ToTarget.GetSafeNormal();
-	const FVector End = Start + Dir * ShurikenRange;
+	const FRotator LaunchRot = ToTarget.Rotation();
 
-	FHitResult Hit;
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(AshboundShuriken), false, Owner);
-	if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Pawn, Params) || !IsValid(Hit.GetActor()))
+	if (UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
 	{
-		return false;
-	}
-	if (TargetActor && Hit.GetActor() != TargetActor)
-	{
-		return false;
+		OwnerCombat->TryPlayProstheticCastAnimation();
 	}
 
-	if (UPostureComponent* TargetPosture = Hit.GetActor()->FindComponentByClass<UPostureComponent>())
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.Owner = Owner;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (AAshboundShurikenProjectile* Proj = GetWorld()->SpawnActor<AAshboundShurikenProjectile>(Start, LaunchRot, SpawnParams))
 	{
-		TargetPosture->ApplyHealthDamage(12.0f);
-		TargetPosture->ApplyPostureDamage(18.0f, true);
-		if (const UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
-		{
-			if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
-			{
-				if (Feedback->BlockSparkVFX)
-				{
-					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Feedback->BlockSparkVFX, Hit.ImpactPoint);
-				}
-				if (Feedback->DeflectClangSFX)
-				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->DeflectClangSFX, Hit.ImpactPoint);
-				}
-			}
-		}
+		Proj->InitProjectile(Owner, TargetActor, 12.0f, 18.0f);
 		return true;
 	}
 	return false;
@@ -124,7 +107,6 @@ bool UProstheticComponent::ExecuteFirecracker()
 		return false;
 	}
 
-	bool bAffectedAny = false;
 	TSet<AActor*> SeenActors;
 	TArray<FOverlapResult> Overlaps;
 	const FVector Origin = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 140.0f;
@@ -141,33 +123,31 @@ bool UProstheticComponent::ExecuteFirecracker()
 			if (UPostureComponent* TargetPosture = HitActor->FindComponentByClass<UPostureComponent>())
 			{
 				TargetPosture->ApplyPostureDamage(32.0f, true);
-				bAffectedAny = true;
 			}
 			if (UCombatStateComponent* TargetState = HitActor->FindComponentByClass<UCombatStateComponent>())
 			{
 				TargetState->ApplyBriefHitStun(1.25f);
-				bAffectedAny = true;
 			}
 		}
 	}
-	if (bAffectedAny)
+
+	if (UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
 	{
-		if (const UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
+		OwnerCombat->TryPlayProstheticCastAnimation();
+		if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
 		{
-			if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
+			UNiagaraSystem* Fx = Feedback->FirecrackerVFX ? Feedback->FirecrackerVFX.Get() : Feedback->DeflectSparkVFX.Get();
+			if (Fx)
 			{
-				if (Feedback->DeflectSparkVFX)
-				{
-					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Feedback->DeflectSparkVFX, Origin);
-				}
-				if (Feedback->MikiriStompSFX)
-				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->MikiriStompSFX, Origin);
-				}
+				UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Fx, Origin);
+			}
+			if (Feedback->MikiriStompSFX)
+			{
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->MikiriStompSFX, Origin);
 			}
 		}
 	}
-	return bAffectedAny;
+	return true;
 }
 
 bool UProstheticComponent::ExecuteFlameVent()
@@ -178,10 +158,10 @@ bool UProstheticComponent::ExecuteFlameVent()
 		return false;
 	}
 
-	bool bAffectedAny = false;
 	TSet<AActor*> SeenActors;
 	TArray<FOverlapResult> Overlaps;
-	const FVector Origin = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 120.0f;
+	const FVector Fwd = Owner->GetActorForwardVector().GetSafeNormal2D();
+	const FVector Origin = Owner->GetActorLocation() + Fwd * 130.0f;
 	if (GetWorld()->OverlapMultiByObjectType(Overlaps, Origin, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeSphere(FlameVentRadius)))
 	{
 		for (const FOverlapResult& Res : Overlaps)
@@ -196,26 +176,29 @@ bool UProstheticComponent::ExecuteFlameVent()
 			{
 				TargetPosture->ApplyHealthDamage(28.0f);
 				TargetPosture->SetBurningState(true);
-				bAffectedAny = true;
 			}
 		}
 	}
-	if (bAffectedAny)
+
+	if (UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
 	{
-		if (const UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
+		OwnerCombat->TryPlayProstheticCastAnimation();
+		if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
 		{
-			if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
+			UNiagaraSystem* FireFx = Feedback->FlameVentVFX ? Feedback->FlameVentVFX.Get() : Feedback->FleshHitVFX.Get();
+			if (FireFx)
 			{
-				if (Feedback->FleshHitVFX)
+				for (int32 i = 0; i < 3; ++i)
 				{
-					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Feedback->FleshHitVFX, Origin);
+					const FVector FlamePt = Owner->GetActorLocation() + Fwd * (75.0f + i * 65.0f) + FVector(0.0f, 0.0f, 15.0f);
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FireFx, FlamePt, Fwd.Rotation());
 				}
-				if (Feedback->PerilousAlertSFX)
-				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->PerilousAlertSFX, Origin);
-				}
+			}
+			if (Feedback->PerilousAlertSFX)
+			{
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->PerilousAlertSFX, Origin);
 			}
 		}
 	}
-	return bAffectedAny;
+	return true;
 }

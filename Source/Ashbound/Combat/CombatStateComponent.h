@@ -16,6 +16,7 @@ class ACharacter;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnCombatHitResolved, EResolveHitOutcome, Outcome, AActor*, Attacker, FVector, HitLocation);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnPerilousTelegraph, EPerilousType, PerilousType, AActor*, SourceActor);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnIncomingAttackTelegraph, AActor*, Attacker, FName, AttackId, EPerilousType, PerilousType, float, StartupSec);
 
 /**
  * Orchestrates orthogonal Action/Status GameplayTags, ResolveHit(), actor-only Hitstop,
@@ -57,6 +58,9 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
 	FOnPerilousTelegraph OnPerilousTelegraph;
+
+	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
+	FOnIncomingAttackTelegraph OnIncomingAttackTelegraph;
 
 	// --- Tag & State Queries ---
 	UFUNCTION(BlueprintPure, Category = "Combat|Tags")
@@ -132,6 +136,8 @@ public:
 
 	void ExecutePendingDeathblowCollapse();
 	void BroadcastPerilousTelegraph(EPerilousType Type, AActor* SourceActor);
+	void BroadcastIncomingAttackTelegraph(AActor* Attacker, FName AttackId, EPerilousType Type, float StartupSec);
+	bool TryPlayProstheticCastAnimation();
 
 	const FAttackFrameDataRow* FindAttackRow(FName AttackId) const;
 	void TriggerActorHitstop(AActor* OtherActor, float DurationSec);
@@ -180,6 +186,8 @@ private:
 	uint64 HitStunGeneration = 0;
 	FTimerHandle FallbackTraceStartHandle;
 	FTimerHandle FallbackTraceEndHandle;
+	FTimerHandle ParryGlintCueHandle;
+	FTimerHandle ResurrectInvulnHandle;
 	FTimerHandle PerilousClearHandle;
 	FTimerHandle HitStunClearHandle;
 

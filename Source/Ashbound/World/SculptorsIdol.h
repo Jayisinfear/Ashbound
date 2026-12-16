@@ -5,6 +5,8 @@
 #include "SculptorsIdol.generated.h"
 
 class USphereComponent;
+class UStaticMeshComponent;
+class UPointLightComponent;
 class AAshboundCharacter;
 
 /**
@@ -24,7 +26,23 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Idol")
 	void RestAtIdol(AAshboundCharacter* PlayerChar);
 
+	FORCEINLINE UStaticMeshComponent* GetIdolBaseMesh() const { return IdolBaseMesh; }
+	FORCEINLINE UStaticMeshComponent* GetIdolPillarMesh() const { return IdolPillarMesh; }
+	FORCEINLINE UStaticMeshComponent* GetIdolFlameMesh() const { return IdolFlameMesh; }
+
 private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<USphereComponent> TriggerSphere;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UStaticMeshComponent> IdolBaseMesh;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UStaticMeshComponent> IdolPillarMesh;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UStaticMeshComponent> IdolFlameMesh;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UPointLightComponent> EmberLight;
 };

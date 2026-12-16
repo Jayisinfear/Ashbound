@@ -31,6 +31,10 @@ void UCombatAIComponent::BeginPlay()
 		MoveDataTable = AshboundData::LoadCsvTable(this, FBossMoveRow::StaticStruct(), TEXT("DT_BossMoves.csv"));
 	}
 
+	if (bIsFeelGauntletDummy && AggroRange > 900.0f)
+	{
+		AggroRange = 680.0f;
+	}
 	BaseDecisionIntervalSec = DecisionIntervalSec;
 	bEncounterActivated = !bAwaitEncounterActivation;
 	RngStream.Initialize(RandomSeed);
@@ -290,19 +294,35 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 	const float Dist = FVector::Dist(GetOwner()->GetActorLocation(), TargetPlayer->GetActorLocation());
 	if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
 	{
-		if (AAIController* AIC = Cast<AAIController>(OwnerPawn->GetController()))
+		AAIController* AIC = Cast<AAIController>(OwnerPawn->GetController());
+		if (Dist > PreferredCombatDist)
 		{
-			if (Dist > PreferredCombatDist)
+			bool bNavMoving = false;
+			if (AIC)
 			{
 				if (AIC->GetMoveStatus() != EPathFollowingStatus::Moving)
 				{
-					AIC->MoveToActor(TargetPlayer.Get(), PreferredCombatDist * 0.75f);
+					const EPathFollowingRequestResult::Type Req = AIC->MoveToActor(TargetPlayer.Get(), PreferredCombatDist * 0.85f);
+					bNavMoving = (Req == EPathFollowingRequestResult::RequestSuccessful);
+				}
+				else
+				{
+					bNavMoving = true;
 				}
 			}
-			else if (AIC->GetMoveStatus() == EPathFollowingStatus::Moving)
+			// Fallback direct pursuit if NavMesh is missing or still building.
+			if (!bNavMoving)
 			{
-				AIC->StopMovement();
+				const FVector DirToTarget = (TargetPlayer->GetActorLocation() - OwnerPawn->GetActorLocation()).GetSafeNormal2D();
+				if (!DirToTarget.IsNearlyZero())
+				{
+					OwnerPawn->AddMovementInput(DirToTarget, 1.0f);
+				}
 			}
+		}
+		else if (AIC && AIC->GetMoveStatus() == EPathFollowingStatus::Moving)
+		{
+			AIC->StopMovement();
 		}
 	}
 

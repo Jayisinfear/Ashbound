@@ -24,15 +24,22 @@ ABossArenaGate::ABossArenaGate()
 	EntryTrigger->SetBoxExtent(FVector(120.0f, 340.0f, 220.0f));
 	EntryTrigger->SetCollisionProfileName(TEXT("Trigger"));
 
+	// Fog wall spans the full gateway aperture (Y: [-280..+280], Z: [0..520] up to Torii lintel).
 	FogWallMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("FogWallMesh"));
 	FogWallMesh->SetupAttachment(RootComponent);
 	FogWallMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	FogWallMesh->SetRelativeScale3D(FVector(0.25f, 6.2f, 4.4f));
+	FogWallMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 80.0f));
+	FogWallMesh->SetRelativeScale3D(FVector(0.22f, 5.8f, 5.4f));
 	FogWallMesh->SetVisibility(false);
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMeshFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeMeshFinder.Succeeded())
 	{
 		FogWallMesh->SetStaticMesh(CubeMeshFinder.Object);
+	}
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> FogMatFinder(TEXT("/Game/Ashbound/Materials/M_BossFogWall.M_BossFogWall"));
+	if (FogMatFinder.Succeeded())
+	{
+		FogWallMesh->SetMaterial(0, FogMatFinder.Object);
 	}
 }
 
