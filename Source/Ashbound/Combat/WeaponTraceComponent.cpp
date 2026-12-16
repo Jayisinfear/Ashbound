@@ -2,6 +2,7 @@
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatDebugSubsystem.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/Pawn.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
@@ -186,11 +187,42 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		return;
 	}
 
-	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AshboundBladeSweep), false, GetOwner());
+	TWeakObjectPtr<AActor> WeakOwner(Self->GetOwner());
+	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AshboundBladeSweep), false, WeakOwner.Get());
 	FCollisionObjectQueryParams ObjParams;
 	ObjParams.AddObjectTypesToQuery(ECC_Pawn);
 
 	const bool bDrawDebug = UCombatDebugSubsystem::IsDebugEnabled();
+	if (Self->bEnableBladeTrail && CurrPoints.Num() >= 3)
+	{
+		const APawn* OwnerPawn = Cast<APawn>(WeakOwner.Get());
+		const bool bIsPlayer = OwnerPawn && OwnerPawn->IsPlayerControlled();
+		const bool bIsPerilous = (Self->ActiveAttackId == FName(TEXT("Boss_PerilousThrust")) || Self->ActiveAttackId == FName(TEXT("Boss_PerilousSweep")));
+
+		const FColor EdgeColor = bIsPlayer
+			? FColor(220, 245, 245)
+			: (bIsPerilous ? FColor(255, 68, 52) : FColor(255, 212, 138));
+		const FColor InnerColor = bIsPlayer
+			? FColor(145, 215, 220)
+			: (bIsPerilous ? FColor(215, 36, 24) : FColor(235, 145, 72));
+
+		const int32 TipIdx = CurrPoints.Num() - 1;
+		const int32 MidIdx = CurrPoints.Num() - 2;
+		const float MaxTrailJumpSq = FMath::Square(260.0f);
+		if (FVector::DistSquared(Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx]) <= MaxTrailJumpSq &&
+			FVector::DistSquared(Self->PrevSampleLocations[MidIdx], CurrPoints[MidIdx]) <= MaxTrailJumpSq)
+		{
+			if (UWorld* World = Self->GetWorld())
+			{
+				DrawDebugLine(World, Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx], EdgeColor, false, 0.14f, 0, 2.8f);
+				DrawDebugLine(World, Self->PrevSampleLocations[MidIdx], CurrPoints[MidIdx], InnerColor, false, 0.11f, 0, 1.8f);
+				if (CurrPoints.Num() >= 4)
+				{
+					DrawDebugLine(World, CurrPoints[MidIdx], CurrPoints[TipIdx], EdgeColor, false, 0.05f, 0, 1.4f);
+				}
+			}
+		}
+	}
 
 	// Sweep temporal sample paths (prev[i] -> curr[i])
 	for (int32 i = 0; i < CurrPoints.Num(); ++i)

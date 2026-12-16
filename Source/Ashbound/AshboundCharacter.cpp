@@ -34,8 +34,10 @@ AAshboundCharacter::AAshboundCharacter()
 
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 	GetCapsuleComponent()->CanCharacterStepUpOn = ECB_No;
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
 	GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+	GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
@@ -52,8 +54,8 @@ AAshboundCharacter::AAshboundCharacter()
 
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
-	CameraBoom->TargetArmLength = 360.0f;
-	CameraBoom->SocketOffset = FVector(0.0f, 35.0f, 55.0f);
+	CameraBoom->TargetArmLength = 400.0f;
+	CameraBoom->SocketOffset = FVector(0.0f, 48.0f, 70.0f);
 	CameraBoom->bUsePawnControlRotation = true;
 	CameraBoom->bEnableCameraLag = true;
 	CameraBoom->CameraLagSpeed = 12.0f;
@@ -135,6 +137,13 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	UpdateLockOnCamera(DeltaSeconds);
 	UpdateMovementOrientation(DeltaSeconds);
 	EnforceMeleeCapsuleSeparation(DeltaSeconds);
+	if (CameraBoom)
+	{
+		const float TargetArm = LockedTarget.IsValid() ? 445.0f : 400.0f;
+		const FVector TargetOffset = LockedTarget.IsValid() ? FVector(0.0f, 78.0f, 96.0f) : FVector(0.0f, 48.0f, 70.0f);
+		CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 8.0f);
+		CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 8.0f);
+	}
 	if (FollowCamera)
 	{
 		const float TargetFOV = LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f);
@@ -410,7 +419,9 @@ void AAshboundCharacter::OnGuardReleased()
 
 void AAshboundCharacter::OnDodgePressed()
 {
-	if (!CombatStateComp)
+	if (!CombatStateComp ||
+		CombatStateComp->HasTag(AshboundTags::Status_Dead) ||
+		CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		return;
 	}
@@ -508,10 +519,15 @@ void AAshboundCharacter::OnInteractPressed()
 					return GetWorld() && GetWorld()->FindTeleportSpot(this, Candidate, RespawnRotation) && TeleportTo(Candidate, RespawnRotation, false, true);
 				};
 
+				if (CameraBoom)
+				{
+					CameraBoom->bEnableCameraLag = false;
+				}
 				const FVector PrimaryLoc = NearestIdol->GetActorLocation() + NearestIdol->GetActorForwardVector() * 140.0f + FVector(0.0f, 0.0f, 100.0f);
 				const FVector FallbackLoc = NearestIdol->GetActorLocation() + FVector(0.0f, 0.0f, 105.0f);
 				if (TryRespawnAt(PrimaryLoc) || TryRespawnAt(FallbackLoc))
 				{
+					bRestoreCameraLagNextTick = (CameraBoom != nullptr);
 					NearestIdol->RestAtIdol(this);
 					if (CombatStateComp)
 					{
@@ -519,13 +535,20 @@ void AAshboundCharacter::OnInteractPressed()
 					}
 					if (Controller)
 					{
-						Controller->SetControlRotation(FRotator(-12.0f, 0.0f, 0.0f));
+						Controller->SetControlRotation(FRotator(-14.0f, RespawnRotation.Yaw, 0.0f));
 					}
-					if (CameraBoom)
+					if (APlayerController* PC = Cast<APlayerController>(GetController()))
 					{
-						CameraBoom->bEnableCameraLag = false;
-						bRestoreCameraLagNextTick = true;
+						if (PC->PlayerCameraManager)
+						{
+							PC->PlayerCameraManager->SetGameCameraCutThisFrame();
+						}
 					}
+				}
+				else if (CameraBoom)
+				{
+					CameraBoom->bEnableCameraLag = true;
+					bRestoreCameraLagNextTick = false;
 				}
 				return;
 			}
@@ -778,10 +801,13 @@ void AAshboundCharacter::UpdateLockOnCamera(float DeltaSeconds)
 		OccludedSeconds = 0.0f;
 	}
 
-	const FVector TargetAimLoc = LockedTarget->GetActorLocation() + FVector(0.0f, 0.0f, 40.0f);
-	FRotator DesiredRot = (TargetAimLoc - GetActorLocation()).Rotation();
-	// Clamp pitch to avoid gimbal flip when jumping close to boss.
-	DesiredRot.Pitch = FMath::ClampAngle(DesiredRot.Pitch - 10.0f, -35.0f, 15.0f);
+	const FVector ToTarget2D = (LockedTarget->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+	const FVector RightVec = FVector::CrossProduct(FVector::UpVector, ToTarget2D).GetSafeNormal();
+	const FVector OverShoulderOrigin = GetActorLocation() + RightVec * 36.0f + FVector(0.0f, 0.0f, 44.0f);
+	const FVector TargetAimLoc = LockedTarget->GetActorLocation() + FVector(0.0f, 0.0f, 38.0f);
+	FRotator DesiredRot = (TargetAimLoc - OverShoulderOrigin).Rotation();
+	// Maintain elevated downward Sekiro duel framing (-30 to -9 deg) so player never blocks enemy center-screen.
+	DesiredRot.Pitch = FMath::ClampAngle(DesiredRot.Pitch - 7.0f, -30.0f, -9.0f);
 	DesiredRot.Roll = 0.0f;
 
 	const FRotator CurrentCtrl = GetController()->GetControlRotation();

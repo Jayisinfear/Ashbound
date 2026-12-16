@@ -17,8 +17,10 @@ AAshboundEnemy::AAshboundEnemy()
 
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 	GetCapsuleComponent()->CanCharacterStepUpOn = ECB_No;
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
 	GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+	GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	GetCharacterMovement()->MaxWalkSpeed = 380.0f;
 	GetCharacterMovement()->bOrientRotationToMovement = true;
 	if (FNavMovementProperties* NavProps = GetCharacterMovement()->GetNavMovementProperties())

@@ -369,7 +369,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		const UPostureComponent* LockedPosture = Locked ? Locked->FindComponentByClass<UPostureComponent>() : nullptr;
 		FVector2D ScreenPos = FVector2D::ZeroVector;
 		if (PC && bPlayerAliveHUD && Locked && LockedPosture && LockedPosture->IsAlive() &&
-			PC->ProjectWorldLocationToScreen(Locked->GetActorLocation() + FVector(0.0f, 0.0f, 14.0f), ScreenPos, true) &&
+			PC->ProjectWorldLocationToScreen(Locked->GetActorLocation() + FVector(0.0f, 0.0f, 34.0f), ScreenPos, true) &&
 			IsInViewport(ScreenPos))
 		{
 			if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(LockOnReticle->Slot))

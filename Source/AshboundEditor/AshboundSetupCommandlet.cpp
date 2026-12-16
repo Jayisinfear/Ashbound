@@ -44,6 +44,7 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/ProgressBar.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
@@ -55,6 +56,7 @@
 #include "Editor.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
+#include "Engine/PointLight.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/SkyLight.h"
@@ -82,9 +84,20 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionDotProduct.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionNoise.h"
+#include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionParticleColor.h"
+#include "Materials/MaterialExpressionPower.h"
+#include "Materials/MaterialExpressionSubtract.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 #include "Misc/FileHelper.h"
@@ -220,7 +233,11 @@ namespace
 		float Roughness,
 		float Metallic,
 		const FLinearColor& EmissiveColor = FLinearColor::Black,
-		float Opacity = 1.0f)
+		float Opacity = 1.0f,
+		bool bUseProceduralNoise = false,
+		const FLinearColor& SecondaryColor = FLinearColor::Black,
+		float NoiseScale = 0.035f,
+		float RoughnessMax = 0.85f)
 	{
 		const FString PkgPath = DestFolder / MatName;
 		UPackage* Pkg = PreparePackage(PkgPath);
@@ -241,15 +258,57 @@ namespace
 		EdData->EmissiveColor.Expression = nullptr;
 		EdData->Opacity.Expression = nullptr;
 
-		auto* ColExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-		ColExpr->Constant = BaseColor;
-		Mat->GetExpressionCollection().AddExpression(ColExpr);
-		EdData->BaseColor.Connect(0, ColExpr);
+		if (bUseProceduralNoise)
+		{
+			auto* WorldPos = NewObject<UMaterialExpressionWorldPosition>(Mat);
+			Mat->GetExpressionCollection().AddExpression(WorldPos);
 
-		auto* RoughExpr = NewObject<UMaterialExpressionConstant>(Mat);
-		RoughExpr->R = Roughness;
-		Mat->GetExpressionCollection().AddExpression(RoughExpr);
-		EdData->Roughness.Connect(0, RoughExpr);
+			auto* Noise = NewObject<UMaterialExpressionNoise>(Mat);
+			Noise->Scale = NoiseScale;
+			Noise->Quality = 2;
+			Noise->NoiseFunction = NOISEFUNCTION_GradientTex;
+			Noise->bTurbulence = false;
+			Noise->Levels = 4;
+			Noise->OutputMin = 0.0f;
+			Noise->OutputMax = 1.0f;
+			Noise->LevelScale = 2.0f;
+			Noise->Position.Connect(0, WorldPos);
+			Mat->GetExpressionCollection().AddExpression(Noise);
+
+			auto* ColA = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+			ColA->Constant = BaseColor;
+			Mat->GetExpressionCollection().AddExpression(ColA);
+
+			auto* ColB = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+			ColB->Constant = SecondaryColor;
+			Mat->GetExpressionCollection().AddExpression(ColB);
+
+			auto* ColLerp = NewObject<UMaterialExpressionLinearInterpolate>(Mat);
+			ColLerp->A.Connect(0, ColA);
+			ColLerp->B.Connect(0, ColB);
+			ColLerp->Alpha.Connect(0, Noise);
+			Mat->GetExpressionCollection().AddExpression(ColLerp);
+			EdData->BaseColor.Connect(0, ColLerp);
+
+			auto* RoughLerp = NewObject<UMaterialExpressionLinearInterpolate>(Mat);
+			RoughLerp->ConstA = Roughness;
+			RoughLerp->ConstB = RoughnessMax;
+			RoughLerp->Alpha.Connect(0, Noise);
+			Mat->GetExpressionCollection().AddExpression(RoughLerp);
+			EdData->Roughness.Connect(0, RoughLerp);
+		}
+		else
+		{
+			auto* ColExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+			ColExpr->Constant = BaseColor;
+			Mat->GetExpressionCollection().AddExpression(ColExpr);
+			EdData->BaseColor.Connect(0, ColExpr);
+
+			auto* RoughExpr = NewObject<UMaterialExpressionConstant>(Mat);
+			RoughExpr->R = Roughness;
+			Mat->GetExpressionCollection().AddExpression(RoughExpr);
+			EdData->Roughness.Connect(0, RoughExpr);
+		}
 
 		auto* MetExpr = NewObject<UMaterialExpressionConstant>(Mat);
 		MetExpr->R = Metallic;
@@ -287,7 +346,7 @@ namespace
 		return Mat;
 	}
 
-	UMaterial* CreateParticleMaterial(const FString& MatName, const FLinearColor& EmissiveColor)
+	UMaterial* CreateParticleMaterial(const FString& MatName, const FLinearColor& EmissiveColor, float RadialPower = 2.6f)
 	{
 		const FString PkgPath = TEXT("/Game/Ashbound/Materials") / MatName;
 		UPackage* Pkg = PreparePackage(PkgPath);
@@ -303,15 +362,56 @@ namespace
 			EdData->EmissiveColor.Expression = nullptr;
 			EdData->Opacity.Expression = nullptr;
 
+			auto* UV = NewObject<UMaterialExpressionTextureCoordinate>(Mat);
+			UV->CoordinateIndex = 0;
+			Mat->GetExpressionCollection().AddExpression(UV);
+
+			auto* Center = NewObject<UMaterialExpressionConstant2Vector>(Mat);
+			Center->R = 0.5f;
+			Center->G = 0.5f;
+			Mat->GetExpressionCollection().AddExpression(Center);
+
+			auto* Delta = NewObject<UMaterialExpressionSubtract>(Mat);
+			Delta->A.Connect(0, UV);
+			Delta->B.Connect(0, Center);
+			Mat->GetExpressionCollection().AddExpression(Delta);
+
+			auto* DistSq = NewObject<UMaterialExpressionDotProduct>(Mat);
+			DistSq->A.Connect(0, Delta);
+			DistSq->B.Connect(0, Delta);
+			Mat->GetExpressionCollection().AddExpression(DistSq);
+
+			auto* NormSq = NewObject<UMaterialExpressionMultiply>(Mat);
+			NormSq->A.Connect(0, DistSq);
+			NormSq->ConstB = 4.0f;
+			Mat->GetExpressionCollection().AddExpression(NormSq);
+
+			auto* ClampedSq = NewObject<UMaterialExpressionClamp>(Mat);
+			ClampedSq->Input.Connect(0, NormSq);
+			ClampedSq->MinDefault = 0.0f;
+			ClampedSq->MaxDefault = 1.0f;
+			Mat->GetExpressionCollection().AddExpression(ClampedSq);
+
+			auto* OneMinus = NewObject<UMaterialExpressionOneMinus>(Mat);
+			OneMinus->Input.Connect(0, ClampedSq);
+			Mat->GetExpressionCollection().AddExpression(OneMinus);
+
+			auto* RadialMask = NewObject<UMaterialExpressionPower>(Mat);
+			RadialMask->Base.Connect(0, OneMinus);
+			RadialMask->ConstExponent = RadialPower;
+			Mat->GetExpressionCollection().AddExpression(RadialMask);
+
 			auto* EmExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
 			EmExpr->Constant = EmissiveColor;
 			Mat->GetExpressionCollection().AddExpression(EmExpr);
-			EdData->EmissiveColor.Connect(0, EmExpr);
 
-			auto* OpExpr = NewObject<UMaterialExpressionConstant>(Mat);
-			OpExpr->R = 0.85f;
-			Mat->GetExpressionCollection().AddExpression(OpExpr);
-			EdData->Opacity.Connect(0, OpExpr);
+			auto* MaskedEm = NewObject<UMaterialExpressionMultiply>(Mat);
+			MaskedEm->A.Connect(0, EmExpr);
+			MaskedEm->B.Connect(0, RadialMask);
+			Mat->GetExpressionCollection().AddExpression(MaskedEm);
+
+			EdData->EmissiveColor.Connect(0, MaskedEm);
+			EdData->Opacity.Connect(0, RadialMask);
 		}
 		Mat->BlendMode = BLEND_Additive;
 		Mat->SetShadingModel(MSM_Unlit);
@@ -454,9 +554,9 @@ namespace
 			Socket->RelativeScale = FVector::OneVector;
 		};
 
-		// Point blade distally forward along hand_r (-X grip axis) rather than backwards over the shoulder.
-		const FRotator GripRot(-78.0f, -15.0f, 0.0f);
-		const FVector BaseLoc(-3.0f, 3.5f, 0.0f);
+		// Verified via UE5 Python across great_sword idle/block/slash: Component (-0.35, +0.62, +0.70) points forward-up-diagonal from hand_r.
+		const FRotator GripRot(0.0f, -56.37f, -63.96f);
+		const FVector BaseLoc(-2.0f, 2.5f, 0.0f);
 		const FVector TipOffset = GripRot.RotateVector(FVector(0.0f, 0.0f, 102.0f));
 		EnsureSocket(TEXT("weapon_base"), TEXT("hand_r"), BaseLoc, GripRot);
 		EnsureSocket(TEXT("weapon_tip"), TEXT("hand_r"), BaseLoc + TipOffset, GripRot);
@@ -542,10 +642,19 @@ namespace
 		}
 	}
 
-	UNiagaraSystem* DuplicateNiagaraSystem(const FString& SrcPath, const FString& DestFolder, const FString& DestName)
+	UNiagaraSystem* DuplicateNiagaraSystem(const FString& SrcPath, const FString& DestFolder, const FString& DestName, bool bForceRecreate = false)
 	{
-		UNiagaraSystem* Existing = LoadOrNull<UNiagaraSystem>(DestFolder / DestName + TEXT(".") + DestName);
-		if (Existing)
+		const FString DestPkgName = DestFolder / DestName;
+		const FString DestObjPath = DestPkgName + TEXT(".") + DestName;
+		if (bForceRecreate && !FindPackage(nullptr, *DestPkgName))
+		{
+			const FString ExistingFile = FPackageName::LongPackageNameToFilename(DestPkgName, FPackageName::GetAssetPackageExtension());
+			if (FPaths::FileExists(ExistingFile))
+			{
+				IFileManager::Get().Delete(*ExistingFile, false, true);
+			}
+		}
+		if (UNiagaraSystem* Existing = LoadOrNull<UNiagaraSystem>(DestObjPath))
 		{
 			return Existing;
 		}
@@ -1730,6 +1839,8 @@ namespace
 			WidgetBP->OnVariableAdded(Name);
 			Text->SetText(FText::FromString(DefaultText));
 			Text->SetColorAndOpacity(FSlateColor(Color));
+			Text->SetShadowOffset(FVector2D(1.5f, 1.5f));
+			Text->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.92f));
 			FSlateFontInfo Font = Text->GetFont();
 			Font.Size = FontSize;
 			Text->SetFont(Font);
@@ -1758,13 +1869,25 @@ namespace
 		AddLabel(TEXT("LockOnReticle"), TEXT("(+)"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.98f, 0.98f, 1.0f), 20);
 		AddLabel(TEXT("GrappleIndicatorText"), TEXT("[F] GRAPPLE"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.35f, 0.96f, 0.45f, 1.0f), 18);
 
-		// Victory Banner & Bottom-Right Controls Legend
+		// Victory Banner & Bottom-Right Controls Legend with dark backdrop pill
 		AddLabel(TEXT("VictoryBannerText"), TEXT("BOSS DEFEATED - SHINOBI EXECUTION"), FVector2D(0.5f, 0.28f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.96f, 0.78f, 0.26f, 1.0f), 40);
-		AddLabel(TEXT("ControlsLegendText"), TEXT("LMB Attack | RMB Parry/Guard | Hold RMB+LMB Whirlwind | Shift Dodge/Mikiri | Space Jump | X/Tab Prosthetic | Ctrl/Middle Prosthetic Use | F Grapple | E Resurrect"), FVector2D(1.0f, 1.0f), FVector2D(-24, -20), FVector2D(1.0f, 1.0f), FLinearColor(0.94f, 0.94f, 0.96f, 0.95f), 13);
+		if (UBorder* LegendBg = WidgetBP->WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ControlsLegendBackdrop")))
+		{
+			WidgetBP->OnVariableAdded(TEXT("ControlsLegendBackdrop"));
+			LegendBg->SetBrushColor(FLinearColor(0.02f, 0.02f, 0.04f, 0.65f));
+			if (UCanvasPanelSlot* BgSlot = RootCanvas->AddChildToCanvas(LegendBg))
+			{
+				BgSlot->SetAnchors(FAnchors(1.0f, 1.0f, 1.0f, 1.0f));
+				BgSlot->SetPosition(FVector2D(-16.0f, -14.0f));
+				BgSlot->SetSize(FVector2D(1090.0f, 30.0f));
+				BgSlot->SetAlignment(FVector2D(1.0f, 1.0f));
+			}
+		}
+		AddLabel(TEXT("ControlsLegendText"), TEXT("LMB Attack | RMB Parry | Hold RMB+LMB Whirlwind | Q/MMB Lock-On | Shift Dodge | Space Jump | G Art | X Prosthetic | Tab Cycle | R Heal | F Grapple | E Idol"), FVector2D(1.0f, 1.0f), FVector2D(-26, -20), FVector2D(1.0f, 1.0f), FLinearColor(0.96f, 0.95f, 0.92f, 1.0f), 11);
 
-		// Center Attack Telegraph / Perilous Banner & Deathblow/Death Prompt (separated Y anchors so never overlapping)
-		AddLabel(TEXT("PerilousKanjiBanner"), TEXT("INCOMING ATTACK"), FVector2D(0.5f, 0.27f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.16f, 0.14f, 1.0f), 32);
-		AddLabel(TEXT("DeathblowPrompt"), TEXT("DEATHBLOW [LMB]"), FVector2D(0.5f, 0.56f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(1.0f, 0.22f, 0.15f, 1.0f), 28);
+		// Center Attack Telegraph / Perilous Banner & Deathblow/Death Prompt (separated Y anchors so never overlapping fighters)
+		AddLabel(TEXT("PerilousKanjiBanner"), TEXT("INCOMING ATTACK"), FVector2D(0.5f, 0.21f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.18f, 0.14f, 1.0f), 30);
+		AddLabel(TEXT("DeathblowPrompt"), TEXT("DEATHBLOW [LMB]"), FVector2D(0.5f, 0.58f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(1.0f, 0.24f, 0.16f, 1.0f), 28);
 
 		FKismetEditorUtilities::CompileBlueprint(WidgetBP);
 		FAssetRegistryModule::AssetCreated(WidgetBP);
@@ -1827,45 +1950,63 @@ namespace
 		}
 
 		UStaticMesh* CubeMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/LevelPrototyping/Meshes/SM_Cube.SM_Cube"));
+		UStaticMesh* ChamferCubeMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/LevelPrototyping/Meshes/SM_ChamferCube.SM_ChamferCube"));
 		UStaticMesh* CylinderMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/LevelPrototyping/Meshes/SM_Cylinder.SM_Cylinder"));
-		UMaterial* FloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StoneFloor"), FLinearColor(0.11f, 0.12f, 0.13f), 0.78f, 0.08f);
-		UMaterial* WallMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleWall"), FLinearColor(0.17f, 0.17f, 0.19f), 0.85f, 0.05f);
-		UMaterial* ToriiMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ToriiCrimson"), FLinearColor(0.42f, 0.06f, 0.05f), 0.52f, 0.10f);
-		UMaterial* GrapplePillarMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_GrapplePillar"), FLinearColor(0.24f, 0.22f, 0.18f), 0.68f, 0.15f);
-		UMaterial* IdolStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolStone"), FLinearColor(0.14f, 0.14f, 0.16f), 0.70f, 0.15f);
-		UMaterial* IdolEmberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolEmber"), FLinearColor(1.0f, 0.45f, 0.08f), 0.2f, 0.0f, FLinearColor(3.5f, 1.1f, 0.15f));
+		UStaticMesh* RampMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/LevelPrototyping/Meshes/SM_Ramp.SM_Ramp"));
+		UStaticMesh* ConeMesh = LoadOrNull<UStaticMesh>(TEXT("/Engine/BasicShapes/Cone.Cone"));
+		UStaticMesh* SphereMesh = LoadOrNull<UStaticMesh>(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+		if (!ChamferCubeMesh)
+		{
+			ChamferCubeMesh = CubeMesh;
+		}
+
+		UMaterial* FloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StoneFloor"), FLinearColor(0.08f, 0.09f, 0.10f), 0.65f, 0.06f, FLinearColor::Black, 1.0f, true, FLinearColor(0.15f, 0.16f, 0.18f), 0.028f, 0.88f);
+		UMaterial* PathStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StonePath"), FLinearColor(0.18f, 0.17f, 0.16f), 0.58f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.26f, 0.25f, 0.23f), 0.042f, 0.82f);
+		UMaterial* BossFloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossSanctumFloor"), FLinearColor(0.05f, 0.06f, 0.07f), 0.44f, 0.12f, FLinearColor::Black, 1.0f, true, FLinearColor(0.11f, 0.12f, 0.14f), 0.032f, 0.72f);
+		UMaterial* WallMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleWall"), FLinearColor(0.22f, 0.21f, 0.19f), 0.74f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.13f, 0.14f, 0.12f), 0.045f, 0.92f);
+		UMaterial* DarkTimberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_DarkTimber"), FLinearColor(0.09f, 0.06f, 0.04f), 0.70f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.15f, 0.10f, 0.07f), 0.055f, 0.90f);
+		UMaterial* RoofSlateMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_RoofSlate"), FLinearColor(0.035f, 0.04f, 0.055f), 0.72f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.07f, 0.075f, 0.095f), 0.04f, 0.90f);
+		UMaterial* ToriiMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ToriiCrimson"), FLinearColor(0.42f, 0.04f, 0.03f), 0.42f, 0.06f, FLinearColor::Black, 1.0f, true, FLinearColor(0.26f, 0.03f, 0.02f), 0.04f, 0.62f);
+		UMaterial* GoldTrimMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleGold"), FLinearColor(0.52f, 0.36f, 0.12f), 0.26f, 0.88f, FLinearColor::Black, 1.0f, true, FLinearColor(0.32f, 0.22f, 0.08f), 0.08f, 0.45f);
+		UMaterial* GrapplePillarMat = DarkTimberMat;
+		UMaterial* PineFoliageMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_PineFoliage"), FLinearColor(0.015f, 0.038f, 0.020f), 0.86f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.032f, 0.062f, 0.030f), 0.08f, 0.96f);
+		UMaterial* MountainMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_MountainRidge"), FLinearColor(0.025f, 0.030f, 0.048f), 0.90f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.055f, 0.060f, 0.082f), 0.005f, 0.98f);
+		UMaterial* IdolStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolStone"), FLinearColor(0.13f, 0.13f, 0.15f), 0.62f, 0.15f, FLinearColor::Black, 1.0f, true, FLinearColor(0.20f, 0.20f, 0.22f), 0.06f, 0.84f);
+		UMaterial* IdolEmberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolEmber"), FLinearColor(1.0f, 0.48f, 0.10f), 0.2f, 0.0f, FLinearColor(4.0f, 1.4f, 0.22f));
+		UMaterial* LanternGlowMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_LanternGlow"), FLinearColor(1.0f, 0.65f, 0.25f), 0.2f, 0.0f, FLinearColor(3.6f, 1.65f, 0.35f));
 		CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossFogWall"), FLinearColor(0.55f, 0.62f, 0.72f), 0.3f, 0.0f, FLinearColor(0.32f, 0.42f, 0.60f), 0.48f);
 
-		// Dusk Sun Atmosphere, Fog & Sky
-		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 800), FRotator(-24.0f, -45.0f, 0.0f)))
+		// Golden-crimson dusk sunset atmosphere, soft valley fog & warm sky fill
+		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 1200), FRotator(-18.0f, -35.0f, 0.0f)))
 		{
-			Sun->GetLightComponent()->SetIntensity(5.2f);
-			Sun->GetLightComponent()->SetLightColor(FColor(255, 224, 185));
+			Sun->GetLightComponent()->SetIntensity(4.8f);
+			Sun->GetLightComponent()->SetLightColor(FColor(255, 202, 148));
 		}
-		if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 900), FRotator::ZeroRotator))
+		if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 1200), FRotator::ZeroRotator))
 		{
-			Sky->GetLightComponent()->SetIntensity(1.35f);
+			Sky->GetLightComponent()->SetIntensity(1.30f);
 		}
 		World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
-		if (AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 200), FRotator::ZeroRotator))
+		if (AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 220), FRotator::ZeroRotator))
 		{
 			if (UExponentialHeightFogComponent* FogComp = Fog->GetComponent())
 			{
-				FogComp->StartDistance = 900.0f;
-				FogComp->FogDensity = 0.015f;
+				FogComp->StartDistance = 800.0f;
+				FogComp->FogDensity = 0.011f;
+				FogComp->FogHeightFalloff = 0.24f;
+				FogComp->FogInscatteringLuminance = FLinearColor(0.62f, 0.36f, 0.22f);
 			}
 		}
 
-		auto SpawnBlock = [&](const FVector& DesiredCenter, const FVector& Scale, UStaticMesh* MeshAsset, UMaterialInterface* Mat)
+		auto SpawnMeshBlock = [&](const FVector& DesiredCenter, const FVector& Scale, UStaticMesh* MeshAsset, UMaterialInterface* Mat, const FRotator& Rot = FRotator::ZeroRotator, bool bNoCollision = false)
 		{
 			if (!MeshAsset)
 			{
 				return;
 			}
-			// Center geometry regardless of whether the mesh pivot is at its corner (SM_Cube) or center (BasicShapes).
 			const FVector MeshCenter = MeshAsset->GetBoundingBox().GetCenter();
-			const FVector SpawnLoc = DesiredCenter - (MeshCenter * Scale);
-			if (AStaticMeshActor* Block = World->SpawnActor<AStaticMeshActor>(SpawnLoc, FRotator::ZeroRotator))
+			const FVector SpawnLoc = DesiredCenter - Rot.RotateVector(MeshCenter * Scale);
+			if (AStaticMeshActor* Block = World->SpawnActor<AStaticMeshActor>(SpawnLoc, Rot))
 			{
 				Block->SetMobility(EComponentMobility::Static);
 				Block->GetStaticMeshComponent()->SetStaticMesh(MeshAsset);
@@ -1873,32 +2014,214 @@ namespace
 				{
 					Block->GetStaticMeshComponent()->SetMaterial(0, Mat);
 				}
+				if (bNoCollision)
+				{
+					Block->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				}
 				Block->SetActorScale3D(Scale);
 			}
 		};
 
-		// Courtyard Floor (X: [-2500..2500], Y: [-2000..2000], Z: [-100..0], top walkable surface at Z=0)
-		SpawnBlock(FVector(0.0f, 0.0f, -50.0f), FVector(50.0f, 40.0f, 1.0f), CubeMesh, FloorMat);
-		SpawnBlock(FVector(-2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, WallMat);
-		SpawnBlock(FVector(2450.0f, 0.0f, 200.0f), FVector(1.0f, 40.0f, 5.0f), CubeMesh, WallMat);
-		SpawnBlock(FVector(0.0f, -1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, WallMat);
-		SpawnBlock(FVector(0.0f, 1950.0f, 200.0f), FVector(50.0f, 1.0f, 5.0f), CubeMesh, WallMat);
+		auto SpawnWarmLight = [&](const FVector& Loc, float Intensity, float Radius, const FColor& Color)
+		{
+			if (APointLight* PL = World->SpawnActor<APointLight>(Loc, FRotator::ZeroRotator))
+			{
+				if (UPointLightComponent* Comp = Cast<UPointLightComponent>(PL->GetLightComponent()))
+				{
+					Comp->SetIntensity(Intensity);
+					Comp->SetAttenuationRadius(Radius);
+					Comp->SetLightColor(Color);
+					Comp->SetCastShadows(false);
+				}
+			}
+		};
 
-		// Gatehouse Divider Walls (X = 0) + Crimson Torii Arch Lintel leaving 560cm clear central opening at Y in [-280, 280]
-		SpawnBlock(FVector(0.0f, -1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, WallMat);
-		SpawnBlock(FVector(0.0f, 1150.0f, 200.0f), FVector(1.0f, 16.0f, 5.0f), CubeMesh, WallMat);
-		SpawnBlock(FVector(0.0f, -340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, ToriiMat);
-		SpawnBlock(FVector(0.0f, 340.0f, 280.0f), FVector(1.2f, 1.2f, 6.0f), CylinderMesh, ToriiMat);
-		SpawnBlock(FVector(0.0f, 0.0f, 560.0f), FVector(1.4f, 9.2f, 0.85f), CubeMesh, ToriiMat);
-		// Decorative courtyard stone lantern plinths
-		SpawnBlock(FVector(-1100.0f, -260.0f, 45.0f), FVector(0.6f, 0.6f, 0.9f), CubeMesh, WallMat);
-		SpawnBlock(FVector(-1100.0f, 260.0f, 45.0f), FVector(0.6f, 0.6f, 0.9f), CubeMesh, WallMat);
+		auto SpawnToroLantern = [&](float X, float Y, bool bAddLight)
+		{
+			// Carved Japanese stone lantern (plinth, post, firebox, glowing paper core, sloped pagoda roof)
+			SpawnMeshBlock(FVector(X, Y, 16.0f), FVector(0.75f, 0.75f, 0.32f), ChamferCubeMesh, IdolStoneMat);
+			SpawnMeshBlock(FVector(X, Y, 78.0f), FVector(0.32f, 0.32f, 0.95f), CylinderMesh, IdolStoneMat);
+			SpawnMeshBlock(FVector(X, Y, 132.0f), FVector(0.62f, 0.62f, 0.16f), ChamferCubeMesh, IdolStoneMat);
+			SpawnMeshBlock(FVector(X, Y, 160.0f), FVector(0.42f, 0.42f, 0.42f), CubeMesh, LanternGlowMat);
+			SpawnMeshBlock(FVector(X, Y, 198.0f), FVector(0.88f, 0.88f, 0.42f), ConeMesh, RoofSlateMat);
+			SpawnMeshBlock(FVector(X, Y, 224.0f), FVector(0.16f, 0.16f, 0.16f), SphereMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+			if (bAddLight)
+			{
+				SpawnWarmLight(FVector(X, Y, 162.0f), 14.0f, 680.0f, FColor(255, 165, 78));
+			}
+		};
 
-		// Elevated Grapple Towers in Courtyard & Boss Arena
-		SpawnBlock(FVector(-450.0f, -850.0f, 240.0f), FVector(1.8f, 1.8f, 5.0f), CylinderMesh, GrapplePillarMat);
-		SpawnBlock(FVector(650.0f, 850.0f, 240.0f), FVector(1.8f, 1.8f, 5.0f), CylinderMesh, GrapplePillarMat);
+		auto SpawnPineTree = [&](float X, float Y, float ScaleFactor, bool bOutsideArena = true)
+		{
+			const float TrunkH = 2.4f * ScaleFactor;
+			SpawnMeshBlock(FVector(X, Y, TrunkH * 50.0f), FVector(0.48f * ScaleFactor, 0.48f * ScaleFactor, TrunkH), CylinderMesh, DarkTimberMat, FRotator(0.0f, FMath::Fmod(FMath::Abs(X * 0.37f), 360.0f), 0.0f), bOutsideArena);
+			SpawnMeshBlock(FVector(X, Y, 148.0f * ScaleFactor), FVector(3.8f * ScaleFactor, 3.8f * ScaleFactor, 1.05f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
+			SpawnMeshBlock(FVector(X, Y, 205.0f * ScaleFactor), FVector(3.1f * ScaleFactor, 3.1f * ScaleFactor, 0.95f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
+			SpawnMeshBlock(FVector(X, Y, 258.0f * ScaleFactor), FVector(2.3f * ScaleFactor, 2.3f * ScaleFactor, 0.85f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
+			SpawnMeshBlock(FVector(X, Y, 304.0f * ScaleFactor), FVector(1.4f * ScaleFactor, 1.4f * ScaleFactor, 0.72f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
+		};
+
+		auto SpawnPagodaWing = [&](float X, float Y, float FacingYaw)
+		{
+			// Open-air Japanese pavilion with dark timber columns, weathered walls & overhanging upturned slate roofs
+			SpawnMeshBlock(FVector(X, Y, 22.0f), FVector(4.4f, 6.2f, 0.44f), ChamferCubeMesh, IdolStoneMat);
+			for (float dx : {-175.0f, 175.0f})
+			{
+				for (float dy : {-260.0f, 260.0f})
+				{
+					SpawnMeshBlock(FVector(X + dx, Y + dy, 210.0f), FVector(0.38f, 0.38f, 3.6f), CylinderMesh, DarkTimberMat);
+				}
+			}
+			SpawnMeshBlock(FVector(X, Y, 185.0f), FVector(3.1f, 4.9f, 3.3f), CubeMesh, WallMat);
+			// Lower overhanging tiered roof + ridge
+			SpawnMeshBlock(FVector(X, Y, 382.0f), FVector(5.4f, 7.2f, 0.36f), ChamferCubeMesh, RoofSlateMat);
+			SpawnMeshBlock(FVector(X, Y, 435.0f), FVector(4.2f, 5.8f, 0.72f), ConeMesh, RoofSlateMat, FRotator(0.0f, FacingYaw, 0.0f), true);
+			SpawnMeshBlock(FVector(X, Y, 495.0f), FVector(2.8f, 3.8f, 0.65f), ConeMesh, RoofSlateMat, FRotator(0.0f, FacingYaw, 0.0f), true);
+			SpawnMeshBlock(FVector(X, Y, 545.0f), FVector(0.28f, 0.28f, 0.42f), CylinderMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+		};
+
+		// 1. Courtyard Foundation & Boss Sanctum Paving (top walkable surface at Z = 0; beveled flagstones +2.5cm so smooth footwork)
+		SpawnMeshBlock(FVector(-650.0f, 0.0f, -50.0f), FVector(37.0f, 40.0f, 1.0f), CubeMesh, FloorMat);
+		SpawnMeshBlock(FVector(1525.0f, 0.0f, -50.0f), FVector(19.5f, 40.0f, 1.0f), CubeMesh, BossFloorMat);
+
+		// Grand Ashina carved stone flagstone avenue from PlayerStart -> Torii Gate -> Boss Arena
+		for (int32 i = 0; i < 16; ++i)
+		{
+			const float TileX = -1820.0f + i * 210.0f;
+			SpawnMeshBlock(FVector(TileX, 0.0f, 1.0f), FVector(1.85f, 4.4f, 0.04f), ChamferCubeMesh, PathStoneMat);
+		}
+		// Stone branch path to Sculptor's Idol shrine
+		for (int32 j = 0; j < 3; ++j)
+		{
+			SpawnMeshBlock(FVector(-1420.0f, -110.0f - j * 95.0f, 1.0f), FVector(1.6f, 0.85f, 0.04f), ChamferCubeMesh, PathStoneMat);
+		}
+		// Boss Sanctum perimeter stone inlay markers (flush +1.5cm)
+		for (float OffsetY : {-620.0f, 620.0f})
+		{
+			SpawnMeshBlock(FVector(1050.0f, OffsetY, 1.5f), FVector(11.0f, 1.2f, 0.05f), ChamferCubeMesh, PathStoneMat);
+		}
+
+		// 2. Sculpted Low Courtyard Parapets + Corner Stone Bastions (low enough at 185cm to frame mountain peaks & dusk sky!)
+		auto SpawnBalustradeWall = [&](float CX, float CY, float LenX, float LenY)
+		{
+			SpawnMeshBlock(FVector(CX, CY, 92.5f), FVector(LenX, LenY, 1.85f), ChamferCubeMesh, WallMat);
+			SpawnMeshBlock(FVector(CX, CY, 197.0f), FVector(LenX + 0.18f, LenY + 0.18f, 0.24f), ChamferCubeMesh, RoofSlateMat);
+		};
+		SpawnBalustradeWall(-2450.0f, 0.0f, 0.90f, 40.0f);
+		SpawnBalustradeWall(2450.0f, 0.0f, 0.90f, 40.0f);
+		SpawnBalustradeWall(0.0f, -1950.0f, 50.0f, 0.90f);
+		SpawnBalustradeWall(0.0f, 1950.0f, 50.0f, 0.90f);
+		// Corner stone watch bastions
+		for (float bx : {-2420.0f, 2420.0f})
+		{
+			for (float by : {-1920.0f, 1920.0f})
+			{
+				SpawnMeshBlock(FVector(bx, by, 135.0f), FVector(2.2f, 2.2f, 2.7f), ChamferCubeMesh, IdolStoneMat);
+				SpawnMeshBlock(FVector(bx, by, 285.0f), FVector(2.8f, 2.8f, 0.5f), ConeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
+			}
+		}
+
+		// 3. Divider Wall (X = 0) with Flanking Pagoda Gatehouse Wings + Grand Double-Beam Crimson Torii Gate
+		// Clear central passage Y in [-280..280] for ABossArenaGate!
+		SpawnMeshBlock(FVector(0.0f, -1160.0f, 160.0f), FVector(1.0f, 16.0f, 3.2f), ChamferCubeMesh, WallMat);
+		SpawnMeshBlock(FVector(0.0f, 1160.0f, 160.0f), FVector(1.0f, 16.0f, 3.2f), ChamferCubeMesh, WallMat);
+		SpawnMeshBlock(FVector(0.0f, -1160.0f, 332.0f), FVector(1.5f, 16.4f, 0.28f), ChamferCubeMesh, RoofSlateMat);
+		SpawnMeshBlock(FVector(0.0f, 1160.0f, 332.0f), FVector(1.5f, 16.4f, 0.28f), ChamferCubeMesh, RoofSlateMat);
+		SpawnPagodaWing(0.0f, -1080.0f, 0.0f);
+		SpawnPagodaWing(0.0f, 1080.0f, 0.0f);
+
+		// Crimson Torii Gate: Kamebara stone bases + tall red Hashira pillars + Nuki beam + Kasagi curved slate roof + bronze plaque
+		for (float ty : {-345.0f, 345.0f})
+		{
+			SpawnMeshBlock(FVector(0.0f, ty, 30.0f), FVector(1.55f, 1.55f, 0.6f), CylinderMesh, IdolStoneMat);
+			SpawnMeshBlock(FVector(0.0f, ty, 295.0f), FVector(1.15f, 1.15f, 5.4f), CylinderMesh, ToriiMat);
+		}
+		SpawnMeshBlock(FVector(0.0f, 0.0f, 430.0f), FVector(0.55f, 8.6f, 0.48f), ChamferCubeMesh, ToriiMat);
+		SpawnMeshBlock(FVector(0.0f, 0.0f, 555.0f), FVector(1.15f, 9.8f, 0.65f), ChamferCubeMesh, ToriiMat);
+		SpawnMeshBlock(FVector(0.0f, 0.0f, 595.0f), FVector(1.45f, 10.6f, 0.34f), ChamferCubeMesh, RoofSlateMat);
+		SpawnMeshBlock(FVector(0.0f, -520.0f, 608.0f), FVector(1.45f, 1.1f, 0.36f), RampMesh, RoofSlateMat, FRotator(0.0f, -90.0f, 0.0f), true);
+		SpawnMeshBlock(FVector(0.0f, 520.0f, 608.0f), FVector(1.45f, 1.1f, 0.36f), RampMesh, RoofSlateMat, FRotator(0.0f, 90.0f, 0.0f), true);
+		SpawnMeshBlock(FVector(0.0f, 0.0f, 492.0f), FVector(0.55f, 0.72f, 0.85f), ChamferCubeMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+
+		// 4. Grand Temple Main Hall (Hondo) backdrop behind Boss at X = 2120..2440
+		SpawnMeshBlock(FVector(2220.0f, 0.0f, 28.0f), FVector(5.2f, 16.0f, 0.56f), ChamferCubeMesh, IdolStoneMat);
+		SpawnMeshBlock(FVector(1940.0f, 0.0f, 12.0f), FVector(1.4f, 6.2f, 0.24f), ChamferCubeMesh, PathStoneMat);
+		for (float py : {-560.0f, -260.0f, 260.0f, 560.0f})
+		{
+			SpawnMeshBlock(FVector(2040.0f, py, 240.0f), FVector(0.55f, 0.55f, 4.2f), CylinderMesh, ToriiMat);
+		}
+		SpawnMeshBlock(FVector(2260.0f, 0.0f, 260.0f), FVector(3.8f, 13.8f, 4.4f), CubeMesh, WallMat);
+		SpawnMeshBlock(FVector(2160.0f, 0.0f, 510.0f), FVector(6.8f, 17.5f, 0.52f), ChamferCubeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
+		SpawnMeshBlock(FVector(2240.0f, 0.0f, 620.0f), FVector(5.5f, 14.5f, 1.45f), ConeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
+		SpawnMeshBlock(FVector(2240.0f, 0.0f, 708.0f), FVector(0.45f, 11.2f, 0.35f), ChamferCubeMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+
+		// 5. Timber Watchtowers supporting Grapple Points (seated roof beams + authentic lookout silhouette)
+		auto SpawnWatchtower = [&](float X, float Y)
+		{
+			for (float dx : {-68.0f, 68.0f})
+			{
+				for (float dy : {-68.0f, 68.0f})
+				{
+					SpawnMeshBlock(FVector(X + dx, Y + dy, 285.0f), FVector(0.32f, 0.32f, 5.7f), CylinderMesh, DarkTimberMat);
+				}
+			}
+			SpawnMeshBlock(FVector(X, Y, 475.0f), FVector(2.1f, 2.1f, 0.28f), ChamferCubeMesh, DarkTimberMat);
+			SpawnMeshBlock(FVector(X, Y, 575.0f), FVector(2.4f, 2.4f, 0.22f), ChamferCubeMesh, DarkTimberMat);
+			SpawnMeshBlock(FVector(X, Y, 610.0f), FVector(3.0f, 3.0f, 0.65f), ConeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
+			SpawnMeshBlock(FVector(X, Y, 442.0f), FVector(0.38f, 0.38f, 0.45f), CylinderMesh, LanternGlowMat, FRotator::ZeroRotator, true);
+			SpawnWarmLight(FVector(X, Y, 435.0f), 11.0f, 750.0f, FColor(255, 168, 80));
+		};
+		SpawnWatchtower(-450.0f, -850.0f);
+		SpawnWatchtower(650.0f, 850.0f);
 		World->SpawnActor<AGrapplePoint>(FVector(-450.0f, -850.0f, 510.0f), FRotator::ZeroRotator);
 		World->SpawnActor<AGrapplePoint>(FVector(650.0f, 850.0f, 510.0f), FRotator::ZeroRotator);
+
+		// 6. Sculptor's Idol Shrine Pavilion (Hokora) behind Idol (-1420, -320) without blocking interaction
+		SpawnMeshBlock(FVector(-1420.0f, -320.0f, 3.0f), FVector(2.4f, 2.4f, 0.08f), ChamferCubeMesh, PathStoneMat);
+		SpawnMeshBlock(FVector(-1510.0f, -410.0f, 110.0f), FVector(0.28f, 0.28f, 2.2f), CylinderMesh, DarkTimberMat);
+		SpawnMeshBlock(FVector(-1510.0f, -230.0f, 110.0f), FVector(0.28f, 0.28f, 2.2f), CylinderMesh, DarkTimberMat);
+		SpawnMeshBlock(FVector(-1465.0f, -320.0f, 212.0f), FVector(2.2f, 2.5f, 0.18f), ChamferCubeMesh, DarkTimberMat, FRotator::ZeroRotator, true);
+		SpawnMeshBlock(FVector(-1465.0f, -320.0f, 240.0f), FVector(2.8f, 3.0f, 0.46f), ConeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
+		SpawnWarmLight(FVector(-1410.0f, -320.0f, 125.0f), 16.0f, 650.0f, FColor(255, 138, 42));
+
+		// 7. Carved Stone Toro Lanterns illuminating courtyard & boss sanctum
+		SpawnToroLantern(-1220.0f, -260.0f, true);
+		SpawnToroLantern(-1220.0f, 260.0f, true);
+		SpawnToroLantern(-260.0f, -390.0f, true);
+		SpawnToroLantern(-260.0f, 390.0f, true);
+		SpawnToroLantern(320.0f, -440.0f, true);
+		SpawnToroLantern(320.0f, 440.0f, true);
+		SpawnToroLantern(1720.0f, -520.0f, true);
+		SpawnToroLantern(1720.0f, 520.0f, true);
+
+		// 8. Courtyard Boulders & Mountain Pine Groves + Distant Sunset Mountain Vista
+		SpawnMeshBlock(FVector(-1720.0f, -920.0f, 45.0f), FVector(2.2f, 1.9f, 1.2f), SphereMesh, IdolStoneMat);
+		SpawnMeshBlock(FVector(-1840.0f, 880.0f, 55.0f), FVector(2.5f, 2.2f, 1.4f), SphereMesh, IdolStoneMat);
+		SpawnMeshBlock(FVector(1550.0f, -1350.0f, 65.0f), FVector(2.8f, 2.4f, 1.6f), SphereMesh, IdolStoneMat);
+		SpawnPineTree(-1920.0f, -1250.0f, 1.35f, false);
+		SpawnPineTree(-1960.0f, 1280.0f, 1.45f, false);
+		SpawnPineTree(1650.0f, -1480.0f, 1.55f, false);
+		SpawnPineTree(1650.0f, 1480.0f, 1.45f, false);
+
+		// Outer forest & broad rugged dark volcanic mountain ridges encircling the temple plateau
+		for (int32 k = 0; k < 18; ++k)
+		{
+			const float AngleRad = FMath::DegreesToRadians(k * 20.0f);
+			const float TreeDist = (k % 2 == 0) ? 2950.0f : 3350.0f;
+			SpawnPineTree(FMath::Cos(AngleRad) * TreeDist, FMath::Sin(AngleRad) * TreeDist * 0.85f, 2.0f + (k % 3) * 0.45f, true);
+
+			const float PeakDist = 8200.0f + (k % 3) * 1800.0f;
+			const float RidgeWidth = 48.0f + (k % 4) * 14.0f;
+			const float RidgeHeight = 16.0f + (k % 3) * 6.5f;
+			const float PeakZ = 480.0f + (k % 3) * 260.0f;
+			SpawnMeshBlock(
+				FVector(FMath::Cos(AngleRad) * PeakDist, FMath::Sin(AngleRad) * PeakDist * 0.90f, PeakZ),
+				FVector(RidgeWidth, RidgeWidth * 1.45f, RidgeHeight),
+				ChamferCubeMesh,
+				MountainMat,
+				FRotator(16.0f, k * 20.0f + 35.0f, 10.0f),
+				true);
+		}
 
 		// Player Start + Visible Sculptor's Idol (placed cleanly out of immediate enemy aggro range)
 		World->SpawnActor<APlayerStart>(FVector(-1550.0f, 0.0f, 102.0f), FRotator::ZeroRotator);
@@ -2053,21 +2376,21 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 	TMap<FString, USoundWave*> Sounds;
 	ImportAudioAssets(Sounds);
 
-	UNiagaraSystem* DeflectVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurst.DirectionalBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_DeflectSpark"));
-	UNiagaraSystem* BlockVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_BlockSpark"));
-	UNiagaraSystem* FleshVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_FleshHit"));
-	UNiagaraSystem* DeathblowVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/SimpleExplosion.SimpleExplosion"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_Deathblow"));
-	UNiagaraSystem* FlameVentVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/SimpleExplosion.SimpleExplosion"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_FlameVent"));
-	UNiagaraSystem* FirecrackerVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_Firecracker"));
-	UNiagaraSystem* ParryGlintVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_ParryGlint"));
-	UNiagaraSystem* PerilousGlintVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/RadialBurst.RadialBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_PerilousGlint"));
+	UNiagaraSystem* DeflectVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurst.DirectionalBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_DeflectSpark"), true);
+	UNiagaraSystem* BlockVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurstLightweight.DirectionalBurstLightweight"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_BlockSpark"), true);
+	UNiagaraSystem* FleshVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurstLightweight.DirectionalBurstLightweight"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_FleshHit"), true);
+	UNiagaraSystem* DeathblowVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/SimpleExplosion.SimpleExplosion"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_Deathblow"), true);
+	UNiagaraSystem* FlameVentVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurst.DirectionalBurst"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_FlameVent"), true);
+	UNiagaraSystem* FirecrackerVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurstLightweight.DirectionalBurstLightweight"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_Firecracker"), true);
+	UNiagaraSystem* ParryGlintVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurstLightweight.DirectionalBurstLightweight"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_ParryGlint"), true);
+	UNiagaraSystem* PerilousGlintVFX = DuplicateNiagaraSystem(TEXT("/Niagara/DefaultAssets/Templates/Systems/DirectionalBurstLightweight.DirectionalBurstLightweight"), TEXT("/Game/Ashbound/VFX"), TEXT("NS_PerilousGlint"), true);
 
-	UMaterial* GoldSparkMat = CreateParticleMaterial(TEXT("M_VFX_GoldSpark"), FLinearColor(6.0f, 3.2f, 0.25f));
-	UMaterial* SilverBlockMat = CreateParticleMaterial(TEXT("M_VFX_SilverBlock"), FLinearColor(1.4f, 1.5f, 1.8f));
-	UMaterial* BloodCrimsonMat = CreateParticleMaterial(TEXT("M_VFX_BloodCrimson"), FLinearColor(5.5f, 0.18f, 0.12f));
-	UMaterial* FlameFireMat = CreateParticleMaterial(TEXT("M_VFX_FlameFire"), FLinearColor(8.0f, 1.8f, 0.08f));
-	UMaterial* FlashWhiteGoldMat = CreateParticleMaterial(TEXT("M_VFX_Firecracker"), FLinearColor(7.0f, 6.0f, 3.5f));
-	UMaterial* PerilousRedMat = CreateParticleMaterial(TEXT("M_VFX_PerilousRed"), FLinearColor(9.0f, 0.20f, 0.12f));
+	UMaterial* GoldSparkMat = CreateParticleMaterial(TEXT("M_VFX_GoldSpark"), FLinearColor(4.2f, 2.2f, 0.22f), 3.0f);
+	UMaterial* SilverBlockMat = CreateParticleMaterial(TEXT("M_VFX_SilverBlock"), FLinearColor(1.4f, 1.5f, 1.8f), 2.8f);
+	UMaterial* BloodCrimsonMat = CreateParticleMaterial(TEXT("M_VFX_BloodCrimson"), FLinearColor(3.8f, 0.14f, 0.10f), 2.6f);
+	UMaterial* FlameFireMat = CreateParticleMaterial(TEXT("M_VFX_FlameFire"), FLinearColor(4.5f, 1.15f, 0.08f), 2.4f);
+	UMaterial* FlashWhiteGoldMat = CreateParticleMaterial(TEXT("M_VFX_Firecracker"), FLinearColor(3.6f, 2.8f, 1.4f), 3.0f);
+	UMaterial* PerilousRedMat = CreateParticleMaterial(TEXT("M_VFX_PerilousRed"), FLinearColor(5.5f, 0.14f, 0.10f), 3.2f);
 
 	CustomizeNiagaraSystem(DeflectVFX, GoldSparkMat, false);
 	CustomizeNiagaraSystem(BlockVFX, SilverBlockMat, true);
@@ -2127,12 +2450,12 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		DeflectVFX, BlockVFX, FleshVFX, DeathblowVFX,
 		FlameVentVFX, FirecrackerVFX, ParryGlintVFX, PerilousGlintVFX);
 
-	UMaterial* ShinobiClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiCloth"), FLinearColor(0.08f, 0.10f, 0.18f), 0.72f, 0.12f);
-	UMaterial* ShinobiArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiArmor"), FLinearColor(0.28f, 0.09f, 0.06f), 0.55f, 0.45f);
-	UMaterial* SamuraiClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_SamuraiCloth"), FLinearColor(0.22f, 0.24f, 0.26f), 0.75f, 0.15f);
-	UMaterial* SamuraiArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_SamuraiArmor"), FLinearColor(0.28f, 0.24f, 0.19f), 0.45f, 0.65f);
-	UMaterial* BossClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossCloth"), FLinearColor(0.07f, 0.07f, 0.09f), 0.45f, 0.45f);
-	UMaterial* BossArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossArmor"), FLinearColor(0.45f, 0.06f, 0.05f), 0.35f, 0.75f, FLinearColor(0.06f, 0.01f, 0.01f));
+	UMaterial* ShinobiClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiCloth"), FLinearColor(0.05f, 0.06f, 0.11f), 0.78f, 0.08f);
+	UMaterial* ShinobiArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiArmor"), FLinearColor(0.10f, 0.11f, 0.14f), 0.34f, 0.80f);
+	UMaterial* SamuraiClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_SamuraiCloth"), FLinearColor(0.12f, 0.13f, 0.11f), 0.80f, 0.08f);
+	UMaterial* SamuraiArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_SamuraiArmor"), FLinearColor(0.22f, 0.18f, 0.14f), 0.38f, 0.74f);
+	UMaterial* BossClothMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossCloth"), FLinearColor(0.04f, 0.04f, 0.06f), 0.48f, 0.35f);
+	UMaterial* BossArmorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossArmor"), FLinearColor(0.28f, 0.03f, 0.03f), 0.28f, 0.84f, FLinearColor(0.03f, 0.005f, 0.005f));
 
 	TMap<FString, UInputAction*> CustomActions;
 	UInputMappingContext* AshboundIMC = nullptr;
