@@ -27,6 +27,7 @@
 #include "AnimationGraph.h"
 #include "AnimGraphNode_BlendListByBool.h"
 #include "AnimGraphNode_BlendSpacePlayer.h"
+#include "AnimGraphNode_LayeredBoneBlend.h"
 #include "AnimGraphNode_Root.h"
 #include "AnimGraphNode_SequencePlayer.h"
 #include "AnimGraphNode_Slot.h"
@@ -742,7 +743,7 @@ namespace
 		UMaterial* StrawMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BambooStraw"), FLinearColor(0.24f, 0.18f, 0.10f), 0.85f, 0.0f);
 		UMaterial* IronMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiArmor"), FLinearColor(0.10f, 0.11f, 0.14f), 0.34f, 0.80f);
 		UMaterial* BossCrimsonMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossArmor"), FLinearColor(0.32f, 0.03f, 0.03f), 0.28f, 0.84f, FLinearColor(0.03f, 0.005f, 0.005f));
-		UMaterial* ScarfRedMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ScarfCrimson"), FLinearColor(0.36f, 0.05f, 0.05f), 0.78f, 0.0f);
+		UMaterial* ScarfRedMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ScarfCrimson"), FLinearColor(0.14f, 0.015f, 0.018f), 0.88f, 0.0f);
 		for (UMaterial* TwoSidedMat : { DarkLacquerMat, GoldMat, StrawMat, IronMat, BossCrimsonMat, ScarfRedMat })
 		{
 			if (TwoSidedMat)
@@ -1836,8 +1837,9 @@ namespace
 				SlotCreator.Finalize();
 				TryLink(FindPoseOutputPin(SlotNode), FindPoseInputPin(RootNode, 0), TEXT("DefaultSlot->Root"));
 
-				// 2. Guard Idle Pose (Two-Handed Katana Guard when RMB held)
-				UAnimSequence* GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_blocking"));
+				// 2. Continuous Two-Handed Katana Guard Hold (layered upper-body over locomotion so you can walk/strafe while guarding!)
+				// great_sword_blocking__2_ is the steady 0.97s hold pose (hand_r steady within 0.2cm); great_sword_blocking was the 0.50s raise transition that looped!
+				UAnimSequence* GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_blocking__2_"));
 				if (!GuardSeq)
 				{
 					GuardSeq = FindRetargetedClip(RetargetedAnims, TEXT("gs_idle"));
@@ -1849,20 +1851,43 @@ namespace
 
 				FGraphNodeCreator<UAnimGraphNode_SequencePlayer> GuardSeqCreator(*AnimGraph);
 				UAnimGraphNode_SequencePlayer* GuardSeqNode = GuardSeqCreator.CreateNode();
-				GuardSeqNode->NodePosX = -1100;
-				GuardSeqNode->NodePosY = -220;
+				GuardSeqNode->NodePosX = -1320;
+				GuardSeqNode->NodePosY = -260;
 				GuardSeqCreator.Finalize();
 				GuardSeqNode->SetAnimationAsset(GuardSeq);
 				GuardSeqNode->Node.SetLoopAnimation(true);
+
+				FGraphNodeCreator<UAnimGraphNode_LayeredBoneBlend> GuardLayerCreator(*AnimGraph);
+				UAnimGraphNode_LayeredBoneBlend* GuardLayerNode = GuardLayerCreator.CreateNode();
+				GuardLayerNode->NodePosX = -1040;
+				GuardLayerNode->NodePosY = -220;
+				GuardLayerNode->Node.bMeshSpaceRotationBlend = true;
+				GuardLayerNode->Node.LayerSetup.SetNum(1);
+				FBranchFilter SpineFilter;
+				SpineFilter.BoneName = TEXT("spine_01");
+				SpineFilter.BlendDepth = 2;
+				GuardLayerNode->Node.LayerSetup[0].BranchFilters.Add(SpineFilter);
+				GuardLayerCreator.Finalize();
+
+				TryLink(FindPoseOutputPin(BSNode), GuardLayerNode->FindPin(TEXT("BasePose")), TEXT("BS->GuardLayer.BasePose"));
+				TryLink(FindPoseOutputPin(GuardSeqNode), GuardLayerNode->FindPin(TEXT("BlendPoses_0")), TEXT("GuardSeq->GuardLayer.Pose0"));
 
 				FGraphNodeCreator<UAnimGraphNode_BlendListByBool> GuardBlendCreator(*AnimGraph);
 				UAnimGraphNode_BlendListByBool* GuardBlend = GuardBlendCreator.CreateNode();
 				GuardBlend->NodePosX = -760;
 				GuardBlend->NodePosY = -60;
 				GuardBlendCreator.Finalize();
+				if (UEdGraphPin* BT0 = GuardBlend->FindPin(TEXT("BlendTime_0")))
+				{
+					BT0->DefaultValue = TEXT("0.06");
+				}
+				if (UEdGraphPin* BT1 = GuardBlend->FindPin(TEXT("BlendTime_1")))
+				{
+					BT1->DefaultValue = TEXT("0.10");
+				}
 
 				TryLink(SpawnVarGetter(TEXT("bIsGuarding"), -960, 80), GuardBlend->FindPin(TEXT("bActiveValue")), TEXT("bIsGuarding->GuardBlend"));
-				TryLink(FindPoseOutputPin(GuardSeqNode), FindPoseInputPin(GuardBlend, 0), TEXT("GuardSeq->GuardBlend.True"));
+				TryLink(FindPoseOutputPin(GuardLayerNode), FindPoseInputPin(GuardBlend, 0), TEXT("GuardLayer->GuardBlend.True"));
 				TryLink(FindPoseOutputPin(BSNode), FindPoseInputPin(GuardBlend, 1), TEXT("BS->GuardBlend.False"));
 
 				// 3. Airborne Fall Pose
@@ -2266,26 +2291,33 @@ namespace
 		UMaterial* LanternGlowMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_LanternGlow"), FLinearColor(1.0f, 0.60f, 0.20f), 0.2f, 0.0f, FLinearColor(3.4f, 1.45f, 0.28f));
 		CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossFogWall"), FLinearColor(0.55f, 0.62f, 0.72f), 0.3f, 0.0f, FLinearColor(0.32f, 0.42f, 0.60f), 0.48f);
 
-		// Cinematic Sekiro crimson-amber twilight vs cool indigo shadows + filmic color grading PostProcessVolume
-		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 1200), FRotator(-11.0f, -38.0f, 0.0f)))
+		// Load Blender 5.3 sculpted hero architecture & foliage (with clean fallback to basic shapes)
+		UStaticMesh* BlenderToriiMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_AshboundTorii.SM_AshboundTorii"));
+		UStaticMesh* BlenderToroMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ToroLantern.SM_ToroLantern"));
+		UStaticMesh* BlenderMapleMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_MapleTree.SM_MapleTree"));
+		UStaticMesh* BlenderPineMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_PineTree.SM_PineTree"));
+		UMaterial* BambooMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BambooStalk"), FLinearColor(0.08f, 0.14f, 0.05f), 0.56f, 0.02f, FLinearColor::Black, 1.0f, true, FLinearColor(0.14f, 0.22f, 0.07f), 0.08f, 0.85f);
+
+		// True Ghost of Tsushima / Sekiro cool blue-slate twilight vs warm amber Toro lantern contrast
+		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 1200), FRotator(-14.0f, -42.0f, 0.0f)))
 		{
-			Sun->GetLightComponent()->SetIntensity(6.4f);
-			Sun->GetLightComponent()->SetLightColor(FColor(255, 165, 96));
+			Sun->GetLightComponent()->SetIntensity(1.95f);
+			Sun->GetLightComponent()->SetLightColor(FColor(225, 178, 162));
 		}
 		if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 1200), FRotator::ZeroRotator))
 		{
-			Sky->GetLightComponent()->SetIntensity(0.85f);
-			Sky->GetLightComponent()->SetLightColor(FColor(120, 145, 205));
+			Sky->GetLightComponent()->SetIntensity(1.85f);
+			Sky->GetLightComponent()->SetLightColor(FColor(102, 136, 232));
 		}
 		World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
-		if (AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 220), FRotator::ZeroRotator))
+		if (AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 240), FRotator::ZeroRotator))
 		{
 			if (UExponentialHeightFogComponent* FogComp = Fog->GetComponent())
 			{
-				FogComp->StartDistance = 680.0f;
-				FogComp->FogDensity = 0.014f;
-				FogComp->FogHeightFalloff = 0.22f;
-				FogComp->FogInscatteringLuminance = FLinearColor(0.32f, 0.16f, 0.16f);
+				FogComp->StartDistance = 620.0f;
+				FogComp->FogDensity = 0.017f;
+				FogComp->FogHeightFalloff = 0.20f;
+				FogComp->FogInscatteringLuminance = FLinearColor(0.085f, 0.105f, 0.195f);
 			}
 		}
 		if (APostProcessVolume* PPV = World->SpawnActor<APostProcessVolume>(FVector::ZeroVector, FRotator::ZeroRotator))
@@ -2293,19 +2325,19 @@ namespace
 			PPV->bUnbound = true;
 			FPostProcessSettings& PP = PPV->Settings;
 			PP.bOverride_AutoExposureBias = true;
-			PP.AutoExposureBias = -0.25f;
+			PP.AutoExposureBias = -0.10f;
 			PP.bOverride_BloomIntensity = true;
-			PP.BloomIntensity = 0.52f;
+			PP.BloomIntensity = 0.58f;
 			PP.bOverride_VignetteIntensity = true;
-			PP.VignetteIntensity = 0.42f;
+			PP.VignetteIntensity = 0.44f;
 			PP.bOverride_ColorContrast = true;
-			PP.ColorContrast = FVector4(1.12f, 1.09f, 1.14f, 1.0f);
+			PP.ColorContrast = FVector4(1.14f, 1.11f, 1.16f, 1.0f);
 			PP.bOverride_ColorSaturation = true;
-			PP.ColorSaturation = FVector4(1.08f, 1.04f, 1.06f, 1.0f);
+			PP.ColorSaturation = FVector4(1.06f, 1.04f, 1.10f, 1.0f);
 			PP.bOverride_ColorGainShadows = true;
-			PP.ColorGainShadows = FVector4(0.90f, 0.94f, 1.08f, 1.0f);
+			PP.ColorGainShadows = FVector4(0.80f, 0.89f, 1.18f, 1.0f);
 			PP.bOverride_ColorGainHighlights = true;
-			PP.ColorGainHighlights = FVector4(1.10f, 1.00f, 0.90f, 1.0f);
+			PP.ColorGainHighlights = FVector4(1.12f, 1.00f, 0.90f, 1.0f);
 		}
 
 		auto SpawnMeshBlock = [&](const FVector& DesiredCenter, const FVector& Scale, UStaticMesh* MeshAsset, UMaterialInterface* Mat, const FRotator& Rot = FRotator::ZeroRotator, bool bNoCollision = false)
@@ -2346,23 +2378,59 @@ namespace
 			}
 		};
 
+		auto SpawnMeshMultiMat = [&](const FVector& PivotLoc, const FVector& Scale, UStaticMesh* MeshAsset, const TArray<UMaterialInterface*>& Mats, const FRotator& Rot = FRotator::ZeroRotator, bool bNoCollision = false)
+		{
+			if (!MeshAsset)
+			{
+				return;
+			}
+			if (AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(PivotLoc, Rot))
+			{
+				Actor->SetMobility(EComponentMobility::Static);
+				UStaticMeshComponent* Comp = Actor->GetStaticMeshComponent();
+				Comp->SetStaticMesh(MeshAsset);
+				for (int32 i = 0; i < Mats.Num(); ++i)
+				{
+					if (Mats[i]) Comp->SetMaterial(i, Mats[i]);
+				}
+				if (bNoCollision)
+				{
+					Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				}
+				Actor->SetActorScale3D(Scale);
+			}
+		};
+
 		auto SpawnToroLantern = [&](float X, float Y, bool bAddLight)
 		{
-			// Carved Japanese stone lantern (plinth, post, firebox, glowing paper core, sloped pagoda roof)
-			SpawnMeshBlock(FVector(X, Y, 16.0f), FVector(0.75f, 0.75f, 0.32f), ChamferCubeMesh, IdolStoneMat);
-			SpawnMeshBlock(FVector(X, Y, 78.0f), FVector(0.32f, 0.32f, 0.95f), CylinderMesh, IdolStoneMat);
-			SpawnMeshBlock(FVector(X, Y, 132.0f), FVector(0.62f, 0.62f, 0.16f), ChamferCubeMesh, IdolStoneMat);
-			SpawnMeshBlock(FVector(X, Y, 160.0f), FVector(0.42f, 0.42f, 0.42f), CubeMesh, LanternGlowMat);
-			SpawnMeshBlock(FVector(X, Y, 198.0f), FVector(0.88f, 0.88f, 0.42f), ConeMesh, RoofSlateMat);
-			SpawnMeshBlock(FVector(X, Y, 224.0f), FVector(0.16f, 0.16f, 0.16f), SphereMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+			if (BlenderToroMesh)
+			{
+				SpawnMeshMultiMat(FVector(X, Y, 0.0f), FVector(1.0f), BlenderToroMesh, { IdolStoneMat });
+				// Warm paper flame core glowing inside the carved hollow 4-pillar firebox
+				SpawnMeshBlock(FVector(X, Y, 162.0f), FVector(0.28f, 0.28f, 0.34f), CubeMesh, LanternGlowMat, FRotator::ZeroRotator, true);
+			}
+			else
+			{
+				SpawnMeshBlock(FVector(X, Y, 16.0f), FVector(0.75f, 0.75f, 0.32f), ChamferCubeMesh, IdolStoneMat);
+				SpawnMeshBlock(FVector(X, Y, 78.0f), FVector(0.32f, 0.32f, 0.95f), CylinderMesh, IdolStoneMat);
+				SpawnMeshBlock(FVector(X, Y, 132.0f), FVector(0.62f, 0.62f, 0.16f), ChamferCubeMesh, IdolStoneMat);
+				SpawnMeshBlock(FVector(X, Y, 160.0f), FVector(0.42f, 0.42f, 0.42f), CubeMesh, LanternGlowMat);
+				SpawnMeshBlock(FVector(X, Y, 198.0f), FVector(0.88f, 0.88f, 0.42f), ConeMesh, RoofSlateMat);
+				SpawnMeshBlock(FVector(X, Y, 224.0f), FVector(0.16f, 0.16f, 0.16f), SphereMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+			}
 			if (bAddLight)
 			{
-				SpawnWarmLight(FVector(X, Y, 162.0f), 32.0f, 920.0f, FColor(255, 138, 48));
+				SpawnWarmLight(FVector(X, Y, 164.0f), 48.0f, 1100.0f, FColor(255, 142, 52));
 			}
 		};
 
 		auto SpawnMapleTree = [&](float X, float Y, float ScaleFactor, bool bOutsideArena = true)
 		{
+			if (BlenderMapleMesh)
+			{
+				SpawnMeshMultiMat(FVector(X, Y, 0.0f), FVector(ScaleFactor), BlenderMapleMesh, { DarkTimberMat, MapleFoliageMat }, FRotator(0.0f, FMath::Fmod(FMath::Abs(X * 0.41f + Y * 0.23f), 360.0f), 0.0f), bOutsideArena);
+				return;
+			}
 			const float TrunkH = 2.3f * ScaleFactor;
 			SpawnMeshBlock(FVector(X, Y, TrunkH * 50.0f), FVector(0.42f * ScaleFactor, 0.42f * ScaleFactor, TrunkH), CylinderMesh, DarkTimberMat, FRotator(4.0f, FMath::Fmod(FMath::Abs(X * 0.41f), 360.0f), 0.0f), bOutsideArena);
 			SpawnMeshBlock(FVector(X - 45.0f * ScaleFactor, Y + 30.0f * ScaleFactor, 235.0f * ScaleFactor), FVector(2.8f * ScaleFactor, 2.4f * ScaleFactor, 1.35f * ScaleFactor), SphereMesh, MapleFoliageMat, FRotator::ZeroRotator, bOutsideArena);
@@ -2372,12 +2440,30 @@ namespace
 
 		auto SpawnPineTree = [&](float X, float Y, float ScaleFactor, bool bOutsideArena = true)
 		{
+			if (BlenderPineMesh)
+			{
+				SpawnMeshMultiMat(FVector(X, Y, 0.0f), FVector(ScaleFactor), BlenderPineMesh, { DarkTimberMat, PineFoliageMat }, FRotator(0.0f, FMath::Fmod(FMath::Abs(X * 0.37f + Y * 0.19f), 360.0f), 0.0f), bOutsideArena);
+				return;
+			}
 			const float TrunkH = 2.4f * ScaleFactor;
 			SpawnMeshBlock(FVector(X, Y, TrunkH * 50.0f), FVector(0.48f * ScaleFactor, 0.48f * ScaleFactor, TrunkH), CylinderMesh, DarkTimberMat, FRotator(0.0f, FMath::Fmod(FMath::Abs(X * 0.37f), 360.0f), 0.0f), bOutsideArena);
 			SpawnMeshBlock(FVector(X, Y, 148.0f * ScaleFactor), FVector(3.8f * ScaleFactor, 3.8f * ScaleFactor, 1.05f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
 			SpawnMeshBlock(FVector(X, Y, 205.0f * ScaleFactor), FVector(3.1f * ScaleFactor, 3.1f * ScaleFactor, 0.95f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
 			SpawnMeshBlock(FVector(X, Y, 258.0f * ScaleFactor), FVector(2.3f * ScaleFactor, 2.3f * ScaleFactor, 0.85f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
 			SpawnMeshBlock(FVector(X, Y, 304.0f * ScaleFactor), FVector(1.4f * ScaleFactor, 1.4f * ScaleFactor, 0.72f * ScaleFactor), ConeMesh, PineFoliageMat, FRotator::ZeroRotator, bOutsideArena);
+		};
+
+		auto SpawnBambooCluster = [&](float CX, float CY, int32 Count)
+		{
+			for (int32 b = 0; b < Count; ++b)
+			{
+				const float Ang = (b * 2.3999f) + CX * 0.01f;
+				const float Rad = 24.0f + (b % 4) * 28.0f;
+				const float H = 3.8f + (b % 3) * 1.1f;
+				const float LeanX = FMath::Sin(Ang) * 3.5f;
+				const float LeanY = FMath::Cos(Ang) * 3.0f;
+				SpawnMeshBlock(FVector(CX + FMath::Cos(Ang) * Rad, CY + FMath::Sin(Ang) * Rad, H * 50.0f), FVector(0.11f, 0.11f, H), CylinderMesh, BambooMat, FRotator(LeanX, 0.0f, LeanY), true);
+			}
 		};
 
 		auto SpawnPagodaWing = [&](float X, float Y, float FacingYaw)
@@ -2399,20 +2485,25 @@ namespace
 			SpawnMeshBlock(FVector(X, Y, 545.0f), FVector(0.28f, 0.28f, 0.42f), CylinderMesh, GoldTrimMat, FRotator::ZeroRotator, true);
 		};
 
-		// 1. Courtyard Foundation & Boss Sanctum Paving (top walkable surface at Z = 0; beveled flagstones +2.5cm so smooth footwork)
-		SpawnMeshBlock(FVector(-650.0f, 0.0f, -50.0f), FVector(37.0f, 40.0f, 1.0f), CubeMesh, FloorMat);
-		SpawnMeshBlock(FVector(1525.0f, 0.0f, -50.0f), FVector(19.5f, 40.0f, 1.0f), CubeMesh, BossFloorMat);
+		// 1. Interconnected 5-Zone Ashina Temple Plateau (Shrine Approach -> Courtyard -> Cloister -> Torii -> Boss Sanctum)
+		SpawnMeshBlock(FVector(-950.0f, 0.0f, -50.0f), FVector(45.0f, 44.0f, 1.0f), CubeMesh, FloorMat);
+		SpawnMeshBlock(FVector(1525.0f, 0.0f, -50.0f), FVector(20.5f, 44.0f, 1.0f), CubeMesh, BossFloorMat);
 
-		// Grand Ashina carved stone flagstone avenue from PlayerStart -> Torii Gate -> Boss Arena
-		for (int32 i = 0; i < 16; ++i)
+		// Grand Ashina carved stone flagstone avenue from Shrine Approach -> Courtyard -> Torii -> Boss Sanctum
+		for (int32 i = 0; i < 21; ++i)
 		{
-			const float TileX = -1820.0f + i * 210.0f;
-			SpawnMeshBlock(FVector(TileX, 0.0f, 1.0f), FVector(1.85f, 4.4f, 0.04f), ChamferCubeMesh, PathStoneMat);
+			const float TileX = -2550.0f + i * 215.0f;
+			SpawnMeshBlock(FVector(TileX, 0.0f, 1.0f), FVector(1.90f, 4.4f, 0.04f), ChamferCubeMesh, PathStoneMat);
 		}
-		// Stone branch path to Sculptor's Idol shrine
+		// Stone branch path to Sculptor's Idol shrine & side bamboo cloisters
 		for (int32 j = 0; j < 3; ++j)
 		{
 			SpawnMeshBlock(FVector(-1420.0f, -110.0f - j * 95.0f, 1.0f), FVector(1.6f, 0.85f, 0.04f), ChamferCubeMesh, PathStoneMat);
+		}
+		for (int32 j = 0; j < 7; ++j)
+		{
+			SpawnMeshBlock(FVector(-820.0f, 380.0f + j * 155.0f, 1.0f), FVector(1.2f, 1.35f, 0.04f), ChamferCubeMesh, PathStoneMat);
+			SpawnMeshBlock(FVector(-820.0f, -380.0f - j * 155.0f, 1.0f), FVector(1.2f, 1.35f, 0.04f), ChamferCubeMesh, PathStoneMat);
 		}
 		// Boss Sanctum perimeter stone inlay markers (flush +1.5cm)
 		for (float OffsetY : {-620.0f, 620.0f})
@@ -2420,47 +2511,77 @@ namespace
 			SpawnMeshBlock(FVector(1050.0f, OffsetY, 1.5f), FVector(11.0f, 1.2f, 0.05f), ChamferCubeMesh, PathStoneMat);
 		}
 
-		// 2. Sculpted Low Courtyard Parapets + Corner Stone Bastions (low enough at 185cm to frame mountain peaks & dusk sky!)
+		// Elevated Side Stone Gallery & Bamboo Cloister Overlook (Y = -1480, Z = 175) with walkable ramp from courtyard
+		SpawnMeshBlock(FVector(-980.0f, -1580.0f, 88.0f), FVector(14.0f, 4.2f, 1.75f), ChamferCubeMesh, IdolStoneMat);
+		SpawnMeshBlock(FVector(-980.0f, -1580.0f, 180.0f), FVector(14.2f, 4.4f, 0.08f), ChamferCubeMesh, PathStoneMat);
+		SpawnMeshBlock(FVector(-1780.0f, -1380.0f, 90.0f), FVector(3.8f, 2.2f, 1.80f), RampMesh, PathStoneMat, FRotator(0.0f, 0.0f, 0.0f));
+		// Covered wooden engawa roof framing the south side cloister
+		for (float rx : {-1480.0f, -1080.0f, -680.0f})
+		{
+			SpawnMeshBlock(FVector(rx, -1720.0f, 315.0f), FVector(0.28f, 0.28f, 2.75f), CylinderMesh, DarkTimberMat);
+		}
+		SpawnMeshBlock(FVector(-1080.0f, -1620.0f, 465.0f), FVector(11.5f, 3.6f, 0.26f), ChamferCubeMesh, RoofSlateMat, FRotator(0.0f, 0.0f, 8.0f), true);
+
+		// North Bamboo Cloister Corridor & Stepping Garden (Y = +1480)
+		SpawnMeshBlock(FVector(-980.0f, 1580.0f, 14.0f), FVector(13.5f, 4.2f, 0.28f), ChamferCubeMesh, IdolStoneMat);
+		for (float bx : {-1520.0f, -1120.0f, -720.0f, -380.0f})
+		{
+			SpawnBambooCluster(bx, 1820.0f, 7);
+			SpawnBambooCluster(bx, -1960.0f, 6);
+		}
+		SpawnBambooCluster(-2420.0f, -1120.0f, 8);
+		SpawnBambooCluster(-2420.0f, 1120.0f, 8);
+
+		// 2. Sculpted Low Courtyard Parapets + Corner Stone Bastions (framing wide twilight vista)
 		auto SpawnBalustradeWall = [&](float CX, float CY, float LenX, float LenY)
 		{
 			SpawnMeshBlock(FVector(CX, CY, 92.5f), FVector(LenX, LenY, 1.85f), ChamferCubeMesh, WallMat);
 			SpawnMeshBlock(FVector(CX, CY, 197.0f), FVector(LenX + 0.18f, LenY + 0.18f, 0.24f), ChamferCubeMesh, RoofSlateMat);
 		};
-		SpawnBalustradeWall(-2450.0f, 0.0f, 0.90f, 40.0f);
-		SpawnBalustradeWall(2450.0f, 0.0f, 0.90f, 40.0f);
-		SpawnBalustradeWall(0.0f, -1950.0f, 50.0f, 0.90f);
-		SpawnBalustradeWall(0.0f, 1950.0f, 50.0f, 0.90f);
-		// Corner stone watch bastions
-		for (float bx : {-2420.0f, 2420.0f})
+		SpawnBalustradeWall(-3150.0f, 0.0f, 0.90f, 44.0f);
+		SpawnBalustradeWall(2500.0f, 0.0f, 0.90f, 44.0f);
+		SpawnBalustradeWall(-325.0f, -2150.0f, 57.0f, 0.90f);
+		SpawnBalustradeWall(-325.0f, 2150.0f, 57.0f, 0.90f);
+		// Rear Cliffside Shrine Entry Torii framing Zone 1 behind spawn
+		if (BlenderToriiMesh)
 		{
-			for (float by : {-1920.0f, 1920.0f})
+			SpawnMeshMultiMat(FVector(-2680.0f, 0.0f, 0.0f), FVector(0.82f), BlenderToriiMesh, { ToriiMat, RoofSlateMat, GoldTrimMat }, FRotator::ZeroRotator, true);
+		}
+		// Corner stone watch bastions
+		for (float bx : {-3120.0f, 2470.0f})
+		{
+			for (float by : {-2120.0f, 2120.0f})
 			{
 				SpawnMeshBlock(FVector(bx, by, 135.0f), FVector(2.2f, 2.2f, 2.7f), ChamferCubeMesh, IdolStoneMat);
 				SpawnMeshBlock(FVector(bx, by, 285.0f), FVector(2.8f, 2.8f, 0.5f), ConeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
 			}
 		}
 
-		// 3. Divider Wall (X = 0) with Flanking Pagoda Gatehouse Wings + Grand Double-Beam Crimson Torii Gate
+		// 3. Divider Wall (X = 0) with Flanking Pagoda Gatehouse Wings + Grand Blender Curved Myojin Torii Gate
 		// Clear central passage Y in [-280..280] for ABossArenaGate!
-		SpawnMeshBlock(FVector(0.0f, -1160.0f, 160.0f), FVector(1.0f, 16.0f, 3.2f), ChamferCubeMesh, WallMat);
-		SpawnMeshBlock(FVector(0.0f, 1160.0f, 160.0f), FVector(1.0f, 16.0f, 3.2f), ChamferCubeMesh, WallMat);
-		SpawnMeshBlock(FVector(0.0f, -1160.0f, 332.0f), FVector(1.5f, 16.4f, 0.28f), ChamferCubeMesh, RoofSlateMat);
-		SpawnMeshBlock(FVector(0.0f, 1160.0f, 332.0f), FVector(1.5f, 16.4f, 0.28f), ChamferCubeMesh, RoofSlateMat);
-		SpawnPagodaWing(0.0f, -1080.0f, 0.0f);
-		SpawnPagodaWing(0.0f, 1080.0f, 0.0f);
+		SpawnMeshBlock(FVector(0.0f, -1260.0f, 160.0f), FVector(1.0f, 18.0f, 3.2f), ChamferCubeMesh, WallMat);
+		SpawnMeshBlock(FVector(0.0f, 1260.0f, 160.0f), FVector(1.0f, 18.0f, 3.2f), ChamferCubeMesh, WallMat);
+		SpawnMeshBlock(FVector(0.0f, -1260.0f, 332.0f), FVector(1.5f, 18.4f, 0.28f), ChamferCubeMesh, RoofSlateMat);
+		SpawnMeshBlock(FVector(0.0f, 1260.0f, 332.0f), FVector(1.5f, 18.4f, 0.28f), ChamferCubeMesh, RoofSlateMat);
+		SpawnPagodaWing(0.0f, -1120.0f, 0.0f);
+		SpawnPagodaWing(0.0f, 1120.0f, 0.0f);
 
-		// Crimson Torii Gate: Kamebara stone bases + tall red Hashira pillars + Nuki beam + Kasagi curved slate roof + bronze plaque
-		for (float ty : {-345.0f, 345.0f})
+		if (BlenderToriiMesh)
 		{
-			SpawnMeshBlock(FVector(0.0f, ty, 30.0f), FVector(1.55f, 1.55f, 0.6f), CylinderMesh, IdolStoneMat);
-			SpawnMeshBlock(FVector(0.0f, ty, 295.0f), FVector(1.15f, 1.15f, 5.4f), CylinderMesh, ToriiMat);
+			SpawnMeshMultiMat(FVector(0.0f, 0.0f, 0.0f), FVector(1.0f), BlenderToriiMesh, { ToriiMat, RoofSlateMat, GoldTrimMat }, FRotator::ZeroRotator, false);
 		}
-		SpawnMeshBlock(FVector(0.0f, 0.0f, 430.0f), FVector(0.55f, 8.6f, 0.48f), ChamferCubeMesh, ToriiMat);
-		SpawnMeshBlock(FVector(0.0f, 0.0f, 555.0f), FVector(1.15f, 9.8f, 0.65f), ChamferCubeMesh, ToriiMat);
-		SpawnMeshBlock(FVector(0.0f, 0.0f, 595.0f), FVector(1.45f, 10.6f, 0.34f), ChamferCubeMesh, RoofSlateMat);
-		SpawnMeshBlock(FVector(0.0f, -520.0f, 608.0f), FVector(1.45f, 1.1f, 0.36f), RampMesh, RoofSlateMat, FRotator(0.0f, -90.0f, 0.0f), true);
-		SpawnMeshBlock(FVector(0.0f, 520.0f, 608.0f), FVector(1.45f, 1.1f, 0.36f), RampMesh, RoofSlateMat, FRotator(0.0f, 90.0f, 0.0f), true);
-		SpawnMeshBlock(FVector(0.0f, 0.0f, 492.0f), FVector(0.55f, 0.72f, 0.85f), ChamferCubeMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+		else
+		{
+			for (float ty : {-345.0f, 345.0f})
+			{
+				SpawnMeshBlock(FVector(0.0f, ty, 30.0f), FVector(1.55f, 1.55f, 0.6f), CylinderMesh, IdolStoneMat);
+				SpawnMeshBlock(FVector(0.0f, ty, 295.0f), FVector(1.15f, 1.15f, 5.4f), CylinderMesh, ToriiMat);
+			}
+			SpawnMeshBlock(FVector(0.0f, 0.0f, 430.0f), FVector(0.55f, 8.6f, 0.48f), ChamferCubeMesh, ToriiMat);
+			SpawnMeshBlock(FVector(0.0f, 0.0f, 555.0f), FVector(1.15f, 9.8f, 0.65f), ChamferCubeMesh, ToriiMat);
+			SpawnMeshBlock(FVector(0.0f, 0.0f, 595.0f), FVector(1.45f, 10.6f, 0.34f), ChamferCubeMesh, RoofSlateMat);
+			SpawnMeshBlock(FVector(0.0f, 0.0f, 492.0f), FVector(0.55f, 0.72f, 0.85f), ChamferCubeMesh, GoldTrimMat, FRotator::ZeroRotator, true);
+		}
 
 		// 4. Grand Temple Main Hall (Hondo) backdrop behind Boss at X = 2120..2440
 		SpawnMeshBlock(FVector(2220.0f, 0.0f, 28.0f), FVector(5.2f, 16.0f, 0.56f), ChamferCubeMesh, IdolStoneMat);
@@ -2492,35 +2613,45 @@ namespace
 		};
 		SpawnWatchtower(-450.0f, -850.0f);
 		SpawnWatchtower(650.0f, 850.0f);
+		SpawnWatchtower(-1480.0f, 1050.0f);
 		World->SpawnActor<AGrapplePoint>(FVector(-450.0f, -850.0f, 510.0f), FRotator::ZeroRotator);
 		World->SpawnActor<AGrapplePoint>(FVector(650.0f, 850.0f, 510.0f), FRotator::ZeroRotator);
+		World->SpawnActor<AGrapplePoint>(FVector(-1480.0f, 1050.0f, 510.0f), FRotator::ZeroRotator);
+		World->SpawnActor<AGrapplePoint>(FVector(-980.0f, -1480.0f, 380.0f), FRotator::ZeroRotator);
 
-		// 6. Sculptor's Idol Shrine Pavilion (Hokora) behind Idol (-1420, -320) without blocking interaction
-		SpawnMeshBlock(FVector(-1420.0f, -320.0f, 3.0f), FVector(2.4f, 2.4f, 0.08f), ChamferCubeMesh, PathStoneMat);
-		SpawnMeshBlock(FVector(-1510.0f, -410.0f, 110.0f), FVector(0.28f, 0.28f, 2.2f), CylinderMesh, DarkTimberMat);
-		SpawnMeshBlock(FVector(-1510.0f, -230.0f, 110.0f), FVector(0.28f, 0.28f, 2.2f), CylinderMesh, DarkTimberMat);
-		SpawnMeshBlock(FVector(-1465.0f, -320.0f, 212.0f), FVector(2.2f, 2.5f, 0.18f), ChamferCubeMesh, DarkTimberMat, FRotator::ZeroRotator, true);
-		SpawnMeshBlock(FVector(-1465.0f, -320.0f, 240.0f), FVector(2.8f, 3.0f, 0.46f), ConeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
-		SpawnWarmLight(FVector(-1410.0f, -320.0f, 125.0f), 16.0f, 650.0f, FColor(255, 138, 42));
+		// 6. Sculptor's Idol Shrine Pavilion (Hokora) set clear of the left strafe lane so camera never clips a pillar
+		SpawnMeshBlock(FVector(-1420.0f, -500.0f, 3.0f), FVector(2.4f, 2.4f, 0.08f), ChamferCubeMesh, PathStoneMat);
+		SpawnMeshBlock(FVector(-1510.0f, -590.0f, 110.0f), FVector(0.28f, 0.28f, 2.2f), CylinderMesh, DarkTimberMat, FRotator::ZeroRotator, true);
+		SpawnMeshBlock(FVector(-1510.0f, -410.0f, 110.0f), FVector(0.28f, 0.28f, 2.2f), CylinderMesh, DarkTimberMat, FRotator::ZeroRotator, true);
+		SpawnMeshBlock(FVector(-1465.0f, -500.0f, 212.0f), FVector(2.2f, 2.5f, 0.18f), ChamferCubeMesh, DarkTimberMat, FRotator::ZeroRotator, true);
+		SpawnMeshBlock(FVector(-1465.0f, -500.0f, 240.0f), FVector(2.8f, 3.0f, 0.46f), ConeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
+		SpawnWarmLight(FVector(-1410.0f, -500.0f, 125.0f), 18.0f, 700.0f, FColor(255, 138, 42));
 
 		// 7. Carved Stone Toro Lanterns illuminating courtyard & boss sanctum
+		SpawnToroLantern(-2200.0f, -260.0f, true);
+		SpawnToroLantern(-2200.0f, 260.0f, true);
 		SpawnToroLantern(-1220.0f, -260.0f, true);
 		SpawnToroLantern(-1220.0f, 260.0f, true);
 		SpawnToroLantern(-260.0f, -390.0f, true);
 		SpawnToroLantern(-260.0f, 390.0f, true);
 		SpawnToroLantern(320.0f, -440.0f, true);
 		SpawnToroLantern(320.0f, 440.0f, true);
+		SpawnToroLantern(1100.0f, -720.0f, true);
+		SpawnToroLantern(1100.0f, 720.0f, true);
 		SpawnToroLantern(1720.0f, -520.0f, true);
 		SpawnToroLantern(1720.0f, 520.0f, true);
 
-		// 8. Courtyard Boulders & Mountain Pine Groves + Distant Sunset Mountain Vista
+		// 8. Courtyard Boulders & Sculpted Autumn Maple / Cedar Pine Groves
 		SpawnMeshBlock(FVector(-1720.0f, -920.0f, 45.0f), FVector(2.2f, 1.9f, 1.2f), SphereMesh, IdolStoneMat);
 		SpawnMeshBlock(FVector(-1840.0f, 880.0f, 55.0f), FVector(2.5f, 2.2f, 1.4f), SphereMesh, IdolStoneMat);
 		SpawnMeshBlock(FVector(1550.0f, -1350.0f, 65.0f), FVector(2.8f, 2.4f, 1.6f), SphereMesh, IdolStoneMat);
 		SpawnPineTree(-1920.0f, -1250.0f, 1.35f, false);
 		SpawnPineTree(-1960.0f, 1280.0f, 1.45f, false);
-		SpawnMapleTree(-820.0f, -1680.0f, 1.30f, false);
-		SpawnMapleTree(-580.0f, 1820.0f, 1.35f, false);
+		SpawnMapleTree(-2350.0f, -720.0f, 1.25f, false);
+		SpawnMapleTree(-2350.0f, 760.0f, 1.20f, false);
+		SpawnMapleTree(-1580.0f, -740.0f, 1.15f, false);
+		SpawnMapleTree(-820.0f, -1980.0f, 1.35f, true);
+		SpawnMapleTree(-580.0f, 1920.0f, 1.35f, true);
 		SpawnMapleTree(1650.0f, -1650.0f, 1.45f, false);
 		SpawnMapleTree(1650.0f, 1650.0f, 1.40f, false);
 
@@ -2546,7 +2677,7 @@ namespace
 
 		// Player Start + Visible Sculptor's Idol (placed cleanly out of immediate enemy aggro range)
 		World->SpawnActor<APlayerStart>(FVector(-1550.0f, 0.0f, 102.0f), FRotator::ZeroRotator);
-		if (ASculptorsIdol* Idol = World->SpawnActor<ASculptorsIdol>(FVector(-1420.0f, -320.0f, 0.0f), FRotator::ZeroRotator))
+		if (ASculptorsIdol* Idol = World->SpawnActor<ASculptorsIdol>(FVector(-1420.0f, -500.0f, 0.0f), FRotator::ZeroRotator))
 		{
 			if (Idol->GetIdolBaseMesh() && IdolStoneMat)
 			{
@@ -2566,6 +2697,8 @@ namespace
 		{
 			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-600.0f, -140.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
 			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-300.0f, 380.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
+			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-960.0f, 1480.0f, 124.0f), FRotator(0.0f, -90.0f, 0.0f));
+			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-980.0f, -1580.0f, 276.0f), FRotator(0.0f, 90.0f, 0.0f));
 		}
 
 		// Boss + Linked Fog-Gate
@@ -2581,14 +2714,14 @@ namespace
 
 		// RecastNavMesh + NavMeshBoundsVolume covering full courtyard + arena
 		World->SpawnActor<ARecastNavMesh>(FVector::ZeroVector, FRotator::ZeroRotator);
-		if (ANavMeshBoundsVolume* NavVol = World->SpawnActor<ANavMeshBoundsVolume>(FVector(0.0f, 0.0f, 150.0f), FRotator::ZeroRotator))
+		if (ANavMeshBoundsVolume* NavVol = World->SpawnActor<ANavMeshBoundsVolume>(FVector(-320.0f, 0.0f, 180.0f), FRotator::ZeroRotator))
 		{
 			NavVol->Brush = NewObject<UModel>(NavVol, NAME_None, RF_Transactional);
 			NavVol->Brush->Initialize(NavVol, true);
 			UCubeBuilder* CubeBuilder = NewObject<UCubeBuilder>();
-			CubeBuilder->X = 4800.0f;
-			CubeBuilder->Y = 3800.0f;
-			CubeBuilder->Z = 800.0f;
+			CubeBuilder->X = 6200.0f;
+			CubeBuilder->Y = 4600.0f;
+			CubeBuilder->Z = 950.0f;
 			CubeBuilder->Build(World, NavVol);
 			NavVol->GetBrushComponent()->Brush = NavVol->Brush;
 			NavVol->GetBrushComponent()->BuildSimpleBrushCollision();
@@ -2754,7 +2887,7 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_casting__2_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
 		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
 		{ TEXT("AM_DeflectRecoil"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__2_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01") },
-		{ TEXT("AM_ParrySuccess"), NAME_None, NAME_None, 1.10f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_blocking__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_ParrySuccess"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_blocking"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
 		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.90f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__4_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
 		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.25f, 0.36f, 0.24f, 0.30f, EPerilousType::None, false, false, false, true, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
 		{ TEXT("AM_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death__2_"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
@@ -2820,17 +2953,24 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 				PlayerCDO->GetScabbardMeshComponent()->SetRelativeLocation(FVector(2.0f, 10.3f, 14.1f));
 				PlayerCDO->GetScabbardMeshComponent()->SetRelativeRotation(FRotator(-67.34f, -90.24f, 40.0f));
 			}
-			if (HeadbandMesh && PlayerCDO->GetHeadgearMeshComponent())
+			UStaticMesh* BlenderScarf = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ShinobiScarf.SM_ShinobiScarf"));
+			UStaticMesh* BlenderBand = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ShinobiHeadband.SM_ShinobiHeadband"));
+			UMaterial* ScarfRedMatRef = LoadOrNull<UMaterial>(TEXT("/Game/Ashbound/Materials/M_ScarfCrimson.M_ScarfCrimson"));
+			const FRotator HeadGearRot = FRotator(FQuat(FRotator(-82.26f, -111.66f, 99.76f)) * FQuat(FRotator(0.0f, 90.0f, 0.0f)));
+			const FRotator SpineGearRot = FRotator(FQuat(FRotator(-67.31f, -94.99f, 88.00f)) * FQuat(FRotator(0.0f, 90.0f, 0.0f)));
+			if ((BlenderBand || HeadbandMesh) && PlayerCDO->GetHeadgearMeshComponent())
 			{
-				PlayerCDO->GetHeadgearMeshComponent()->SetStaticMesh(HeadbandMesh);
+				PlayerCDO->GetHeadgearMeshComponent()->SetStaticMesh(BlenderBand ? BlenderBand : HeadbandMesh);
 				PlayerCDO->GetHeadgearMeshComponent()->SetRelativeLocation(FVector(6.9f, -1.5f, -0.1f));
-				PlayerCDO->GetHeadgearMeshComponent()->SetRelativeRotation(FRotator(-82.26f, -111.66f, 99.76f));
+				PlayerCDO->GetHeadgearMeshComponent()->SetRelativeRotation(BlenderBand ? HeadGearRot : FRotator(-82.26f, -111.66f, 99.76f));
+				if (BlenderBand && ScarfRedMatRef) PlayerCDO->GetHeadgearMeshComponent()->SetMaterial(0, ScarfRedMatRef);
 			}
-			if (ScarfMesh && PlayerCDO->GetBackGearMeshComponent())
+			if ((BlenderScarf || ScarfMesh) && PlayerCDO->GetBackGearMeshComponent())
 			{
-				PlayerCDO->GetBackGearMeshComponent()->SetStaticMesh(ScarfMesh);
+				PlayerCDO->GetBackGearMeshComponent()->SetStaticMesh(BlenderScarf ? BlenderScarf : ScarfMesh);
 				PlayerCDO->GetBackGearMeshComponent()->SetRelativeLocation(FVector(19.8f, -2.4f, 0.2f));
-				PlayerCDO->GetBackGearMeshComponent()->SetRelativeRotation(FRotator(-67.31f, -94.99f, 88.00f));
+				PlayerCDO->GetBackGearMeshComponent()->SetRelativeRotation(BlenderScarf ? SpineGearRot : FRotator(-67.31f, -94.99f, 88.00f));
+				if (BlenderScarf && ScarfRedMatRef) PlayerCDO->GetBackGearMeshComponent()->SetMaterial(0, ScarfRedMatRef);
 			}
 			if (SodeMesh && PlayerCDO->GetLeftPauldronComponent())
 			{
@@ -2910,9 +3050,17 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 				}
 				if (UStaticMeshComponent* HeadComp = CDO->GetHeadgearMeshComponent())
 				{
-					HeadComp->SetStaticMesh(bIsDummy ? SedgeHatMesh : KabutoMesh);
+					UStaticMesh* BlenderHat = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_SedgeHat.SM_SedgeHat"));
+					UStaticMesh* BlenderKabuto = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_KabutoHelmet.SM_KabutoHelmet"));
+					UMaterial* BambooMatRef = LoadOrNull<UMaterial>(TEXT("/Game/Ashbound/Materials/M_BambooStraw.M_BambooStraw"));
+					const FRotator EnemyHeadRot = FRotator(FQuat(FRotator(-82.26f, -111.66f, 99.76f)) * FQuat(FRotator(0.0f, 90.0f, 0.0f)));
+					UStaticMesh* ChosenHead = bIsDummy ? (BlenderHat ? BlenderHat : SedgeHatMesh) : (BlenderKabuto ? BlenderKabuto : KabutoMesh);
+					const bool bUsingBlender = bIsDummy ? (BlenderHat != nullptr) : (BlenderKabuto != nullptr);
+					HeadComp->SetStaticMesh(ChosenHead);
 					HeadComp->SetRelativeLocation(bIsDummy ? FVector(12.2f, -2.6f, -0.2f) : FVector(5.9f, -1.3f, -0.1f));
-					HeadComp->SetRelativeRotation(FRotator(-82.26f, -111.66f, 99.76f));
+					HeadComp->SetRelativeRotation(bUsingBlender ? EnemyHeadRot : FRotator(-82.26f, -111.66f, 99.76f));
+					if (bIsDummy && bUsingBlender && BambooMatRef) HeadComp->SetMaterial(0, BambooMatRef);
+					if (!bIsDummy && bUsingBlender && ArmorMat) HeadComp->SetMaterial(0, ArmorMat);
 				}
 				if (UStaticMeshComponent* BackComp = CDO->GetBackGearMeshComponent())
 				{
