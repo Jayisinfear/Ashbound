@@ -71,6 +71,9 @@ class ASHBOUND_API AAshboundCharacter : public ACharacter, public IAshboundDange
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UStaticMeshComponent> RightPauldronComp;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Visual", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<USkeletalMeshComponent> VisualBodyMesh;
+
 protected:
 	UPROPERTY(EditAnywhere, Category = "Input")
 	TObjectPtr<UInputAction> JumpAction;
@@ -180,6 +183,7 @@ public:
 	FORCEINLINE UStaticMeshComponent* GetBackGearMeshComponent() const { return BackGearMeshComp; }
 	FORCEINLINE UStaticMeshComponent* GetLeftPauldronComponent() const { return LeftPauldronComp; }
 	FORCEINLINE UStaticMeshComponent* GetRightPauldronComponent() const { return RightPauldronComp; }
+	FORCEINLINE USkeletalMeshComponent* GetVisualBodyMesh() const { return VisualBodyMesh; }
 
 protected:
 	void Move(const FInputActionValue& Value);

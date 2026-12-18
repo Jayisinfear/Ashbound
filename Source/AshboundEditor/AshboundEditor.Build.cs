@@ -34,6 +34,7 @@ public class AshboundEditor : ModuleRules
 			"NavigationSystem",
 			"Niagara",
 			"IKRig",
+			"IKRigDeveloper",
 			"IKRigEditor",
 			"EngineCameras",
 			"MotionWarping"

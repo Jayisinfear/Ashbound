@@ -58,11 +58,12 @@ void UWeaponTraceComponent::ValidateWeaponSockets() const
 	}
 }
 
-void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId)
+void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenceBase* SourceAnim)
 {
 	bSwingActive = true;
 	++SwingGeneration;
 	ActiveAttackId = InAttackId;
+	ActiveTraceSourceAnim = SourceAnim;
 	ActiveSampleCount = FMath::Clamp(BladeSamplePoints, 2, 12);
 	HitActorsThisSwing.Empty();
 	SampleBladePoints(PrevSampleLocations, ActiveSampleCount);
@@ -78,11 +79,17 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId)
 	}
 }
 
-void UWeaponTraceComponent::EndSwingTrace()
+void UWeaponTraceComponent::EndSwingTrace(const UAnimSequenceBase* SourceAnim)
 {
+	// Prevent an interrupted previous combo montage's NotifyEnd from killing the newly started attack's trace.
+	if (SourceAnim && ActiveTraceSourceAnim.IsValid() && SourceAnim != ActiveTraceSourceAnim.Get())
+	{
+		return;
+	}
 	bSwingActive = false;
 	++SwingGeneration;
 	ActiveAttackId = NAME_None;
+	ActiveTraceSourceAnim.Reset();
 	PrevSampleLocations.Reset();
 	HitActorsThisSwing.Empty();
 }
@@ -100,6 +107,12 @@ void UWeaponTraceComponent::SampleBladePoints(TArray<FVector>& OutPoints, int32 
 	{
 		BaseLoc = MeshComp->GetSocketLocation(BaseSocketName);
 		TipLoc = MeshComp->GetSocketLocation(TipSocketName);
+		// Forgiving forward tip reach so blade swings visually skimming the torso always register cleanly.
+		const FVector BladeDir = (TipLoc - BaseLoc).GetSafeNormal();
+		if (!BladeDir.IsNearlyZero())
+		{
+			TipLoc += BladeDir * 18.0f;
+		}
 	}
 	else if (MeshComp && MeshComp->DoesSocketExist(FallbackHandSocket))
 	{
@@ -214,20 +227,14 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		const FColor EdgeColor = bIsPlayer
 			? FColor(238, 242, 248)
 			: (bIsPerilous ? FColor(255, 58, 42) : FColor(255, 206, 128));
-		const FColor InnerColor = bIsPlayer
-			? FColor(175, 190, 212)
-			: (bIsPerilous ? FColor(210, 32, 22) : FColor(225, 145, 70));
 
 		const int32 TipIdx = CurrPoints.Num() - 1;
-		const int32 MidIdx = CurrPoints.Num() - 2;
-		const float MaxTrailJumpSq = FMath::Square(260.0f);
-		if (FVector::DistSquared(Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx]) <= MaxTrailJumpSq &&
-			FVector::DistSquared(Self->PrevSampleLocations[MidIdx], CurrPoints[MidIdx]) <= MaxTrailJumpSq)
+		const float MaxTrailJumpSq = FMath::Square(140.0f);
+		if (FVector::DistSquared(Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx]) <= MaxTrailJumpSq)
 		{
 			if (UWorld* World = Self->GetWorld())
 			{
-				DrawDebugLine(World, Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx], EdgeColor, false, 0.10f, 0, 2.0f);
-				DrawDebugLine(World, Self->PrevSampleLocations[MidIdx], CurrPoints[MidIdx], InnerColor, false, 0.08f, 0, 1.1f);
+				DrawDebugLine(World, Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx], EdgeColor, false, 0.065f, 0, 2.2f);
 			}
 		}
 	}
@@ -258,7 +265,7 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		}
 	}
 
-	// Sweep along blade length between adjacent points so small targets cannot slip between rays
+	// Sweep along blade length AND slightly lower torso height so high slashes don't skim harmlessly over the capsule.
 	for (int32 i = 0; i + 1 < CurrPoints.Num(); ++i)
 	{
 		Self = WeakThis.Get();
@@ -270,6 +277,17 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		if (Self->GetWorld()->SweepMultiByObjectType(Hits, CurrPoints[i], CurrPoints[i + 1], FQuat::Identity, ObjParams, FCollisionShape::MakeSphere(Self->TraceRadius), QueryParams))
 		{
 			Self->ProcessHits(Hits, (CurrPoints[i] + CurrPoints[i + 1]) * 0.5f, TickGeneration);
+			Self = WeakThis.Get();
+			if (!Self || !Self->bSwingActive || Self->SwingGeneration != TickGeneration)
+			{
+				return;
+			}
+		}
+		// Torso-level vertical thickness check (22cm below blade plane)
+		const FVector DownOffset(0.0f, 0.0f, 22.0f);
+		if (Self->GetWorld()->SweepMultiByObjectType(Hits, CurrPoints[i] - DownOffset, CurrPoints[i + 1] - DownOffset, FQuat::Identity, ObjParams, FCollisionShape::MakeSphere(Self->TraceRadius * 0.85f), QueryParams))
+		{
+			Self->ProcessHits(Hits, (CurrPoints[i] + CurrPoints[i + 1]) * 0.5f - DownOffset, TickGeneration);
 			Self = WeakThis.Get();
 			if (!Self || !Self->bSwingActive || Self->SwingGeneration != TickGeneration)
 			{

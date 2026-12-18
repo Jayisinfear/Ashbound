@@ -51,25 +51,13 @@ namespace AshboundCombat
 		const float SafeBlockedChip = SanitizeNonNegative(Attack.BlockedHealthChip);
 		const float SafeBlockedPosture = SanitizeNonNegative(Attack.BlockedPostureDamage);
 		const float SafeDeflectAttackerPosture = SanitizeNonNegative(Attack.DeflectedAttackerPostureDamage);
-		const float SafeMikiriPosture = SanitizeNonNegative(Attack.MikiriAttackerPostureDamage);
 		const float SafeJumpKickPosture = SanitizeNonNegative(Attack.JumpKickAttackerPostureDamage);
 		const float SafeBlockPush = SanitizeNonNegative(Attack.BlockedPushbackImpulse);
 		const float SafeHitPush = SanitizeNonNegative(Attack.HitPushbackImpulse);
 		const float SafeHitstop = SanitizeNonNegative(Attack.HitstopDuration);
 		const float SafeDeflectWindow = SanitizeNonNegative(Defender.EffectiveDeflectWindowSec);
 
-		// 2. Mikiri Counter takes priority against Perilous Thrusts when dashing/dodging forward.
-		if (Attack.PerilousType == EPerilousType::Thrust &&
-			Defender.bFacingAttacker &&
-			(Defender.bIsInMikiriWindow || Defender.bIsDodgingTowardAttacker))
-		{
-			Out.Outcome = EResolveHitOutcome::MikiriCountered;
-			Out.AttackerPostureDamage = SafeMikiriPosture;
-			Out.HitstopDuration = FMath::Max(SafeHitstop, 0.08f);
-			Out.bTriggerSteelVFX = true;
-			return Out;
-		}
-
+		// 2. Perilous Thrust is unblockable (deflect or dodge cleanly — Mikiri counter intentionally removed).
 		// 3. Perilous Sweep: Jump-Kick counter (v1.1) or clean airborne jump-dodge.
 		if (Attack.PerilousType == EPerilousType::Sweep && Defender.bIsAirborne)
 		{

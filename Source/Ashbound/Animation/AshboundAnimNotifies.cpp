@@ -17,7 +17,7 @@ void UANS_WeaponTrace::NotifyBegin(
 	{
 		if (UWeaponTraceComponent* TraceComp = Owner->FindComponentByClass<UWeaponTraceComponent>())
 		{
-			TraceComp->BeginSwingTrace(AttackId);
+			TraceComp->BeginSwingTrace(AttackId, Animation);
 		}
 	}
 }
@@ -32,7 +32,7 @@ void UANS_WeaponTrace::NotifyEnd(
 	{
 		if (UWeaponTraceComponent* TraceComp = Owner->FindComponentByClass<UWeaponTraceComponent>())
 		{
-			TraceComp->EndSwingTrace();
+			TraceComp->EndSwingTrace(Animation);
 		}
 	}
 }
@@ -155,7 +155,7 @@ void UANS_ComboCancelWindow::NotifyBegin(
 	{
 		if (UCombatStateComponent* StateComp = Owner->FindComponentByClass<UCombatStateComponent>())
 		{
-			StateComp->SetComboWindowOpen(true);
+			StateComp->SetComboWindowOpen(true, Animation);
 		}
 	}
 }
@@ -170,7 +170,7 @@ void UANS_ComboCancelWindow::NotifyEnd(
 	{
 		if (UCombatStateComponent* StateComp = Owner->FindComponentByClass<UCombatStateComponent>())
 		{
-			StateComp->SetComboWindowOpen(false);
+			StateComp->SetComboWindowOpen(false, Animation);
 		}
 	}
 }

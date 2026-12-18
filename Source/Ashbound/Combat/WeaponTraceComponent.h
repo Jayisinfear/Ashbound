@@ -31,10 +31,10 @@ public:
 	FName FallbackHandSocket = TEXT("hand_r");
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponTrace", meta = (ClampMin = "2", ClampMax = "12"))
-	int32 BladeSamplePoints = 5;
+	int32 BladeSamplePoints = 7;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponTrace", meta = (ClampMin = "2.0"))
-	float TraceRadius = 18.0f;
+	float TraceRadius = 32.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponTrace")
 	float FallbackBladeLength = 105.0f;
@@ -46,10 +46,10 @@ public:
 	FOnBladeHitActor OnBladeHitActor;
 
 	UFUNCTION(BlueprintCallable, Category = "WeaponTrace")
-	void BeginSwingTrace(FName InAttackId);
+	void BeginSwingTrace(FName InAttackId, const UAnimSequenceBase* SourceAnim = nullptr);
 
 	UFUNCTION(BlueprintCallable, Category = "WeaponTrace")
-	void EndSwingTrace();
+	void EndSwingTrace(const UAnimSequenceBase* SourceAnim = nullptr);
 
 	UFUNCTION(BlueprintPure, Category = "WeaponTrace")
 	bool IsSwingActive() const { return bSwingActive; }
@@ -64,6 +64,7 @@ private:
 	int32 ActiveSampleCount = 5;
 	uint64 SwingGeneration = 0;
 	FName ActiveAttackId = NAME_None;
+	TWeakObjectPtr<const UAnimSequenceBase> ActiveTraceSourceAnim;
 
 	TArray<FVector> PrevSampleLocations;
 	TSet<TWeakObjectPtr<AActor>> HitActorsThisSwing;

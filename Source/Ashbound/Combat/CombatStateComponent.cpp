@@ -129,6 +129,7 @@ void UCombatStateComponent::PrepareActionTransition(bool bStopMontages)
 	SetActionDeadline(0.0);
 	ClearActionTags();
 	PendingDeathblowVictim.Reset();
+	ActiveAttackMontage.Reset();
 	ActiveAttackId = NAME_None;
 	bAttackCommitted = false;
 	bComboWindowOpen = false;
@@ -237,6 +238,7 @@ void UCombatStateComponent::InterruptCurrentAction()
 
 	ClearActionTags();
 	PendingDeathblowVictim.Reset();
+	ActiveAttackMontage.Reset();
 	ComboIndex = 0;
 	ActiveAttackId = NAME_None;
 	bAttackCommitted = false;
@@ -310,8 +312,13 @@ bool UCombatStateComponent::CanStartAction() const
 	return true;
 }
 
-void UCombatStateComponent::SetComboWindowOpen(bool bOpen)
+void UCombatStateComponent::SetComboWindowOpen(bool bOpen, const UAnimSequenceBase* SourceAnim)
 {
+	// Ignore NotifyEnd from an interrupted prior combo montage so mashing LMB never closes the new swing's window!
+	if (SourceAnim && ActiveAttackMontage.IsValid() && SourceAnim != ActiveAttackMontage.Get())
+	{
+		return;
+	}
 	bComboWindowOpen = bOpen;
 	if (bOpen)
 	{
@@ -558,6 +565,7 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 		{
 			// Single source of truth: Row.PlayRate drives playback speed (Montage->RateScale is authored at 1.0f to prevent double multiplication).
 			const float SafePlayRate = FMath::Max(0.1f, Row.PlayRate);
+			ActiveAttackMontage = LoadedMontage;
 			const float Duration = AnimInst->Montage_Play(LoadedMontage, SafePlayRate);
 			if (Duration > 0.0f)
 			{
@@ -638,9 +646,9 @@ void UCombatStateComponent::ApplyAttackLunge(float Distance)
 			Dir = ToTarget.GetSafeNormal();
 			OwnerCharacter->SetActorRotation(Dir.Rotation());
 		}
-		// Stop lunging once within ideal katana spacing (~125cm) so duelists never clip inside each other.
-		const float RemainingGap = FMath::Max(0.0f, Dist2D - 125.0f);
-		LaunchSpeed = FMath::Min(LaunchSpeed, RemainingGap * 2.4f);
+		// Close to crisp blade contact spacing (~95cm) so enemy and player slashes consistently connect.
+		const float RemainingGap = FMath::Max(0.0f, Dist2D - 95.0f);
+		LaunchSpeed = FMath::Min(LaunchSpeed, RemainingGap * 3.4f);
 		if (LaunchSpeed < 20.0f)
 		{
 			return;
@@ -777,7 +785,6 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 		if (!ToTarget.IsNearlyZero())
 		{
 			bDodgingTowardTarget = FVector::DotProduct(Dir, ToTarget.GetSafeNormal()) > 0.55f;
-			bMikiriWindowActive = bDodgingTowardTarget;
 		}
 	}
 

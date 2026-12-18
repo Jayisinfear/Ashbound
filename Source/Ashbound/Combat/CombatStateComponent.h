@@ -81,8 +81,8 @@ public:
 	// --- Notify Helpers ---
 	bool IsAttackCommitted() const { return bAttackCommitted; }
 	void MarkAttackCommitted() { bAttackCommitted = true; }
-	void SetMikiriWindowActive(bool bActive) { bMikiriWindowActive = bActive; }
-	void SetComboWindowOpen(bool bOpen);
+	void SetMikiriWindowActive(bool bActive) { bMikiriWindowActive = false; }
+	void SetComboWindowOpen(bool bOpen, const UAnimSequenceBase* SourceAnim = nullptr);
 
 	// --- Player / AI Actions ---
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
@@ -158,6 +158,7 @@ private:
 	FGameplayTagContainer ActiveTags;
 	TWeakObjectPtr<AActor> CurrentTarget;
 	TWeakObjectPtr<AActor> PendingDeathblowVictim;
+	TWeakObjectPtr<UAnimMontage> ActiveAttackMontage;
 
 	int32 ComboIndex = 0;
 	FName ActiveAttackId = NAME_None;

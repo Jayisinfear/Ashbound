@@ -54,6 +54,12 @@ AAshboundEnemy::AAshboundEnemy()
 	BackGearMeshComp = MakeGearComp(TEXT("BackGearMeshComp"), TEXT("spine_03"));
 	LeftPauldronComp = MakeGearComp(TEXT("LeftPauldronComp"), TEXT("upperarm_l"));
 	RightPauldronComp = MakeGearComp(TEXT("RightPauldronComp"), TEXT("upperarm_r"));
+
+	VisualBodyMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("VisualBodyMesh"));
+	VisualBodyMesh->SetupAttachment(GetMesh());
+	VisualBodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	VisualBodyMesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	VisualBodyMesh->bReceivesDecals = true;
 }
 
 void AAshboundEnemy::BeginPlay()

@@ -59,18 +59,20 @@ bool FAshboundResolveHitTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Late guard is Blocked"), BlockRes.Outcome, EResolveHitOutcome::Blocked);
 	TestTrue(TEXT("Block breaks posture at cap"), BlockRes.bBreakDefenderPosture);
 
-	// 3. Perilous Thrust: Mikiri beats Dodge/Block; Deflect still works; regular Block fails.
+	// 3. Perilous Thrust (Mikiri removed): unblockable; i-frame dodge avoids it; Deflect still works.
 	FAttackSpec Thrust = Slash;
 	Thrust.PerilousType = EPerilousType::Thrust;
 	Thrust.bBlockable = false;
 	Thrust.bDeflectable = true;
 
-	FDefenderCombatState MikiriDef;
-	MikiriDef.bIsDodgingTowardAttacker = true;
-	MikiriDef.bHasIFrames = true;
-	const FResolveHitResult MikiriRes = ResolveHit(Thrust, MikiriDef, 0.0f, 100.0f);
-	TestEqual(TEXT("Mikiri takes priority over i-frames"), MikiriRes.Outcome, EResolveHitOutcome::MikiriCountered);
-	TestEqual(TEXT("Mikiri posture dmg"), MikiriRes.AttackerPostureDamage, Thrust.MikiriAttackerPostureDamage);
+	FDefenderCombatState DodgeThrustDef;
+	DodgeThrustDef.bIsDodgingTowardAttacker = true;
+	DodgeThrustDef.bHasIFrames = true;
+	const FResolveHitResult DodgeThrustRes = ResolveHit(Thrust, DodgeThrustDef, 0.0f, 100.0f);
+	TestEqual(TEXT("Forward dodge i-frames evade thrust (no Mikiri)"), DodgeThrustRes.Outcome, EResolveHitOutcome::Dodged);
+
+	const FResolveHitResult ThrustDeflectRes = ResolveHit(Thrust, Deflecting, 0.0f, 100.0f);
+	TestEqual(TEXT("Deflect beats Perilous Thrust"), ThrustDeflectRes.Outcome, EResolveHitOutcome::Deflected);
 
 	const FResolveHitResult ThrustBlockFail = ResolveHit(Thrust, Blocking, 0.0f, 100.0f);
 	TestEqual(TEXT("Unblockable thrust hits regular blocker"), ThrustBlockFail.Outcome, EResolveHitOutcome::Hit);

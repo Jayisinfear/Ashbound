@@ -171,7 +171,7 @@ void UAshboundHUDWidget::HandlePerilousTelegraph(EPerilousType PerilousType, AAc
 	switch (PerilousType)
 	{
 	case EPerilousType::Thrust:
-		Label = TEXT("PERILOUS THRUST  -  [SHIFT] MIKIRI COUNTER");
+		Label = TEXT("PERILOUS THRUST  -  [RMB] DEFLECT / [SHIFT] DODGE");
 		break;
 	case EPerilousType::Sweep:
 		Label = TEXT("PERILOUS SWEEP  -  [SPACE] JUMP");

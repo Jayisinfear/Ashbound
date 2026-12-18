@@ -37,6 +37,7 @@ public:
 	FORCEINLINE UStaticMeshComponent* GetBackGearMeshComponent() const { return BackGearMeshComp; }
 	FORCEINLINE UStaticMeshComponent* GetLeftPauldronComponent() const { return LeftPauldronComp; }
 	FORCEINLINE UStaticMeshComponent* GetRightPauldronComponent() const { return RightPauldronComp; }
+	FORCEINLINE USkeletalMeshComponent* GetVisualBodyMesh() const { return VisualBodyMesh; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat")
@@ -71,6 +72,9 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear")
 	TObjectPtr<UStaticMeshComponent> RightPauldronComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Visual")
+	TObjectPtr<USkeletalMeshComponent> VisualBodyMesh;
 
 private:
 	FTransform InitialSpawnTransform;

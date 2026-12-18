@@ -17,7 +17,7 @@ public:
 	UInputBufferComponent();
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "InputBuffer")
-	float BufferExpirationSec = 0.25f;
+	float BufferExpirationSec = 0.55f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Deflect")
 	float BaseDeflectWindowSec = 0.22f;

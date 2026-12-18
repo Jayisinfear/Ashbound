@@ -334,7 +334,7 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 	if (bPendingCounterRiposte)
 	{
 		bPendingCounterRiposte = false;
-		if (Dist <= 300.0f)
+		if (Dist <= 250.0f)
 		{
 			const FName RiposteId = bIsFeelGauntletDummy ? TEXT("Enemy_Slash_2") : TEXT("Boss_Combo_2");
 			if (CombatStateComp->TryStartAttackById(RiposteId))
@@ -356,7 +356,7 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 
 	if (bIsFeelGauntletDummy)
 	{
-		if (Dist <= 300.0f)
+		if (Dist <= 225.0f)
 		{
 			static const FName DummyMoves[] = {
 				TEXT("Enemy_Slash_1"),
@@ -377,7 +377,7 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 	// Boss chained follow-up combos (Phase 1 chains into Boss_Combo_2; Phase 2 adds Perilous finisher).
 	if (RemainingComboFollowups > 0)
 	{
-		if (Dist <= 320.0f)
+		if (Dist <= 265.0f)
 		{
 			const int32 FollowupsAfter = RemainingComboFollowups - 1;
 			const FName FollowupId = (CurrentPhase >= 2 && FollowupsAfter == 0)

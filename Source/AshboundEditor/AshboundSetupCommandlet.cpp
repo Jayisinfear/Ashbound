@@ -27,7 +27,9 @@
 #include "AnimationGraph.h"
 #include "AnimGraphNode_BlendListByBool.h"
 #include "AnimGraphNode_BlendSpacePlayer.h"
+#include "AnimGraphNode_Inertialization.h"
 #include "AnimGraphNode_LayeredBoneBlend.h"
+#include "AnimGraphNode_RetargetPoseFromMesh.h"
 #include "AnimGraphNode_Root.h"
 #include "AnimGraphNode_SequencePlayer.h"
 #include "AnimGraphNode_Slot.h"
@@ -64,6 +66,7 @@
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Atmosphere/AtmosphericFog.h"
 #include "Components/SkyAtmosphereComponent.h"
@@ -99,6 +102,7 @@
 #include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
@@ -1549,11 +1553,11 @@ namespace
 		{
 			Montage->SlotAnimTracks[0].SlotName = TEXT("DefaultSlot");
 		}
-		// Single source of truth: attack montages use RateScale=1.0f so DT_AttackData.csv PlayRate never double-multiplies.
+		// Smooth Inertialization-friendly blend timings for fluid Sekiro-like combo chains
 		Montage->RateScale = Spec.bAddWeaponTrace ? 1.0f : Spec.PlayRate;
-		Montage->BlendIn.SetBlendTime(0.06f);
+		Montage->BlendIn.SetBlendTime(0.08f);
 		Montage->BlendIn.SetBlendOption(EAlphaBlendOption::Cubic);
-		Montage->BlendOut.SetBlendTime(0.14f);
+		Montage->BlendOut.SetBlendTime(0.16f);
 		Montage->BlendOut.SetBlendOption(EAlphaBlendOption::Cubic);
 		Montage->bEnableAutoBlendOut = true;
 
@@ -1592,15 +1596,17 @@ namespace
 
 			UANS_WeaponTrace* Trace = NewObject<UANS_WeaponTrace>(Montage);
 			Trace->AttackId = Spec.AttackId;
-			AddNotifyState(Trace, FMath::Max(0.04f, Spec.StartupSec), FMath::Clamp(0.20f, 0.12f, FMath::Max(0.12f, AnimLen - Spec.StartupSec - 0.05f)));
+			// Start trace 0.04s early and cover 0.28s across peak swing so fast blades connect reliably.
+			const float TraceStart = FMath::Max(0.03f, Spec.StartupSec - 0.04f);
+			AddNotifyState(Trace, TraceStart, FMath::Clamp(0.28f, 0.16f, FMath::Max(0.16f, AnimLen - TraceStart - 0.04f)));
 		}
 
 		if (Spec.bAddComboCancel)
 		{
 			UANS_ComboCancelWindow* ComboCancel = NewObject<UANS_ComboCancelWindow>(Montage);
-			// Open combo cancel strictly after blade peak + initial follow-through so swings never cut off early.
-			const float CancelStart = FMath::Clamp(Spec.StartupSec + 0.24f, 0.30f, AnimLen * 0.78f);
-			AddNotifyState(ComboCancel, CancelStart, FMath::Max(0.16f, AnimLen - CancelStart - 0.03f));
+			// Open combo cancel cleanly right after blade impact so mashing LMB chains seamlessly without dead-tail stalls.
+			const float CancelStart = FMath::Clamp(Spec.StartupSec + 0.16f, 0.24f, AnimLen * 0.72f);
+			AddNotifyState(ComboCancel, CancelStart, FMath::Max(0.20f, AnimLen - CancelStart - 0.03f));
 		}
 
 		if (Spec.bAddDodgeIFrames)
@@ -1948,12 +1954,24 @@ namespace
 				TryLink(FindPoseOutputPin(DeathSeqNode), FindPoseInputPin(DeathBlend, 0), TEXT("DeathSeq->DeathBlend.True"));
 				TryLink(FindPoseOutputPin(AirBlend), FindPoseInputPin(DeathBlend, 1), TEXT("AirBlend->DeathBlend.False"));
 
-				// 5. Rewire DeathBlend -> DefaultSlot
+				// 5. Rewire DeathBlend -> DefaultSlot -> Inertialization -> Root (silky momentum-preserving blends!)
 				if (UEdGraphPin* SlotSrc = FindPoseInputPin(SlotNode, 0))
 				{
 					SlotSrc->BreakAllPinLinks();
 				}
 				TryLink(FindPoseOutputPin(DeathBlend), FindPoseInputPin(SlotNode, 0), TEXT("DeathBlend->DefaultSlot"));
+
+				FGraphNodeCreator<UAnimGraphNode_Inertialization> InertialCreator(*AnimGraph);
+				UAnimGraphNode_Inertialization* InertialNode = InertialCreator.CreateNode();
+				InertialNode->NodePosX = 240;
+				InertialNode->NodePosY = -80;
+				InertialCreator.Finalize();
+				if (UEdGraphPin* RootSrc = FindPoseInputPin(RootNode, 0))
+				{
+					RootSrc->BreakAllPinLinks();
+				}
+				TryLink(FindPoseOutputPin(SlotNode), FindPoseInputPin(InertialNode, 0), TEXT("DefaultSlot->Inertialization"));
+				TryLink(FindPoseOutputPin(InertialNode), FindPoseInputPin(RootNode, 0), TEXT("Inertialization->Root"));
 			}
 		}
 
@@ -1962,6 +1980,236 @@ namespace
 		FAssetRegistryModule::AssetCreated(NewABP);
 		SavePackageAsset(NewABP);
 		return NewABP;
+	}
+
+	UTexture2D* ImportTexturePng(const FString& FilePath, const FString& DestName, bool bIsNormal, bool bIsLinearMask)
+	{
+		if (!FPaths::FileExists(FilePath))
+		{
+			return nullptr;
+		}
+		UAutomatedAssetImportData* ImportData = NewObject<UAutomatedAssetImportData>();
+		ImportData->bReplaceExisting = true;
+		ImportData->DestinationPath = TEXT("/Game/Ashbound/Textures");
+		ImportData->Filenames.Add(FilePath);
+		TArray<UObject*> Imported = FAssetToolsModule::GetModule().Get().ImportAssetsAutomated(ImportData);
+		UTexture2D* Tex = nullptr;
+		for (UObject* Obj : Imported)
+		{
+			if (UTexture2D* T = Cast<UTexture2D>(Obj))
+			{
+				Tex = T;
+				break;
+			}
+		}
+		if (!Tex)
+		{
+			Tex = LoadOrNull<UTexture2D>(FString::Printf(TEXT("/Game/Ashbound/Textures/%s.%s"), *DestName, *DestName));
+		}
+		if (Tex)
+		{
+			if (bIsNormal)
+			{
+				Tex->CompressionSettings = TC_Normalmap;
+				Tex->SRGB = false;
+			}
+			else if (bIsLinearMask)
+			{
+				Tex->CompressionSettings = TC_Grayscale;
+				Tex->SRGB = false;
+			}
+			Tex->UpdateResource();
+			SavePackageAsset(Tex);
+		}
+		return Tex;
+	}
+
+	UMaterial* CreateCh24HumanMaterial(const FString& MatName, UTexture2D* DiffTex, UTexture2D* NormTex, UTexture2D* RoughTex, const FLinearColor& ClothTint)
+	{
+		const FString PkgPath = TEXT("/Game/Ashbound/Materials") / MatName;
+		UMaterial* Mat = LoadOrNull<UMaterial>(PkgPath + TEXT(".") + MatName);
+		if (!Mat)
+		{
+			UPackage* Pkg = PreparePackage(PkgPath);
+			Mat = NewObject<UMaterial>(Pkg, FName(*MatName), RF_Public | RF_Standalone);
+		}
+		if (!Mat || !DiffTex)
+		{
+			return Mat;
+		}
+		UMaterialEditorOnlyData* EO = Mat->GetEditorOnlyData();
+		EO->ExpressionCollection.Expressions.Empty();
+		Mat->bUsedWithSkeletalMesh = true;
+
+		auto* DiffSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+		DiffSample->Texture = DiffTex;
+		DiffSample->SamplerType = SAMPLERTYPE_Color;
+		EO->ExpressionCollection.Expressions.Add(DiffSample);
+
+		auto* TintExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+		TintExpr->Constant = ClothTint;
+		EO->ExpressionCollection.Expressions.Add(TintExpr);
+
+		auto* MulExpr = NewObject<UMaterialExpressionMultiply>(Mat);
+		MulExpr->A.Connect(0, DiffSample);
+		MulExpr->B.Connect(0, TintExpr);
+		EO->ExpressionCollection.Expressions.Add(MulExpr);
+		EO->BaseColor.Connect(0, MulExpr);
+
+		if (NormTex)
+		{
+			auto* NormSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+			NormSample->Texture = NormTex;
+			NormSample->SamplerType = SAMPLERTYPE_Normal;
+			EO->ExpressionCollection.Expressions.Add(NormSample);
+			EO->Normal.Connect(0, NormSample);
+		}
+		if (RoughTex)
+		{
+			auto* RoughSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+			RoughSample->Texture = RoughTex;
+			RoughSample->SamplerType = SAMPLERTYPE_LinearGrayscale;
+			EO->ExpressionCollection.Expressions.Add(RoughSample);
+			EO->Roughness.Connect(1, RoughSample);
+		}
+		else
+		{
+			auto* RC = NewObject<UMaterialExpressionConstant>(Mat);
+			RC->R = 0.72f;
+			EO->ExpressionCollection.Expressions.Add(RC);
+			EO->Roughness.Connect(0, RC);
+		}
+
+		Mat->PreEditChange(nullptr);
+		Mat->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Mat);
+		SavePackageAsset(Mat);
+		return Mat;
+	}
+
+	UAnimBlueprint* CreateCh24RetargetAnimBP(USkeletalMesh* Ch24Mesh)
+	{
+		if (!Ch24Mesh)
+		{
+			return nullptr;
+		}
+		USkeleton* Ch24Skel = Ch24Mesh->GetSkeleton();
+		UIKRigDefinition* MannyRig = LoadOrNull<UIKRigDefinition>(TEXT("/Game/Ashbound/Mixamo/IK_Manny.IK_Manny"));
+		UIKRigDefinition* Ch24Rig = LoadOrNull<UIKRigDefinition>(TEXT("/Game/Ashbound/Mixamo/IK_MixamoGS.IK_MixamoGS"));
+		if (!Ch24Skel || !MannyRig || !Ch24Rig)
+		{
+			UE_LOG(LogAshboundSetup, Warning, TEXT("Missing Ch24Skeleton/IK_Manny/IK_MixamoGS for live human retarget BP."));
+			return nullptr;
+		}
+
+		const FString RtgName = TEXT("RTG_Manny_ToMixamoGS");
+		const FString RtgPkgPath = TEXT("/Game/Ashbound/Mixamo") / RtgName;
+		UPackage* RtgPkg = PreparePackage(RtgPkgPath);
+		UIKRetargeter* Retargeter = FindObject<UIKRetargeter>(RtgPkg, *RtgName);
+		if (!Retargeter)
+		{
+			Retargeter = NewObject<UIKRetargeter>(RtgPkg, FName(*RtgName), RF_Public | RF_Standalone);
+		}
+		if (UIKRetargeterController* RtgCtrl = UIKRetargeterController::GetController(Retargeter))
+		{
+			RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Source, MannyRig);
+			RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Target, Ch24Rig);
+			RtgCtrl->RemoveAllOps();
+			RtgCtrl->AddDefaultOps();
+			RtgCtrl->AutoMapChains(EAutoMapChainType::Fuzzy, true);
+			RtgCtrl->AutoAlignAllBones(ERetargetSourceOrTarget::Target, ERetargetAutoAlignMethod::ChainToChain);
+			FAssetRegistryModule::AssetCreated(Retargeter);
+			SavePackageAsset(Retargeter);
+		}
+
+		const FString DestPath = TEXT("/Game/Ashbound/Animations/ABP_Ch24_Retarget");
+		UAnimBlueprint* RetargetABP = LoadOrNull<UAnimBlueprint>(DestPath + TEXT(".ABP_Ch24_Retarget"));
+		if (!RetargetABP)
+		{
+			UPackage* Pkg = PreparePackage(DestPath);
+			UAnimBlueprintFactory* Factory = NewObject<UAnimBlueprintFactory>();
+			Factory->ParentClass = UAnimInstance::StaticClass();
+			Factory->TargetSkeleton = Ch24Skel;
+			Factory->PreviewSkeletalMesh = Ch24Mesh;
+			RetargetABP = Cast<UAnimBlueprint>(Factory->FactoryCreateNew(UAnimBlueprint::StaticClass(), Pkg, TEXT("ABP_Ch24_Retarget"), RF_Public | RF_Standalone, nullptr, GWarn));
+		}
+		if (!RetargetABP)
+		{
+			return nullptr;
+		}
+		RetargetABP->TargetSkeleton = Ch24Skel;
+
+		UEdGraph* AnimGraph = nullptr;
+		for (UEdGraph* G : RetargetABP->FunctionGraphs)
+		{
+			if (G && G->GetFName() == TEXT("AnimGraph"))
+			{
+				AnimGraph = G;
+				break;
+			}
+		}
+		if (AnimGraph)
+		{
+			UAnimGraphNode_Root* RootNode = nullptr;
+			for (UEdGraphNode* N : AnimGraph->Nodes)
+			{
+				if (UAnimGraphNode_Root* R = Cast<UAnimGraphNode_Root>(N))
+				{
+					RootNode = R;
+					break;
+				}
+			}
+			if (RootNode)
+			{
+				TArray<UEdGraphNode*> ToRemove;
+				for (UEdGraphNode* N : AnimGraph->Nodes)
+				{
+					if (N && N != RootNode) ToRemove.Add(N);
+				}
+				for (UEdGraphNode* N : ToRemove)
+				{
+					N->BreakAllNodeLinks();
+					AnimGraph->RemoveNode(N);
+				}
+
+				FGraphNodeCreator<UAnimGraphNode_RetargetPoseFromMesh> RetargetCreator(*AnimGraph);
+				UAnimGraphNode_RetargetPoseFromMesh* RetargetNode = RetargetCreator.CreateNode();
+				RetargetNode->NodePosX = -260;
+				RetargetNode->NodePosY = -60;
+				if (FStructProperty* NodeProp = FindFProperty<FStructProperty>(RetargetNode->GetClass(), TEXT("Node")))
+				{
+					void* NodePtr = NodeProp->ContainerPtrToValuePtr<void>(RetargetNode);
+					if (FObjectPropertyBase* RtgProp = FindFProperty<FObjectPropertyBase>(NodeProp->Struct, TEXT("IKRetargeterAsset")))
+					{
+						RtgProp->SetObjectPropertyValue_InContainer(NodePtr, Retargeter);
+					}
+					if (FBoolProperty* WarnProp = FindFProperty<FBoolProperty>(NodeProp->Struct, TEXT("bSuppressWarnings")))
+					{
+						WarnProp->SetPropertyValue_InContainer(NodePtr, true);
+					}
+					if (FEnumProperty* ModeProp = FindFProperty<FEnumProperty>(NodeProp->Struct, TEXT("RetargetFrom")))
+					{
+						ModeProp->GetUnderlyingProperty()->SetIntPropertyValue(ModeProp->ContainerPtrToValuePtr<void>(NodePtr), static_cast<int64>(ERetargetSourceMode::ParentSkeletalMeshComponent));
+					}
+				}
+				RetargetCreator.Finalize();
+
+				if (UEdGraphPin* RootIn = RootNode->FindPin(TEXT("Result")))
+				{
+					RootIn->BreakAllPinLinks();
+					if (UEdGraphPin* RtgOut = RetargetNode->FindPin(TEXT("Pose")))
+					{
+						RetargetNode->GetSchema()->TryCreateConnection(RtgOut, RootIn);
+					}
+				}
+			}
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsModified(RetargetABP);
+		FKismetEditorUtilities::CompileBlueprint(RetargetABP);
+		FAssetRegistryModule::AssetCreated(RetargetABP);
+		SavePackageAsset(RetargetABP);
+		return RetargetABP;
 	}
 
 	UCombatFeedbackDataAsset* CreateFeedbackDataAsset(
@@ -2907,6 +3155,15 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 
 	UBlendSpace* SwordLocomotionBS = CreateSwordLocomotionBlendSpace(MannySkeleton, MannyMesh, RetargetedAnims);
 	UAnimBlueprint* AshboundABP = CreateAshboundAnimBlueprint(MannySkeleton, MannyMesh, SwordLocomotionBS, RetargetedAnims);
+	USkeletalMesh* Ch24Mesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/Ashbound/Mixamo/Ch24_nonPBR.Ch24_nonPBR"));
+	UAnimBlueprint* Ch24RetargetABP = CreateCh24RetargetAnimBP(Ch24Mesh);
+	const FString TexSrcDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("SourceArt/Textures"));
+	UTexture2D* Ch24DiffTex = ImportTexturePng(TexSrcDir / TEXT("T_Ch24_Diffuse.png"), TEXT("T_Ch24_Diffuse"), false, false);
+	UTexture2D* Ch24NormTex = ImportTexturePng(TexSrcDir / TEXT("T_Ch24_Normal.png"), TEXT("T_Ch24_Normal"), true, false);
+	UTexture2D* Ch24RoughTex = ImportTexturePng(TexSrcDir / TEXT("T_Ch24_Roughness.png"), TEXT("T_Ch24_Roughness"), false, true);
+	UMaterial* ShinobiHumanMat = CreateCh24HumanMaterial(TEXT("M_ShinobiHuman"), Ch24DiffTex, Ch24NormTex, Ch24RoughTex, FLinearColor(0.95f, 0.96f, 1.05f));
+	UMaterial* SamuraiHumanMat = CreateCh24HumanMaterial(TEXT("M_SamuraiHuman"), Ch24DiffTex, Ch24NormTex, Ch24RoughTex, FLinearColor(0.96f, 0.88f, 0.72f));
+	UMaterial* BossHumanMat = CreateCh24HumanMaterial(TEXT("M_BossHuman"), Ch24DiffTex, Ch24NormTex, Ch24RoughTex, FLinearColor(1.30f, 0.56f, 0.52f));
 	UCombatFeedbackDataAsset* FeedbackDA = CreateFeedbackDataAsset(
 		Sounds, CreatedMontages,
 		DeflectVFX, BlockVFX, FleshVFX, DeathblowVFX,
@@ -2941,6 +3198,17 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 				if (AshboundABP && AshboundABP->GeneratedClass)
 				{
 					PlayerCDO->GetMesh()->SetAnimInstanceClass(AshboundABP->GeneratedClass);
+				}
+				if (Ch24Mesh && Ch24RetargetABP && Ch24RetargetABP->GeneratedClass && PlayerCDO->GetVisualBodyMesh())
+				{
+					PlayerCDO->GetMesh()->SetHiddenInGame(true, false);
+					PlayerCDO->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+					PlayerCDO->GetVisualBodyMesh()->SetSkeletalMesh(Ch24Mesh);
+					PlayerCDO->GetVisualBodyMesh()->SetAnimInstanceClass(Ch24RetargetABP->GeneratedClass);
+					PlayerCDO->GetVisualBodyMesh()->SetRelativeLocation(FVector::ZeroVector);
+					PlayerCDO->GetVisualBodyMesh()->SetRelativeRotation(FRotator::ZeroRotator);
+					PlayerCDO->GetVisualBodyMesh()->SetHiddenInGame(false, false);
+					if (ShinobiHumanMat) PlayerCDO->GetVisualBodyMesh()->SetMaterial(0, ShinobiHumanMat);
 				}
 			}
 			if (KatanaMesh && PlayerCDO->GetKatanaMeshComponent())
@@ -3036,6 +3304,18 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 					if (AshboundABP && AshboundABP->GeneratedClass)
 					{
 						CDO->GetMesh()->SetAnimInstanceClass(AshboundABP->GeneratedClass);
+					}
+					if (Ch24Mesh && Ch24RetargetABP && Ch24RetargetABP->GeneratedClass && CDO->GetVisualBodyMesh())
+					{
+						CDO->GetMesh()->SetHiddenInGame(true, false);
+						CDO->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+						CDO->GetVisualBodyMesh()->SetSkeletalMesh(Ch24Mesh);
+						CDO->GetVisualBodyMesh()->SetAnimInstanceClass(Ch24RetargetABP->GeneratedClass);
+						CDO->GetVisualBodyMesh()->SetRelativeLocation(FVector::ZeroVector);
+						CDO->GetVisualBodyMesh()->SetRelativeRotation(FRotator::ZeroRotator);
+						CDO->GetVisualBodyMesh()->SetHiddenInGame(false, false);
+						UMaterial* HumanMat = bIsDummy ? SamuraiHumanMat : BossHumanMat;
+						if (HumanMat) CDO->GetVisualBodyMesh()->SetMaterial(0, HumanMat);
 					}
 				}
 				if (KatanaMesh && CDO->GetKatanaMeshComponent())
