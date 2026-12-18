@@ -1,9 +1,11 @@
 #include "Combat/WeaponTraceComponent.h"
 #include "Combat/CombatStateComponent.h"
+#include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatDebugSubsystem.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -64,6 +66,16 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId)
 	ActiveSampleCount = FMath::Clamp(BladeSamplePoints, 2, 12);
 	HitActorsThisSwing.Empty();
 	SampleBladePoints(PrevSampleLocations, ActiveSampleCount);
+	if (AActor* Owner = GetOwner(); Owner && GetWorld())
+	{
+		if (const UCombatStateComponent* State = Owner->FindComponentByClass<UCombatStateComponent>())
+		{
+			if (State->FeedbackData && State->FeedbackData->KatanaWhooshSFX)
+			{
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), State->FeedbackData->KatanaWhooshSFX, Owner->GetActorLocation());
+			}
+		}
+	}
 }
 
 void UWeaponTraceComponent::EndSwingTrace()
@@ -200,11 +212,11 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		const bool bIsPerilous = (Self->ActiveAttackId == FName(TEXT("Boss_PerilousThrust")) || Self->ActiveAttackId == FName(TEXT("Boss_PerilousSweep")));
 
 		const FColor EdgeColor = bIsPlayer
-			? FColor(220, 245, 245)
-			: (bIsPerilous ? FColor(255, 68, 52) : FColor(255, 212, 138));
+			? FColor(238, 242, 248)
+			: (bIsPerilous ? FColor(255, 58, 42) : FColor(255, 206, 128));
 		const FColor InnerColor = bIsPlayer
-			? FColor(145, 215, 220)
-			: (bIsPerilous ? FColor(215, 36, 24) : FColor(235, 145, 72));
+			? FColor(175, 190, 212)
+			: (bIsPerilous ? FColor(210, 32, 22) : FColor(225, 145, 70));
 
 		const int32 TipIdx = CurrPoints.Num() - 1;
 		const int32 MidIdx = CurrPoints.Num() - 2;
@@ -214,12 +226,8 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		{
 			if (UWorld* World = Self->GetWorld())
 			{
-				DrawDebugLine(World, Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx], EdgeColor, false, 0.14f, 0, 2.8f);
-				DrawDebugLine(World, Self->PrevSampleLocations[MidIdx], CurrPoints[MidIdx], InnerColor, false, 0.11f, 0, 1.8f);
-				if (CurrPoints.Num() >= 4)
-				{
-					DrawDebugLine(World, CurrPoints[MidIdx], CurrPoints[TipIdx], EdgeColor, false, 0.05f, 0, 1.4f);
-				}
+				DrawDebugLine(World, Self->PrevSampleLocations[TipIdx], CurrPoints[TipIdx], EdgeColor, false, 0.10f, 0, 2.0f);
+				DrawDebugLine(World, Self->PrevSampleLocations[MidIdx], CurrPoints[MidIdx], InnerColor, false, 0.08f, 0, 1.1f);
 			}
 		}
 	}

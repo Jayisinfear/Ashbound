@@ -57,6 +57,7 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/PointLight.h"
+#include "Engine/PostProcessVolume.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/SkyLight.h"
@@ -565,16 +566,93 @@ namespace
 		return SavePackageAsset(Skeleton);
 	}
 
-	UStaticMesh* CreateKatanaMeshAsset()
+	void AddTaperedQuadRing(
+		FMeshDescription& MeshDesc,
+		FStaticMeshAttributes& Attrs,
+		FPolygonGroupID PG,
+		const TArray<FVector3f>& RingA,
+		const TArray<FVector3f>& RingB,
+		bool bFlip = false)
 	{
-		const FString PkgPath = TEXT("/Game/Ashbound/Meshes/SM_AshboundKatana");
+		TVertexAttributesRef<FVector3f> Positions = Attrs.GetVertexPositions();
+		TVertexInstanceAttributesRef<FVector3f> Normals = Attrs.GetVertexInstanceNormals();
+		TVertexInstanceAttributesRef<FVector2f> UVs = Attrs.GetVertexInstanceUVs();
+		const int32 N = FMath::Min(RingA.Num(), RingB.Num());
+		if (N < 3)
+		{
+			return;
+		}
+		TArray<FVertexID> VA, VB;
+		VA.SetNum(N);
+		VB.SetNum(N);
+		for (int32 i = 0; i < N; ++i)
+		{
+			VA[i] = MeshDesc.CreateVertex();
+			Positions[VA[i]] = RingA[i];
+			VB[i] = MeshDesc.CreateVertex();
+			Positions[VB[i]] = RingB[i];
+		}
+		for (int32 i = 0; i < N; ++i)
+		{
+			const int32 Next = (i + 1) % N;
+			const FVector3f E1 = RingA[Next] - RingA[i];
+			const FVector3f E2 = RingB[i] - RingA[i];
+			FVector3f Nrm = FVector3f::CrossProduct(E2, E1).GetSafeNormal();
+			if (bFlip)
+			{
+				Nrm = -Nrm;
+			}
+			const float U0 = static_cast<float>(i) / static_cast<float>(N);
+			const float U1 = static_cast<float>(i + 1) / static_cast<float>(N);
+			auto MakeVI = [&](FVertexID V, float U, float VCoord)
+			{
+				const FVertexInstanceID VI = MeshDesc.CreateVertexInstance(V);
+				Normals[VI] = Nrm;
+				UVs.Set(VI, 0, FVector2f(U, VCoord));
+				return VI;
+			};
+			const FVertexInstanceID I0 = MakeVI(VA[i], U0, 0.f);
+			const FVertexInstanceID I1 = MakeVI(VA[Next], U1, 0.f);
+			const FVertexInstanceID I2 = MakeVI(VB[Next], U1, 1.f);
+			const FVertexInstanceID I3 = MakeVI(VB[i], U0, 1.f);
+			if (bFlip)
+			{
+				MeshDesc.CreateTriangle(PG, { I0, I1, I2 });
+				MeshDesc.CreateTriangle(PG, { I0, I2, I3 });
+			}
+			else
+			{
+				MeshDesc.CreateTriangle(PG, { I0, I2, I1 });
+				MeshDesc.CreateTriangle(PG, { I0, I3, I2 });
+			}
+		}
+	}
+
+	UStaticMesh* FinalizeProceduralMesh(const FString& PkgPath, const FString& AssetName, FMeshDescription& MeshDesc, const TArray<FStaticMaterial>& Mats)
+	{
 		UPackage* Pkg = PreparePackage(PkgPath);
-		UStaticMesh* Mesh = FindObject<UStaticMesh>(Pkg, TEXT("SM_AshboundKatana"));
+		UStaticMesh* Mesh = FindObject<UStaticMesh>(Pkg, *AssetName);
 		if (!Mesh)
 		{
-			Mesh = NewObject<UStaticMesh>(Pkg, TEXT("SM_AshboundKatana"), RF_Public | RF_Standalone);
+			Mesh = NewObject<UStaticMesh>(Pkg, FName(*AssetName), RF_Public | RF_Standalone);
 		}
+		TArray<const FMeshDescription*> Descs = { &MeshDesc };
+		Mesh->GetStaticMaterials().Reset();
+		for (const FStaticMaterial& M : Mats)
+		{
+			Mesh->GetStaticMaterials().Add(M);
+		}
+		UStaticMesh::FBuildMeshDescriptionsParams Params;
+		Params.bFastBuild = true;
+		Params.bAllowCpuAccess = true;
+		Mesh->BuildFromMeshDescriptions(Descs, Params);
+		FAssetRegistryModule::AssetCreated(Mesh);
+		SavePackageAsset(Mesh);
+		return Mesh;
+	}
 
+	UStaticMesh* CreateKatanaMeshAsset()
+	{
 		FMeshDescription MeshDesc;
 		FStaticMeshAttributes Attrs(MeshDesc);
 		Attrs.Register();
@@ -583,32 +661,220 @@ namespace
 		Attrs.GetPolygonGroupMaterialSlotNames()[BladePG] = TEXT("KatanaSteel");
 		const FPolygonGroupID HiltPG = MeshDesc.CreatePolygonGroup();
 		Attrs.GetPolygonGroupMaterialSlotNames()[HiltPG] = TEXT("KatanaHilt");
+		const FPolygonGroupID GoldPG = MeshDesc.CreatePolygonGroup();
+		Attrs.GetPolygonGroupMaterialSlotNames()[GoldPG] = TEXT("KatanaGold");
 
-		// Hilt + Bronze Tsuba guard
-		AddBoxTriangles(MeshDesc, Attrs, HiltPG, FVector3f(-1.2f, -1.5f, -24.0f), FVector3f(1.2f, 1.5f, 0.0f));    // Tsuka hilt
-		AddBoxTriangles(MeshDesc, Attrs, HiltPG, FVector3f(-4.4f, -4.4f, 0.0f), FVector3f(4.4f, 4.4f, 1.5f));       // Tsuba guard
-		// Forged curved Katana steel blade (+Z)
-		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.42f, -1.35f, 1.5f), FVector3f(0.42f, 1.35f, 38.0f));  // Base blade
-		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.40f, -1.05f, 38.0f), FVector3f(0.40f, 1.55f, 72.0f)); // Mid curved blade
-		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.32f, -0.55f, 72.0f), FVector3f(0.32f, 1.70f, 96.0f)); // Upper curved blade
-		AddBoxTriangles(MeshDesc, Attrs, BladePG, FVector3f(-0.22f, 0.05f, 96.0f), FVector3f(0.22f, 1.45f, 105.0f)); // Kissaki tip
+		// Wrapped Tsuka hilt (oval 8-sided tapered grip along -Z)
+		TArray<FVector3f> PrevHilt;
+		for (int32 s = 0; s <= 4; ++s)
+		{
+			const float u = s / 4.0f;
+			const float z = -25.0f + u * 25.0f;
+			const float curveY = -0.7f * (1.0f - u) * (1.0f - u);
+			TArray<FVector3f> Ring;
+			for (int32 k = 0; k < 8; ++k)
+			{
+				const float a = (k / 8.0f) * UE_TWO_PI;
+				Ring.Add(FVector3f(FMath::Cos(a) * 1.1f, curveY + FMath::Sin(a) * 1.85f, z));
+			}
+			if (PrevHilt.Num() > 0)
+			{
+				AddTaperedQuadRing(MeshDesc, Attrs, HiltPG, PrevHilt, Ring);
+			}
+			PrevHilt = MoveTemp(Ring);
+		}
+		// Kashira pommel & Bronze Habaki blade collar
+		AddBoxTriangles(MeshDesc, Attrs, GoldPG, FVector3f(-1.25f, -2.65f, -26.2f), FVector3f(1.25f, 1.35f, -24.5f));
+		AddBoxTriangles(MeshDesc, Attrs, GoldPG, FVector3f(-0.75f, -1.75f, 1.2f), FVector3f(0.75f, 1.75f, 4.2f));
+		// Round 16-sided ornate Tsuba guard
+		TArray<FVector3f> TsubaBot, TsubaTop;
+		for (int32 k = 0; k < 16; ++k)
+		{
+			const float a = (k / 16.0f) * UE_TWO_PI;
+			TsubaBot.Add(FVector3f(FMath::Cos(a) * 4.4f, FMath::Sin(a) * 4.8f, 0.0f));
+			TsubaTop.Add(FVector3f(FMath::Cos(a) * 4.4f, FMath::Sin(a) * 4.8f, 1.15f));
+		}
+		AddTaperedQuadRing(MeshDesc, Attrs, GoldPG, TsubaBot, TsubaTop);
 
-		UMaterial* BladeMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_KatanaBlade"), FLinearColor(0.76f, 0.78f, 0.84f), 0.22f, 0.92f);
-		UMaterial* HiltMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_KatanaHilt"), FLinearColor(0.16f, 0.11f, 0.07f), 0.55f, 0.45f);
+		// Sculpted 12-segment curved & beveled diamond Katana blade (+Z to 108cm)
+		TArray<FVector3f> PrevBlade;
+		const int32 Segs = 12;
+		for (int32 s = 0; s <= Segs; ++s)
+		{
+			const float u = static_cast<float>(s) / static_cast<float>(Segs);
+			const float z = 1.2f + u * 106.8f;
+			const float soriY = 4.6f * (u * u); // authentic graceful upward sori curve
+			const float halfWidth = FMath::Lerp(1.65f, 0.95f, FMath::Pow(u, 1.3f)) * ((u > 0.92f) ? (1.0f - (u - 0.92f) / 0.08f * 0.92f) : 1.0f);
+			const float halfThick = FMath::Lerp(0.46f, 0.16f, u);
+			TArray<FVector3f> Ring = {
+				FVector3f(0.0f, soriY + halfWidth, z),          // sharp ha edge
+				FVector3f(halfThick, soriY + halfWidth * 0.12f, z), // right shinogi ridge
+				FVector3f(0.0f, soriY - halfWidth * 0.85f, z),  // mune spine
+				FVector3f(-halfThick, soriY + halfWidth * 0.12f, z) // left shinogi ridge
+			};
+			if (PrevBlade.Num() > 0)
+			{
+				AddTaperedQuadRing(MeshDesc, Attrs, BladePG, PrevBlade, Ring);
+			}
+			PrevBlade = MoveTemp(Ring);
+		}
 
-		TArray<const FMeshDescription*> Descs = { &MeshDesc };
-		Mesh->GetStaticMaterials().Reset();
-		Mesh->GetStaticMaterials().Add(FStaticMaterial(BladeMat, TEXT("KatanaSteel")));
-		Mesh->GetStaticMaterials().Add(FStaticMaterial(HiltMat, TEXT("KatanaHilt")));
+		UMaterial* BladeMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_KatanaBlade"), FLinearColor(0.84f, 0.87f, 0.94f), 0.14f, 0.96f, FLinearColor(0.06f, 0.07f, 0.09f));
+		UMaterial* HiltMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_KatanaHilt"), FLinearColor(0.06f, 0.05f, 0.05f), 0.72f, 0.10f);
+		UMaterial* GoldMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleGold"), FLinearColor(0.58f, 0.40f, 0.14f), 0.24f, 0.90f);
 
-		UStaticMesh::FBuildMeshDescriptionsParams Params;
-		Params.bFastBuild = true;
-		Params.bAllowCpuAccess = true;
-		Mesh->BuildFromMeshDescriptions(Descs, Params);
+		return FinalizeProceduralMesh(
+			TEXT("/Game/Ashbound/Meshes/SM_AshboundKatana"), TEXT("SM_AshboundKatana"), MeshDesc,
+			{ FStaticMaterial(BladeMat, TEXT("KatanaSteel")), FStaticMaterial(HiltMat, TEXT("KatanaHilt")), FStaticMaterial(GoldMat, TEXT("KatanaGold")) });
+	}
 
-		FAssetRegistryModule::AssetCreated(Mesh);
-		SavePackageAsset(Mesh);
-		return Mesh;
+	void CreateSamuraiGearMeshes(
+		UStaticMesh*& OutSaya,
+		UStaticMesh*& OutSedgeHat,
+		UStaticMesh*& OutKabuto,
+		UStaticMesh*& OutHeadband,
+		UStaticMesh*& OutSode,
+		UStaticMesh*& OutScarf,
+		UStaticMesh*& OutMantle)
+	{
+		UMaterial* DarkLacquerMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_DarkLacquer"), FLinearColor(0.04f, 0.035f, 0.04f), 0.30f, 0.25f);
+		UMaterial* GoldMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleGold"), FLinearColor(0.58f, 0.40f, 0.14f), 0.24f, 0.90f);
+		UMaterial* StrawMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BambooStraw"), FLinearColor(0.24f, 0.18f, 0.10f), 0.85f, 0.0f);
+		UMaterial* IronMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ShinobiArmor"), FLinearColor(0.10f, 0.11f, 0.14f), 0.34f, 0.80f);
+		UMaterial* BossCrimsonMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossArmor"), FLinearColor(0.32f, 0.03f, 0.03f), 0.28f, 0.84f, FLinearColor(0.03f, 0.005f, 0.005f));
+		UMaterial* ScarfRedMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ScarfCrimson"), FLinearColor(0.36f, 0.05f, 0.05f), 0.78f, 0.0f);
+		for (UMaterial* TwoSidedMat : { DarkLacquerMat, GoldMat, StrawMat, IronMat, BossCrimsonMat, ScarfRedMat })
+		{
+			if (TwoSidedMat)
+			{
+				TwoSidedMat->TwoSided = true;
+				TwoSidedMat->PostEditChange();
+				SavePackageAsset(TwoSidedMat);
+			}
+		}
+
+		// 1. Curved Scabbard (Saya)
+		{
+			FMeshDescription MD; FStaticMeshAttributes A(MD); A.Register();
+			auto PG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[PG] = TEXT("SayaBody");
+			TArray<FVector3f> Prev;
+			for (int32 s = 0; s <= 6; ++s)
+			{
+				const float u = s / 6.0f;
+				const float z = -42.0f + u * 86.0f;
+				const float cy = 3.2f * u * u;
+				TArray<FVector3f> R;
+				for (int32 k = 0; k < 8; ++k)
+				{
+					const float ang = (k / 8.0f) * UE_TWO_PI;
+					R.Add(FVector3f(FMath::Cos(ang) * 1.4f, cy + FMath::Sin(ang) * 2.3f, z));
+				}
+				if (Prev.Num() > 0) AddTaperedQuadRing(MD, A, PG, Prev, R);
+				Prev = MoveTemp(R);
+			}
+			OutSaya = FinalizeProceduralMesh(TEXT("/Game/Ashbound/Meshes/SM_AshboundSaya"), TEXT("SM_AshboundSaya"), MD, { FStaticMaterial(DarkLacquerMat, TEXT("SayaBody")) });
+		}
+		// 2. Wide Conical Ronin Bamboo Sedge Hat (Jingasa)
+		{
+			FMeshDescription MD; FStaticMeshAttributes A(MD); A.Register();
+			auto PG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[PG] = TEXT("Straw");
+			TArray<FVector3f> Prev;
+			const float Radii[4] = { 29.0f, 19.5f, 10.0f, 1.4f };
+			const float Heights[4] = { -1.5f, 5.2f, 10.2f, 13.8f };
+			for (int32 s = 0; s < 4; ++s)
+			{
+				TArray<FVector3f> R;
+				for (int32 k = 0; k < 20; ++k)
+				{
+					const float ang = (k / 20.0f) * UE_TWO_PI;
+					R.Add(FVector3f(FMath::Cos(ang) * Radii[s], FMath::Sin(ang) * Radii[s], Heights[s]));
+				}
+				if (Prev.Num() > 0) AddTaperedQuadRing(MD, A, PG, Prev, R);
+				Prev = MoveTemp(R);
+			}
+			OutSedgeHat = FinalizeProceduralMesh(TEXT("/Game/Ashbound/Meshes/SM_SedgeHat"), TEXT("SM_SedgeHat"), MD, { FStaticMaterial(StrawMat, TEXT("Straw")) });
+		}
+		// 3. Boss Ornate Horned Kabuto Helmet
+		{
+			FMeshDescription MD; FStaticMeshAttributes A(MD); A.Register();
+			auto HelmetPG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[HelmetPG] = TEXT("KabutoMetal");
+			auto HornPG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[HornPG] = TEXT("KabutoGold");
+			TArray<FVector3f> Prev;
+			const float Radii[5] = { 18.5f, 15.0f, 12.8f, 9.5f, 2.8f };
+			const float Heights[5] = { -4.5f, 2.5f, 9.0f, 14.5f, 17.5f };
+			for (int32 s = 0; s < 5; ++s)
+			{
+				TArray<FVector3f> R;
+				for (int32 k = 0; k < 16; ++k)
+				{
+					const float ang = (k / 16.0f) * UE_TWO_PI;
+					const float flare = (s == 0 && FMath::Sin(ang) < 0.15f) ? 1.32f : 1.0f;
+					R.Add(FVector3f(FMath::Cos(ang) * Radii[s] * flare, FMath::Sin(ang) * Radii[s] * flare, Heights[s]));
+				}
+				if (Prev.Num() > 0) AddTaperedQuadRing(MD, A, HelmetPG, Prev, R);
+				Prev = MoveTemp(R);
+			}
+			// Twin golden crescent Kuwagata horns (+Y forward brow)
+			for (float Side : {-1.0f, 1.0f})
+			{
+				AddBoxTriangles(MD, A, HornPG, FVector3f(Side * 2.5f - 1.2f, 11.5f, 8.0f), FVector3f(Side * 2.5f + 1.2f, 13.8f, 15.0f));
+				AddBoxTriangles(MD, A, HornPG, FVector3f(Side * 8.5f - 2.6f, 12.2f, 14.5f), FVector3f(Side * 8.5f + 2.6f, 14.0f, 24.5f));
+				AddBoxTriangles(MD, A, HornPG, FVector3f(Side * 15.0f - 1.8f, 12.0f, 23.0f), FVector3f(Side * 15.0f + 1.8f, 13.6f, 34.5f));
+			}
+			AddBoxTriangles(MD, A, HornPG, FVector3f(-2.6f, 12.5f, 9.0f), FVector3f(2.6f, 14.8f, 14.2f));
+			OutKabuto = FinalizeProceduralMesh(TEXT("/Game/Ashbound/Meshes/SM_KabutoHelmet"), TEXT("SM_KabutoHelmet"), MD, { FStaticMaterial(BossCrimsonMat, TEXT("KabutoMetal")), FStaticMaterial(GoldMat, TEXT("KabutoGold")) });
+		}
+		// 4. Shinobi Brow Band + Iron Crest
+		{
+			FMeshDescription MD; FStaticMeshAttributes A(MD); A.Register();
+			auto ClothPG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[ClothPG] = TEXT("BandCloth");
+			auto MetalPG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[MetalPG] = TEXT("BandCrest");
+			TArray<FVector3f> Bot, Top;
+			for (int32 k = 0; k < 16; ++k)
+			{
+				const float ang = (k / 16.0f) * UE_TWO_PI;
+				Bot.Add(FVector3f(FMath::Cos(ang) * 11.4f, FMath::Sin(ang) * 12.2f, -1.8f));
+				Top.Add(FVector3f(FMath::Cos(ang) * 11.4f, FMath::Sin(ang) * 12.2f, 3.0f));
+			}
+			AddTaperedQuadRing(MD, A, ClothPG, Bot, Top);
+			AddBoxTriangles(MD, A, MetalPG, FVector3f(-4.5f, 11.8f, -1.2f), FVector3f(4.5f, 13.0f, 2.4f));
+			OutHeadband = FinalizeProceduralMesh(TEXT("/Game/Ashbound/Meshes/SM_ShinobiHeadband"), TEXT("SM_ShinobiHeadband"), MD, { FStaticMaterial(ScarfRedMat, TEXT("BandCloth")), FStaticMaterial(IronMat, TEXT("BandCrest")) });
+		}
+		// 5. Layered Curved Samurai Shoulder Pauldron (Sode)
+		{
+			FMeshDescription MD; FStaticMeshAttributes A(MD); A.Register();
+			auto PG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[PG] = TEXT("SodeArmor");
+			AddBoxTriangles(MD, A, PG, FVector3f(-7.5f, -7.2f, -1.5f), FVector3f(7.5f, 7.2f, 2.6f));
+			AddBoxTriangles(MD, A, PG, FVector3f(-8.8f, -6.5f, -6.5f), FVector3f(8.8f, 6.5f, -1.2f));
+			AddBoxTriangles(MD, A, PG, FVector3f(-9.5f, -5.8f, -11.5f), FVector3f(9.5f, 5.8f, -6.0f));
+			OutSode = FinalizeProceduralMesh(TEXT("/Game/Ashbound/Meshes/SM_ShoulderSode"), TEXT("SM_ShoulderSode"), MD, { FStaticMaterial(IronMat, TEXT("SodeArmor")) });
+		}
+		// 6. Flowing Shinobi Collar Scarf
+		{
+			FMeshDescription MD; FStaticMeshAttributes A(MD); A.Register();
+			auto PG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[PG] = TEXT("Scarf");
+			TArray<FVector3f> Bot, Top;
+			for (int32 k = 0; k < 14; ++k)
+			{
+				const float ang = (k / 14.0f) * UE_TWO_PI;
+				Bot.Add(FVector3f(FMath::Cos(ang) * 14.5f, FMath::Sin(ang) * 13.5f, -4.0f));
+				Top.Add(FVector3f(FMath::Cos(ang) * 12.0f, FMath::Sin(ang) * 11.0f, 7.5f));
+			}
+			AddTaperedQuadRing(MD, A, PG, Bot, Top);
+			// Trailing fluttering scarf ribbon behind neck/back (-Y backward)
+			AddBoxTriangles(MD, A, PG, FVector3f(-6.5f, -22.0f, -20.0f), FVector3f(5.5f, -10.5f, 2.5f));
+			AddBoxTriangles(MD, A, PG, FVector3f(-8.5f, -34.0f, -38.0f), FVector3f(3.0f, -20.0f, -18.0f));
+			OutScarf = FinalizeProceduralMesh(TEXT("/Game/Ashbound/Meshes/SM_ShinobiScarf"), TEXT("SM_ShinobiScarf"), MD, { FStaticMaterial(ScarfRedMat, TEXT("Scarf")) });
+		}
+		// 7. Boss Haori Cloak Mantle
+		{
+			FMeshDescription MD; FStaticMeshAttributes A(MD); A.Register();
+			auto PG = MD.CreatePolygonGroup(); A.GetPolygonGroupMaterialSlotNames()[PG] = TEXT("Mantle");
+			AddBoxTriangles(MD, A, PG, FVector3f(-22.0f, -16.0f, -6.0f), FVector3f(22.0f, 10.0f, 6.0f));
+			AddBoxTriangles(MD, A, PG, FVector3f(-26.0f, -26.0f, -38.0f), FVector3f(26.0f, -12.0f, -4.0f));
+			AddBoxTriangles(MD, A, PG, FVector3f(-30.0f, -34.0f, -68.0f), FVector3f(30.0f, -20.0f, -36.0f));
+			OutMantle = FinalizeProceduralMesh(TEXT("/Game/Ashbound/Meshes/SM_BossMantle"), TEXT("SM_BossMantle"), MD, { FStaticMaterial(DarkLacquerMat, TEXT("Mantle")) });
+		}
 	}
 
 	void ImportAudioAssets(TMap<FString, USoundWave*>& OutSounds)
@@ -1113,32 +1379,34 @@ namespace
 		};
 
 		UAnimSequence* IdleSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_idle"), TEXT("gs_idle__2_"), TEXT("ss_idle") },
+			{ TEXT("gs_idle"), TEXT("ss_idle") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle.MM_Idle"));
+		// Exact foot-travel-verified Mixamo Sword & Shield locomotion (Manny local space: +Y=Fwd, -Y=Bwd, +X=Left, -X=Right).
+		// Walk row durations: 1.10s - 1.30s; Run row durations: 0.53s - 0.70s.
 		UAnimSequence* WalkFwdSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_walk__2_"), TEXT("gs_walk"), TEXT("ss_walk__2_") },
+			{ TEXT("ss_walk") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Fwd.MF_Unarmed_Walk_Fwd"));
 		UAnimSequence* WalkBwdSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_strafe__2_"), TEXT("ss_walk_bwd") },
+			{ TEXT("ss_walk__2_") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Bwd.MF_Unarmed_Walk_Bwd"));
 		UAnimSequence* WalkLeftSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_strafe"), TEXT("ss_strafe") },
+			{ TEXT("ss_strafe__2_") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Left.MF_Unarmed_Walk_Left"));
 		UAnimSequence* WalkRightSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_strafe__3_"), TEXT("ss_strafe__3_") },
+			{ TEXT("ss_strafe") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Right.MF_Unarmed_Walk_Right"));
 
 		UAnimSequence* RunFwdSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_run__2_"), TEXT("gs_run"), TEXT("ss_run__2_") },
+			{ TEXT("ss_run") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Fwd.MF_Unarmed_Jog_Fwd"));
 		UAnimSequence* RunBwdSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_strafe__4_"), TEXT("ss_strafe__4_") },
+			{ TEXT("ss_run__2_") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Bwd.MF_Unarmed_Jog_Bwd"));
 		UAnimSequence* RunLeftSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_strafe"), TEXT("ss_strafe") },
+			{ TEXT("ss_strafe__3_") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Left.MF_Unarmed_Jog_Left"));
 		UAnimSequence* RunRightSeq = PickInPlaceLocomotion(
-			{ TEXT("gs_strafe__3_"), TEXT("ss_strafe__3_") },
+			{ TEXT("ss_strafe__4_") },
 			TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Right.MF_Unarmed_Jog_Right"));
 
 		UBlendSpaceController* BSCtrl = UBlendSpaceController::Get(BlendSpace);
@@ -1280,10 +1548,11 @@ namespace
 		{
 			Montage->SlotAnimTracks[0].SlotName = TEXT("DefaultSlot");
 		}
-		Montage->RateScale = Spec.PlayRate;
-		Montage->BlendIn.SetBlendTime(0.08f);
+		// Single source of truth: attack montages use RateScale=1.0f so DT_AttackData.csv PlayRate never double-multiplies.
+		Montage->RateScale = Spec.bAddWeaponTrace ? 1.0f : Spec.PlayRate;
+		Montage->BlendIn.SetBlendTime(0.06f);
 		Montage->BlendIn.SetBlendOption(EAlphaBlendOption::Cubic);
-		Montage->BlendOut.SetBlendTime(0.18f);
+		Montage->BlendOut.SetBlendTime(0.14f);
 		Montage->BlendOut.SetBlendOption(EAlphaBlendOption::Cubic);
 		Montage->bEnableAutoBlendOut = true;
 
@@ -1322,14 +1591,15 @@ namespace
 
 			UANS_WeaponTrace* Trace = NewObject<UANS_WeaponTrace>(Montage);
 			Trace->AttackId = Spec.AttackId;
-			AddNotifyState(Trace, FMath::Max(0.05f, Spec.StartupSec), FMath::Min(0.24f, FMath::Max(0.10f, AnimLen * 0.25f)));
+			AddNotifyState(Trace, FMath::Max(0.04f, Spec.StartupSec), FMath::Clamp(0.20f, 0.12f, FMath::Max(0.12f, AnimLen - Spec.StartupSec - 0.05f)));
 		}
 
 		if (Spec.bAddComboCancel)
 		{
 			UANS_ComboCancelWindow* ComboCancel = NewObject<UANS_ComboCancelWindow>(Montage);
-			const float CancelStart = FMath::Clamp(Spec.StartupSec + 0.18f, 0.15f, AnimLen * 0.65f);
-			AddNotifyState(ComboCancel, CancelStart, FMath::Max(0.12f, AnimLen - CancelStart - 0.04f));
+			// Open combo cancel strictly after blade peak + initial follow-through so swings never cut off early.
+			const float CancelStart = FMath::Clamp(Spec.StartupSec + 0.24f, 0.30f, AnimLen * 0.78f);
+			AddNotifyState(ComboCancel, CancelStart, FMath::Max(0.16f, AnimLen - CancelStart - 0.03f));
 		}
 
 		if (Spec.bAddDodgeIFrames)
@@ -1695,6 +1965,8 @@ namespace
 		DA->MikiriStompSFX = Sounds.FindRef(TEXT("SFX_MikiriStomp"));
 		DA->PerilousAlertSFX = Sounds.FindRef(TEXT("SFX_PerilousAlert"));
 		DA->DeathblowSFX = Sounds.FindRef(TEXT("SFX_Deathblow"));
+		DA->KatanaWhooshSFX = Sounds.FindRef(TEXT("SFX_KatanaWhoosh"));
+		DA->DashStepSFX = Sounds.FindRef(TEXT("SFX_DashStep"));
 
 		DA->DeflectSparkVFX = DeflectVFX;
 		DA->BlockSparkVFX = BlockVFX;
@@ -1820,6 +2092,23 @@ namespace
 
 		auto AddBar = [&](FName Name, FVector2D AnchMin, FVector2D AnchMax, FVector2D Pos, FVector2D Size, FVector2D Align, const FLinearColor& Color)
 		{
+			// Only add sibling dark backing borders for always-visible player bars so hidden target bars leave no orphan boxes.
+			if (!Name.ToString().StartsWith(TEXT("Target")))
+			{
+				const FName FrameName(*FString::Printf(TEXT("%s_Frame"), *Name.ToString()));
+				if (UBorder* Frame = WidgetBP->WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), FrameName))
+				{
+					WidgetBP->OnVariableAdded(FrameName);
+					Frame->SetBrushColor(FLinearColor(0.015f, 0.015f, 0.025f, 0.80f));
+					if (UCanvasPanelSlot* FSlot = RootCanvas->AddChildToCanvas(Frame))
+					{
+						FSlot->SetAnchors(FAnchors(AnchMin.X, AnchMin.Y, AnchMax.X, AnchMax.Y));
+						FSlot->SetPosition(FVector2D(Pos.X + (Align.X == 0.0f ? -3.0f : 0.0f), Pos.Y + (Align.Y == 0.0f ? -3.0f : 3.0f)));
+						FSlot->SetSize(FVector2D(Size.X + 6.0f, Size.Y + 6.0f));
+						FSlot->SetAlignment(Align);
+					}
+				}
+			}
 			UProgressBar* Bar = WidgetBP->WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), Name);
 			WidgetBP->OnVariableAdded(Name);
 			Bar->SetFillColorAndOpacity(Color);
@@ -1863,7 +2152,7 @@ namespace
 		AddLabel(TEXT("BossNameplateText"), TEXT("KENSAI OF THE ASH GATE"), FVector2D(0.5f, 0), FVector2D(0, 20), FVector2D(0.5f, 0), FLinearColor(0.96f, 0.88f, 0.70f, 1.0f), 18);
 		AddBar(TEXT("TargetHealthBar"), FVector2D(0.5f, 0), FVector2D(0.5f, 0), FVector2D(0, 48), FVector2D(520, 18), FVector2D(0.5f, 0), FLinearColor(0.80f, 0.10f, 0.12f, 1.0f));
 		AddBar(TEXT("TargetPostureBar"), FVector2D(0.5f, 0), FVector2D(0.5f, 0), FVector2D(0, 74), FVector2D(420, 12), FVector2D(0.5f, 0), FLinearColor(0.95f, 0.62f, 0.12f, 1.0f));
-		AddLabel(TEXT("TargetDeathblowPipsText"), TEXT("[*] [*]"), FVector2D(0.5f, 0), FVector2D(-285, 42), FVector2D(1, 0), FLinearColor(0.95f, 0.15f, 0.15f, 1.0f), 20);
+		AddLabel(TEXT("TargetDeathblowPipsText"), TEXT("\u25CF \u25CF"), FVector2D(0.5f, 0), FVector2D(-285, 42), FVector2D(1, 0), FLinearColor(0.95f, 0.15f, 0.15f, 1.0f), 20);
 
 		// Screen-projected Lock-On / Deathblow Reticle & Grapple Prompt
 		AddLabel(TEXT("LockOnReticle"), TEXT("(+)"), FVector2D(0, 0), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.98f, 0.98f, 1.0f), 20);
@@ -1960,42 +2249,63 @@ namespace
 			ChamferCubeMesh = CubeMesh;
 		}
 
-		UMaterial* FloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StoneFloor"), FLinearColor(0.08f, 0.09f, 0.10f), 0.65f, 0.06f, FLinearColor::Black, 1.0f, true, FLinearColor(0.15f, 0.16f, 0.18f), 0.028f, 0.88f);
-		UMaterial* PathStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StonePath"), FLinearColor(0.18f, 0.17f, 0.16f), 0.58f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.26f, 0.25f, 0.23f), 0.042f, 0.82f);
-		UMaterial* BossFloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossSanctumFloor"), FLinearColor(0.05f, 0.06f, 0.07f), 0.44f, 0.12f, FLinearColor::Black, 1.0f, true, FLinearColor(0.11f, 0.12f, 0.14f), 0.032f, 0.72f);
-		UMaterial* WallMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleWall"), FLinearColor(0.22f, 0.21f, 0.19f), 0.74f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.13f, 0.14f, 0.12f), 0.045f, 0.92f);
-		UMaterial* DarkTimberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_DarkTimber"), FLinearColor(0.09f, 0.06f, 0.04f), 0.70f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.15f, 0.10f, 0.07f), 0.055f, 0.90f);
-		UMaterial* RoofSlateMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_RoofSlate"), FLinearColor(0.035f, 0.04f, 0.055f), 0.72f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.07f, 0.075f, 0.095f), 0.04f, 0.90f);
-		UMaterial* ToriiMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ToriiCrimson"), FLinearColor(0.42f, 0.04f, 0.03f), 0.42f, 0.06f, FLinearColor::Black, 1.0f, true, FLinearColor(0.26f, 0.03f, 0.02f), 0.04f, 0.62f);
-		UMaterial* GoldTrimMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleGold"), FLinearColor(0.52f, 0.36f, 0.12f), 0.26f, 0.88f, FLinearColor::Black, 1.0f, true, FLinearColor(0.32f, 0.22f, 0.08f), 0.08f, 0.45f);
+		UMaterial* FloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StoneFloor"), FLinearColor(0.035f, 0.040f, 0.055f), 0.36f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.075f, 0.082f, 0.098f), 0.028f, 0.72f);
+		UMaterial* PathStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StonePath"), FLinearColor(0.075f, 0.078f, 0.088f), 0.38f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.135f, 0.132f, 0.140f), 0.042f, 0.70f);
+		UMaterial* BossFloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossSanctumFloor"), FLinearColor(0.025f, 0.028f, 0.040f), 0.28f, 0.14f, FLinearColor::Black, 1.0f, true, FLinearColor(0.060f, 0.065f, 0.082f), 0.032f, 0.58f);
+		UMaterial* WallMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleWall"), FLinearColor(0.12f, 0.115f, 0.11f), 0.76f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.065f, 0.072f, 0.068f), 0.045f, 0.94f);
+		UMaterial* DarkTimberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_DarkTimber"), FLinearColor(0.055f, 0.035f, 0.025f), 0.70f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.10f, 0.065f, 0.042f), 0.055f, 0.90f);
+		UMaterial* RoofSlateMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_RoofSlate"), FLinearColor(0.025f, 0.030f, 0.045f), 0.52f, 0.10f, FLinearColor::Black, 1.0f, true, FLinearColor(0.055f, 0.062f, 0.085f), 0.04f, 0.78f);
+		UMaterial* ToriiMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ToriiCrimson"), FLinearColor(0.38f, 0.03f, 0.022f), 0.36f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.20f, 0.02f, 0.015f), 0.04f, 0.58f);
+		UMaterial* GoldTrimMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleGold"), FLinearColor(0.56f, 0.38f, 0.13f), 0.24f, 0.90f, FLinearColor::Black, 1.0f, true, FLinearColor(0.34f, 0.22f, 0.08f), 0.08f, 0.44f);
 		UMaterial* GrapplePillarMat = DarkTimberMat;
-		UMaterial* PineFoliageMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_PineFoliage"), FLinearColor(0.015f, 0.038f, 0.020f), 0.86f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.032f, 0.062f, 0.030f), 0.08f, 0.96f);
-		UMaterial* MountainMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_MountainRidge"), FLinearColor(0.025f, 0.030f, 0.048f), 0.90f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.055f, 0.060f, 0.082f), 0.005f, 0.98f);
-		UMaterial* IdolStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolStone"), FLinearColor(0.13f, 0.13f, 0.15f), 0.62f, 0.15f, FLinearColor::Black, 1.0f, true, FLinearColor(0.20f, 0.20f, 0.22f), 0.06f, 0.84f);
-		UMaterial* IdolEmberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolEmber"), FLinearColor(1.0f, 0.48f, 0.10f), 0.2f, 0.0f, FLinearColor(4.0f, 1.4f, 0.22f));
-		UMaterial* LanternGlowMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_LanternGlow"), FLinearColor(1.0f, 0.65f, 0.25f), 0.2f, 0.0f, FLinearColor(3.6f, 1.65f, 0.35f));
+		UMaterial* PineFoliageMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_PineFoliage"), FLinearColor(0.012f, 0.028f, 0.018f), 0.86f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.025f, 0.048f, 0.028f), 0.08f, 0.96f);
+		UMaterial* MapleFoliageMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_MapleFoliage"), FLinearColor(0.14f, 0.015f, 0.012f), 0.84f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.30f, 0.042f, 0.015f), 0.09f, 0.96f);
+		UMaterial* MountainMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_MountainRidge"), FLinearColor(0.018f, 0.022f, 0.042f), 0.92f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.042f, 0.044f, 0.072f), 0.005f, 0.98f);
+		UMaterial* IdolStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolStone"), FLinearColor(0.09f, 0.095f, 0.11f), 0.56f, 0.12f, FLinearColor::Black, 1.0f, true, FLinearColor(0.15f, 0.155f, 0.175f), 0.06f, 0.82f);
+		UMaterial* IdolEmberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolEmber"), FLinearColor(1.0f, 0.48f, 0.10f), 0.2f, 0.0f, FLinearColor(4.5f, 1.5f, 0.22f));
+		UMaterial* LanternGlowMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_LanternGlow"), FLinearColor(1.0f, 0.60f, 0.20f), 0.2f, 0.0f, FLinearColor(3.4f, 1.45f, 0.28f));
 		CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossFogWall"), FLinearColor(0.55f, 0.62f, 0.72f), 0.3f, 0.0f, FLinearColor(0.32f, 0.42f, 0.60f), 0.48f);
 
-		// Golden-crimson dusk sunset atmosphere, soft valley fog & warm sky fill
-		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 1200), FRotator(-18.0f, -35.0f, 0.0f)))
+		// Cinematic Sekiro crimson-amber twilight vs cool indigo shadows + filmic color grading PostProcessVolume
+		if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 1200), FRotator(-11.0f, -38.0f, 0.0f)))
 		{
-			Sun->GetLightComponent()->SetIntensity(4.8f);
-			Sun->GetLightComponent()->SetLightColor(FColor(255, 202, 148));
+			Sun->GetLightComponent()->SetIntensity(6.4f);
+			Sun->GetLightComponent()->SetLightColor(FColor(255, 165, 96));
 		}
 		if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 1200), FRotator::ZeroRotator))
 		{
-			Sky->GetLightComponent()->SetIntensity(1.30f);
+			Sky->GetLightComponent()->SetIntensity(0.85f);
+			Sky->GetLightComponent()->SetLightColor(FColor(120, 145, 205));
 		}
 		World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
 		if (AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 220), FRotator::ZeroRotator))
 		{
 			if (UExponentialHeightFogComponent* FogComp = Fog->GetComponent())
 			{
-				FogComp->StartDistance = 800.0f;
-				FogComp->FogDensity = 0.011f;
-				FogComp->FogHeightFalloff = 0.24f;
-				FogComp->FogInscatteringLuminance = FLinearColor(0.62f, 0.36f, 0.22f);
+				FogComp->StartDistance = 680.0f;
+				FogComp->FogDensity = 0.014f;
+				FogComp->FogHeightFalloff = 0.22f;
+				FogComp->FogInscatteringLuminance = FLinearColor(0.32f, 0.16f, 0.16f);
 			}
+		}
+		if (APostProcessVolume* PPV = World->SpawnActor<APostProcessVolume>(FVector::ZeroVector, FRotator::ZeroRotator))
+		{
+			PPV->bUnbound = true;
+			FPostProcessSettings& PP = PPV->Settings;
+			PP.bOverride_AutoExposureBias = true;
+			PP.AutoExposureBias = -0.25f;
+			PP.bOverride_BloomIntensity = true;
+			PP.BloomIntensity = 0.52f;
+			PP.bOverride_VignetteIntensity = true;
+			PP.VignetteIntensity = 0.42f;
+			PP.bOverride_ColorContrast = true;
+			PP.ColorContrast = FVector4(1.12f, 1.09f, 1.14f, 1.0f);
+			PP.bOverride_ColorSaturation = true;
+			PP.ColorSaturation = FVector4(1.08f, 1.04f, 1.06f, 1.0f);
+			PP.bOverride_ColorGainShadows = true;
+			PP.ColorGainShadows = FVector4(0.90f, 0.94f, 1.08f, 1.0f);
+			PP.bOverride_ColorGainHighlights = true;
+			PP.ColorGainHighlights = FVector4(1.10f, 1.00f, 0.90f, 1.0f);
 		}
 
 		auto SpawnMeshBlock = [&](const FVector& DesiredCenter, const FVector& Scale, UStaticMesh* MeshAsset, UMaterialInterface* Mat, const FRotator& Rot = FRotator::ZeroRotator, bool bNoCollision = false)
@@ -2047,8 +2357,17 @@ namespace
 			SpawnMeshBlock(FVector(X, Y, 224.0f), FVector(0.16f, 0.16f, 0.16f), SphereMesh, GoldTrimMat, FRotator::ZeroRotator, true);
 			if (bAddLight)
 			{
-				SpawnWarmLight(FVector(X, Y, 162.0f), 14.0f, 680.0f, FColor(255, 165, 78));
+				SpawnWarmLight(FVector(X, Y, 162.0f), 32.0f, 920.0f, FColor(255, 138, 48));
 			}
+		};
+
+		auto SpawnMapleTree = [&](float X, float Y, float ScaleFactor, bool bOutsideArena = true)
+		{
+			const float TrunkH = 2.3f * ScaleFactor;
+			SpawnMeshBlock(FVector(X, Y, TrunkH * 50.0f), FVector(0.42f * ScaleFactor, 0.42f * ScaleFactor, TrunkH), CylinderMesh, DarkTimberMat, FRotator(4.0f, FMath::Fmod(FMath::Abs(X * 0.41f), 360.0f), 0.0f), bOutsideArena);
+			SpawnMeshBlock(FVector(X - 45.0f * ScaleFactor, Y + 30.0f * ScaleFactor, 235.0f * ScaleFactor), FVector(2.8f * ScaleFactor, 2.4f * ScaleFactor, 1.35f * ScaleFactor), SphereMesh, MapleFoliageMat, FRotator::ZeroRotator, bOutsideArena);
+			SpawnMeshBlock(FVector(X + 55.0f * ScaleFactor, Y - 35.0f * ScaleFactor, 255.0f * ScaleFactor), FVector(2.6f * ScaleFactor, 2.2f * ScaleFactor, 1.25f * ScaleFactor), SphereMesh, MapleFoliageMat, FRotator::ZeroRotator, bOutsideArena);
+			SpawnMeshBlock(FVector(X, Y, 290.0f * ScaleFactor), FVector(2.4f * ScaleFactor, 2.4f * ScaleFactor, 1.20f * ScaleFactor), SphereMesh, MapleFoliageMat, FRotator::ZeroRotator, bOutsideArena);
 		};
 
 		auto SpawnPineTree = [&](float X, float Y, float ScaleFactor, bool bOutsideArena = true)
@@ -2200,8 +2519,10 @@ namespace
 		SpawnMeshBlock(FVector(1550.0f, -1350.0f, 65.0f), FVector(2.8f, 2.4f, 1.6f), SphereMesh, IdolStoneMat);
 		SpawnPineTree(-1920.0f, -1250.0f, 1.35f, false);
 		SpawnPineTree(-1960.0f, 1280.0f, 1.45f, false);
-		SpawnPineTree(1650.0f, -1480.0f, 1.55f, false);
-		SpawnPineTree(1650.0f, 1480.0f, 1.45f, false);
+		SpawnMapleTree(-820.0f, -1680.0f, 1.30f, false);
+		SpawnMapleTree(-580.0f, 1820.0f, 1.35f, false);
+		SpawnMapleTree(1650.0f, -1650.0f, 1.45f, false);
+		SpawnMapleTree(1650.0f, 1650.0f, 1.40f, false);
 
 		// Outer forest & broad rugged dark volcanic mountain ridges encircling the temple plateau
 		for (int32 k = 0; k < 18; ++k)
@@ -2372,6 +2693,14 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 	USkeletalMesh* QuinnMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/Characters/Mannequins/Meshes/SKM_Quinn_Simple.SKM_Quinn_Simple"));
 
 	UStaticMesh* KatanaMesh = CreateKatanaMeshAsset();
+	UStaticMesh* SayaMesh = nullptr;
+	UStaticMesh* SedgeHatMesh = nullptr;
+	UStaticMesh* KabutoMesh = nullptr;
+	UStaticMesh* HeadbandMesh = nullptr;
+	UStaticMesh* SodeMesh = nullptr;
+	UStaticMesh* ScarfMesh = nullptr;
+	UStaticMesh* MantleMesh = nullptr;
+	CreateSamuraiGearMeshes(SayaMesh, SedgeHatMesh, KabutoMesh, HeadbandMesh, SodeMesh, ScarfMesh, MantleMesh);
 
 	TMap<FString, USoundWave*> Sounds;
 	ImportAudioAssets(Sounds);
@@ -2404,33 +2733,33 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 	TMap<FString, UAnimSequence*> RetargetedAnims;
 	ImportAndRetargetMixamoPack(RetargetedAnims);
 
-	// Create 23 Montages with Ashbound Notifies (preferring Two-Handed Great Sword / Sword & Shield Mixamo clips)
+	// Distinct, crisp single-peak Mixamo clips synced to real measured hand_r velocity peaks (unscaled seconds; RateScale=1.0f for attack montages).
 	const TArray<FMontageBuildSpec> MontageSpecs = {
-		{ TEXT("AM_Player_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.35f, 0.16f, 0.14f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("gs_slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.35f, 0.15f, 0.12f, 0.14f, EPerilousType::None, true, true, false, false, TEXT("gs_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Player_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.35f, 0.18f, 0.14f, 0.16f, EPerilousType::None, true, true, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Player_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.25f, 0.22f, 0.16f, 0.19f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Player_SprintSlash"), TEXT("SprintSlash"), TEXT("Player_SprintSlash"), 1.40f, 0.16f, 0.12f, 0.15f, EPerilousType::None, true, true, false, false, TEXT("gs_slide_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Player_Whirlwind"), TEXT("Whirlwind"), TEXT("Player_CombatArt_Whirlwind"), 1.35f, 0.22f, 0.18f, 0.20f, EPerilousType::None, true, false, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.30f, 0.30f, 0.24f, 0.28f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.30f, 0.14f, 0.10f, 0.12f, EPerilousType::None, true, false, false, false, TEXT("gs_kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
-		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.05f, 0.42f, 0.28f, 0.36f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.05f, 0.40f, 0.26f, 0.34f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.05f, 0.44f, 0.28f, 0.38f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.10f, 0.36f, 0.22f, 0.30f, EPerilousType::None, true, false, false, false, TEXT("ss_slash__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
-		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 0.95f, 0.62f, 0.44f, 0.54f, EPerilousType::None, true, false, false, false, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 1.05f, 0.56f, 0.38f, 0.48f, EPerilousType::Thrust, true, false, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
-		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.00f, 0.58f, 0.36f, 0.50f, EPerilousType::Sweep, true, false, false, false, TEXT("ss_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
-		{ TEXT("AM_Dodge"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, true, false, TEXT(""), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash") },
-		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.30f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_power_up"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
-		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
-		{ TEXT("AM_DeflectRecoil"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__2_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01") },
-		{ TEXT("AM_ParrySuccess"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_blocking__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
-		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.95f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__4_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
-		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.20f, 0.20f, 0.15f, 0.18f, EPerilousType::None, false, false, false, true, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.55f, 0.54f, 0.36f, 0.48f, EPerilousType::None, true, true, false, false, TEXT("ss_slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Player_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.55f, 0.53f, 0.35f, 0.47f, EPerilousType::None, true, true, false, false, TEXT("ss_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Player_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.45f, 0.54f, 0.36f, 0.48f, EPerilousType::None, true, true, false, false, TEXT("ss_attack__2_1"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Player_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.50f, 0.72f, 0.48f, 0.64f, EPerilousType::None, true, true, false, false, TEXT("ss_slash__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_SprintSlash"), TEXT("SprintSlash"), TEXT("Player_SprintSlash"), 1.35f, 0.37f, 0.24f, 0.32f, EPerilousType::None, true, true, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Player_Whirlwind"), TEXT("Whirlwind"), TEXT("Player_CombatArt_Whirlwind"), 1.40f, 0.92f, 0.60f, 0.82f, EPerilousType::None, true, false, false, false, TEXT("gs_high_spin_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Player_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.25f, 0.38f, 0.26f, 0.33f, EPerilousType::None, true, true, false, false, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Player_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.25f, 0.12f, 0.08f, 0.10f, EPerilousType::None, true, false, false, false, TEXT("ss_kick"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Jump.MM_Jump") },
+		{ TEXT("AM_Enemy_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 1.00f, 0.46f, 0.30f, 0.40f, EPerilousType::None, true, false, false, false, TEXT("gs_slash"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Enemy_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 1.05f, 0.43f, 0.28f, 0.37f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__5_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Boss_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), 1.15f, 0.68f, 0.44f, 0.60f, EPerilousType::None, true, false, false, false, TEXT("ss_attack__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_Boss_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), 1.15f, 0.65f, 0.42f, 0.57f, EPerilousType::None, true, false, false, false, TEXT("gs_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_03.MM_Attack_03") },
+		{ TEXT("AM_Boss_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), 1.15f, 0.96f, 0.64f, 0.86f, EPerilousType::None, true, false, false, false, TEXT("gs_jump_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), 0.80f, 0.38f, 0.26f, 0.33f, EPerilousType::Thrust, true, false, false, false, TEXT("ss_attack__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
+		{ TEXT("AM_Boss_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), 1.25f, 1.16f, 0.72f, 1.02f, EPerilousType::Sweep, true, false, false, false, TEXT("ss_slash__4_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_02.MM_Attack_02") },
+		{ TEXT("AM_Dodge"), NAME_None, NAME_None, 1.45f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, true, false, TEXT(""), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash") },
+		{ TEXT("AM_HealDrink"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_casting__2_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/MM_Rifle_Reload.MM_Rifle_Reload") },
+		{ TEXT("AM_HitReact"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_impact"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Lgt_01.MM_HitReact_Front_Lgt_01") },
+		{ TEXT("AM_DeflectRecoil"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__2_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Med_01.MM_HitReact_Front_Med_01") },
+		{ TEXT("AM_ParrySuccess"), NAME_None, NAME_None, 1.10f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_blocking__3_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") },
+		{ TEXT("AM_PostureBroken"), NAME_None, NAME_None, 0.90f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("gs_impact__4_"), TEXT("/Game/Characters/Mannequins/Anims/Rifle/HitReact/MM_HitReact_Front_Hvy_01.MM_HitReact_Front_Hvy_01") },
+		{ TEXT("AM_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.25f, 0.36f, 0.24f, 0.30f, EPerilousType::None, false, false, false, true, TEXT("gs_attack"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_ChargedAttack.MM_ChargedAttack") },
 		{ TEXT("AM_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death__2_"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
 		{ TEXT("AM_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("two_handed_sword_death"), TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01") },
-		{ TEXT("AM_ProstheticCast"), NAME_None, NAME_None, 1.40f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("ss_casting__2_"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") }
+		{ TEXT("AM_ProstheticCast"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, EPerilousType::None, false, false, false, false, TEXT("spell_cast"), TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_01.MM_Attack_01") }
 	};
 
 	TMap<FString, UAnimMontage*> CreatedMontages;
@@ -2484,6 +2813,38 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 			if (KatanaMesh && PlayerCDO->GetKatanaMeshComponent())
 			{
 				PlayerCDO->GetKatanaMeshComponent()->SetStaticMesh(KatanaMesh);
+			}
+			if (SayaMesh && PlayerCDO->GetScabbardMeshComponent())
+			{
+				PlayerCDO->GetScabbardMeshComponent()->SetStaticMesh(SayaMesh);
+				PlayerCDO->GetScabbardMeshComponent()->SetRelativeLocation(FVector(2.0f, 10.3f, 14.1f));
+				PlayerCDO->GetScabbardMeshComponent()->SetRelativeRotation(FRotator(-67.34f, -90.24f, 40.0f));
+			}
+			if (HeadbandMesh && PlayerCDO->GetHeadgearMeshComponent())
+			{
+				PlayerCDO->GetHeadgearMeshComponent()->SetStaticMesh(HeadbandMesh);
+				PlayerCDO->GetHeadgearMeshComponent()->SetRelativeLocation(FVector(6.9f, -1.5f, -0.1f));
+				PlayerCDO->GetHeadgearMeshComponent()->SetRelativeRotation(FRotator(-82.26f, -111.66f, 99.76f));
+			}
+			if (ScarfMesh && PlayerCDO->GetBackGearMeshComponent())
+			{
+				PlayerCDO->GetBackGearMeshComponent()->SetStaticMesh(ScarfMesh);
+				PlayerCDO->GetBackGearMeshComponent()->SetRelativeLocation(FVector(19.8f, -2.4f, 0.2f));
+				PlayerCDO->GetBackGearMeshComponent()->SetRelativeRotation(FRotator(-67.31f, -94.99f, 88.00f));
+			}
+			if (SodeMesh && PlayerCDO->GetLeftPauldronComponent())
+			{
+				PlayerCDO->GetLeftPauldronComponent()->SetStaticMesh(SodeMesh);
+				PlayerCDO->GetLeftPauldronComponent()->SetRelativeLocation(FVector(-5.6f, 2.9f, -3.5f));
+				PlayerCDO->GetLeftPauldronComponent()->SetRelativeRotation(FRotator(47.13f, -64.01f, -71.26f));
+				PlayerCDO->GetLeftPauldronComponent()->SetRelativeScale3D(FVector(0.92f));
+			}
+			if (SodeMesh && PlayerCDO->GetRightPauldronComponent())
+			{
+				PlayerCDO->GetRightPauldronComponent()->SetStaticMesh(SodeMesh);
+				PlayerCDO->GetRightPauldronComponent()->SetRelativeLocation(FVector(4.9f, 0.5f, 5.3f));
+				PlayerCDO->GetRightPauldronComponent()->SetRelativeRotation(FRotator(77.82f, -25.73f, 140.00f));
+				PlayerCDO->GetRightPauldronComponent()->SetRelativeScale3D(FVector(0.92f));
 			}
 			if (PlayerCDO->GetCombatStateComponent())
 			{
@@ -2540,6 +2901,47 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 				if (KatanaMesh && CDO->GetKatanaMeshComponent())
 				{
 					CDO->GetKatanaMeshComponent()->SetStaticMesh(KatanaMesh);
+				}
+				if (SayaMesh && CDO->GetScabbardMeshComponent())
+				{
+					CDO->GetScabbardMeshComponent()->SetStaticMesh(SayaMesh);
+					CDO->GetScabbardMeshComponent()->SetRelativeLocation(FVector(2.0f, 10.3f, 14.1f));
+					CDO->GetScabbardMeshComponent()->SetRelativeRotation(FRotator(-67.34f, -90.24f, 40.0f));
+				}
+				if (UStaticMeshComponent* HeadComp = CDO->GetHeadgearMeshComponent())
+				{
+					HeadComp->SetStaticMesh(bIsDummy ? SedgeHatMesh : KabutoMesh);
+					HeadComp->SetRelativeLocation(bIsDummy ? FVector(12.2f, -2.6f, -0.2f) : FVector(5.9f, -1.3f, -0.1f));
+					HeadComp->SetRelativeRotation(FRotator(-82.26f, -111.66f, 99.76f));
+				}
+				if (UStaticMeshComponent* BackComp = CDO->GetBackGearMeshComponent())
+				{
+					if (!bIsDummy && MantleMesh)
+					{
+						BackComp->SetStaticMesh(MantleMesh);
+						BackComp->SetRelativeLocation(FVector(9.7f, -3.0f, 0.9f));
+						BackComp->SetRelativeRotation(FRotator(-67.31f, -94.99f, 88.00f));
+					}
+					else
+					{
+						BackComp->SetStaticMesh(nullptr);
+					}
+				}
+				if (SodeMesh && CDO->GetLeftPauldronComponent())
+				{
+					CDO->GetLeftPauldronComponent()->SetStaticMesh(SodeMesh);
+					CDO->GetLeftPauldronComponent()->SetRelativeLocation(FVector(-5.6f, 2.9f, -3.5f));
+					CDO->GetLeftPauldronComponent()->SetRelativeRotation(FRotator(47.13f, -64.01f, -71.26f));
+					CDO->GetLeftPauldronComponent()->SetRelativeScale3D(bIsDummy ? FVector(1.0f) : FVector(1.22f));
+					if (ArmorMat) CDO->GetLeftPauldronComponent()->SetMaterial(0, ArmorMat);
+				}
+				if (SodeMesh && CDO->GetRightPauldronComponent())
+				{
+					CDO->GetRightPauldronComponent()->SetStaticMesh(SodeMesh);
+					CDO->GetRightPauldronComponent()->SetRelativeLocation(FVector(4.9f, 0.5f, 5.3f));
+					CDO->GetRightPauldronComponent()->SetRelativeRotation(FRotator(77.82f, -25.73f, 140.00f));
+					CDO->GetRightPauldronComponent()->SetRelativeScale3D(bIsDummy ? FVector(1.0f) : FVector(1.22f));
+					if (ArmorMat) CDO->GetRightPauldronComponent()->SetMaterial(0, ArmorMat);
 				}
 				if (CDO->GetCombatStateComponent())
 				{

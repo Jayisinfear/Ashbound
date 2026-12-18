@@ -71,10 +71,12 @@ private:
 	TWeakObjectPtr<AAshboundCharacter> CachedPlayer;
 	TWeakObjectPtr<ABossArenaGate> CachedArenaGate;
 	TWeakObjectPtr<AActor> BoundBossActor;
+	TWeakObjectPtr<AActor> ParryCueAttacker;
 	double PerilousHideWorldTime = 0.0;
 	double ParryCueStartWorldTime = 0.0;
 	double ParryCueEndWorldTime = 0.0;
 	double VictoryHideWorldTime = 0.0;
+	bool bParryCueActive = false;
 	FString BaseIncomingLabel;
 
 	void CacheAndBindPlayer();

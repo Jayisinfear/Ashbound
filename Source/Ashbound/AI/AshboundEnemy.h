@@ -32,6 +32,11 @@ public:
 	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
 	FORCEINLINE UCombatAIComponent* GetCombatAIComponent() const { return CombatAIComp; }
 	FORCEINLINE UStaticMeshComponent* GetKatanaMeshComponent() const { return KatanaMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetScabbardMeshComponent() const { return ScabbardMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetHeadgearMeshComponent() const { return HeadgearMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetBackGearMeshComponent() const { return BackGearMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetLeftPauldronComponent() const { return LeftPauldronComp; }
+	FORCEINLINE UStaticMeshComponent* GetRightPauldronComponent() const { return RightPauldronComp; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Combat")
@@ -51,6 +56,21 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon")
 	TObjectPtr<UStaticMeshComponent> KatanaMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear")
+	TObjectPtr<UStaticMeshComponent> ScabbardMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear")
+	TObjectPtr<UStaticMeshComponent> HeadgearMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear")
+	TObjectPtr<UStaticMeshComponent> BackGearMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear")
+	TObjectPtr<UStaticMeshComponent> LeftPauldronComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear")
+	TObjectPtr<UStaticMeshComponent> RightPauldronComp;
 
 private:
 	FTransform InitialSpawnTransform;

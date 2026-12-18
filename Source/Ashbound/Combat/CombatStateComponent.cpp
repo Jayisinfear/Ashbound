@@ -120,7 +120,7 @@ void UCombatStateComponent::StopAllOwnerMontages(float BlendOut)
 	}
 }
 
-void UCombatStateComponent::PrepareActionTransition()
+void UCombatStateComponent::PrepareActionTransition(bool bStopMontages)
 {
 	StopGuard();
 	RestoreDodgeFriction();
@@ -140,24 +140,23 @@ void UCombatStateComponent::PrepareActionTransition()
 	{
 		WeaponTraceComp->EndSwingTrace();
 	}
-	// Stop any prior montage with a smooth cubic blend instead of a jarring snap.
-	StopAllOwnerMontages(0.12f);
+	if (bStopMontages)
+	{
+		StopAllOwnerMontages(0.10f);
+	}
 }
 
 void UCombatStateComponent::RestoreDodgeFriction()
 {
-	if (!bDodgeFrictionApplied)
+	if (!bDodgeFrictionApplied || !OwnerCharacter)
 	{
 		return;
 	}
-	bDodgeFrictionApplied = false;
-	if (OwnerCharacter)
+	if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())
 	{
-		if (UCharacterMovementComponent* MoveComp = OwnerCharacter->GetCharacterMovement())
-		{
-			MoveComp->GroundFriction = PreDodgeGroundFriction;
-			MoveComp->BrakingDecelerationWalking = PreDodgeBrakingDecel;
-		}
+		MoveComp->GroundFriction = PreDodgeGroundFriction;
+		MoveComp->BrakingDecelerationWalking = PreDodgeBrakingDecel;
+		bDodgeFrictionApplied = false;
 	}
 }
 
@@ -180,9 +179,15 @@ void UCombatStateComponent::FinishActiveAction(uint64 ExpectedGenToken)
 	}
 	const bool bWasHealing = HasTag(AshboundTags::Action_Healing);
 	const bool bWasDeathblow = HasTag(AshboundTags::Action_Deathblow);
+	const bool bWasDodging = HasTag(AshboundTags::Action_Dodging);
 	SetActionDeadline(0.0);
 	ClearFallbackTraceTimers();
 	RestoreDodgeFriction();
+	if (bWasDodging)
+	{
+		// Cleanly blend out lingering dash clips so the character never glides around in a mid-dash pose.
+		StopAllOwnerMontages(0.14f);
+	}
 
 	if (bWasHealing && !bHealAppliedThisDrink && PostureComp)
 	{
@@ -464,7 +469,9 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		return false;
 	}
 
-	PrepareActionTransition();
+	const bool bChainingAttack = HasTag(AshboundTags::Action_Attacking) && bComboWindowOpen;
+	// Let Montage_Play cross-fade directly between consecutive combo swings instead of snapping through idle.
+	PrepareActionTransition(!bChainingAttack);
 	ActiveTags.AddTag(AshboundTags::Action_Attacking);
 	ActiveAttackId = AttackId;
 
@@ -549,7 +556,9 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 	{
 		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
 		{
-			const float Duration = AnimInst->Montage_Play(LoadedMontage, FMath::Max(0.1f, Row.PlayRate));
+			// Single source of truth: Row.PlayRate drives playback speed (Montage->RateScale is authored at 1.0f to prevent double multiplication).
+			const float SafePlayRate = FMath::Max(0.1f, Row.PlayRate);
+			const float Duration = AnimInst->Montage_Play(LoadedMontage, SafePlayRate);
 			if (Duration > 0.0f)
 			{
 				if (!Row.MontageSection.IsNone())
@@ -571,15 +580,16 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 					OnAttackMontageEnded(EndedMontage, bInterrupted, GenToken);
 				});
 				AnimInst->Montage_SetEndDelegate(EndDelegate, LoadedMontage);
-				SetActionDeadline(Now + static_cast<double>(Duration) + 0.15);
+				SetActionDeadline(Now + static_cast<double>(Duration) + 0.12);
 				return true;
 			}
 		}
 	}
 
 	// Placeholder fallback when montage is not yet assigned in Editor:
-	// Activates trace after startup for a crisp 0.14s swing window so C++ combat & Feel Gauntlet are testable.
-	SetActionDeadline(Now + static_cast<double>(Row.StartupSec + 0.24f));
+	// Activates trace after scaled startup for a crisp 0.14s swing window so C++ combat & Feel Gauntlet are testable.
+	const float FallbackStartupSec = FMath::Max(0.02f, Row.StartupSec / FMath::Max(0.1f, Row.PlayRate));
+	SetActionDeadline(Now + static_cast<double>(FallbackStartupSec + 0.24f));
 	if (WeaponTraceComp)
 	{
 		const FName SwingId = Row.AttackId;
@@ -595,7 +605,7 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 				WeakSelf->MarkAttackCommitted();
 				WeakTrace->BeginSwingTrace(SwingId);
 			}
-		}, FMath::Max(0.02f, Row.StartupSec), false);
+		}, FallbackStartupSec, false);
 
 		World->GetTimerManager().SetTimer(FallbackTraceEndHandle, [WeakTrace, WeakSelf, GenToken]()
 		{
@@ -604,7 +614,7 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 			{
 				WeakTrace->EndSwingTrace();
 			}
-		}, FMath::Max(0.05f, Row.StartupSec + 0.14f), false);
+		}, FMath::Max(0.05f, FallbackStartupSec + 0.14f), false);
 	}
 	return true;
 }
@@ -786,9 +796,13 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 			MoveComp->Velocity.X = Dir.X * 940.0f;
 			MoveComp->Velocity.Y = Dir.Y * 940.0f;
 		}
+		if (FeedbackData && FeedbackData->DashStepSFX && GetWorld())
+		{
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DashStepSFX, OwnerCharacter->GetActorLocation());
+		}
 		if (FeedbackData && FeedbackData->DodgeMontage && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
 		{
-			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->DodgeMontage, 1.25f);
+			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->DodgeMontage, 1.0f);
 		}
 		else if (bWasHealing)
 		{
@@ -797,7 +811,7 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 	}
 
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-	SetActionDeadline(Now + 0.30);
+	SetActionDeadline(Now + 0.36);
 	return true;
 }
 
@@ -1005,13 +1019,18 @@ bool UCombatStateComponent::TryStartJumpKick()
 	PrepareActionTransition();
 	ActiveTags.AddTag(AshboundTags::Action_JumpKick);
 
+	float KickDeadline = 0.52f;
 	if (FeedbackData && FeedbackData->JumpKickMontage && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
 	{
-		OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->JumpKickMontage, 1.1f);
+		const float Played = OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->JumpKickMontage, 1.0f);
+		if (Played > 0.0f)
+		{
+			KickDeadline = FMath::Clamp(Played, 0.42f, 0.72f);
+		}
 	}
 
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-	SetActionDeadline(Now + 0.35);
+	SetActionDeadline(Now + static_cast<double>(KickDeadline));
 	return true;
 }
 
@@ -1220,7 +1239,7 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 				{
 					if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
 					{
-						AnimInst->Montage_Play(ParryAnim, 1.15f);
+						AnimInst->Montage_Play(ParryAnim, 1.0f);
 					}
 				}
 			}
@@ -1382,7 +1401,7 @@ bool UCombatStateComponent::TryPlayProstheticCastAnimation()
 	}
 	if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
 	{
-		return AnimInst->Montage_Play(FeedbackData->ProstheticCastMontage, 1.35f) > 0.0f;
+		return AnimInst->Montage_Play(FeedbackData->ProstheticCastMontage, 1.0f) > 0.0f;
 	}
 	return false;
 }

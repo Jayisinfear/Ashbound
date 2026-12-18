@@ -200,7 +200,7 @@ private:
 	void ClearActionTags();
 	void ClearFallbackTraceTimers();
 	void StopAllOwnerMontages(float BlendOut = 0.08f);
-	void PrepareActionTransition();
+	void PrepareActionTransition(bool bStopMontages = true);
 	void RestoreDodgeFriction();
 	void RestoreHitstop();
 	void SetActionDeadline(double EndWorldTime);

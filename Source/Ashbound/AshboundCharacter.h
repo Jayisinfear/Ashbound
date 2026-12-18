@@ -56,6 +56,21 @@ class ASHBOUND_API AAshboundCharacter : public ACharacter, public IAshboundDange
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UStaticMeshComponent> KatanaMeshComp;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> ScabbardMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> HeadgearMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> BackGearMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> LeftPauldronComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> RightPauldronComp;
+
 protected:
 	UPROPERTY(EditAnywhere, Category = "Input")
 	TObjectPtr<UInputAction> JumpAction;
@@ -160,6 +175,11 @@ public:
 	FORCEINLINE UCombatStateComponent* GetCombatStateComponent() const { return CombatStateComp; }
 	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
 	FORCEINLINE UStaticMeshComponent* GetKatanaMeshComponent() const { return KatanaMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetScabbardMeshComponent() const { return ScabbardMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetHeadgearMeshComponent() const { return HeadgearMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetBackGearMeshComponent() const { return BackGearMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetLeftPauldronComponent() const { return LeftPauldronComp; }
+	FORCEINLINE UStaticMeshComponent* GetRightPauldronComponent() const { return RightPauldronComp; }
 
 protected:
 	void Move(const FInputActionValue& Value);
@@ -185,9 +205,13 @@ private:
 	FVector2D LastMoveInput = FVector2D::ZeroVector;
 	TWeakObjectPtr<AActor> LockedTarget;
 	float OccludedSeconds = 0.0f;
+	float ImpactFOVPunch = 0.0f;
 	bool bIsSprinting = false;
 	bool bGuardInputHeld = false;
 	bool bRestoreCameraLagNextTick = false;
+
+	UFUNCTION()
+	void HandleOwnCombatHitResolved(EResolveHitOutcome Outcome, AActor* Attacker, FVector HitLocation);
 
 	AActor* FindBestLockOnTarget(float ScreenDirBias = 0.0f) const;
 	void UpdateLockOnCamera(float DeltaSeconds);

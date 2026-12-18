@@ -46,6 +46,8 @@ void UAshboundHUDWidget::NativeConstruct()
 	ParryCueStartWorldTime = 0.0;
 	ParryCueEndWorldTime = 0.0;
 	VictoryHideWorldTime = 0.0;
+	bParryCueActive = false;
+	ParryCueAttacker.Reset();
 	BaseIncomingLabel.Reset();
 	CacheAndBindPlayer();
 }
@@ -84,6 +86,8 @@ void UAshboundHUDWidget::CacheAndBindPlayer()
 		PerilousHideWorldTime = 0.0;
 		ParryCueStartWorldTime = 0.0;
 		ParryCueEndWorldTime = 0.0;
+		bParryCueActive = false;
+		ParryCueAttacker.Reset();
 		BaseIncomingLabel.Reset();
 		if (PerilousKanjiBanner)
 		{
@@ -151,6 +155,17 @@ void UAshboundHUDWidget::HandlePerilousTelegraph(EPerilousType PerilousType, AAc
 	{
 		return;
 	}
+	if (CachedPlayer.IsValid())
+	{
+		if (const UPostureComponent* PlayerPosture = CachedPlayer->GetPostureComponent(); PlayerPosture && !PlayerPosture->IsAlive())
+		{
+			bParryCueActive = false;
+			ParryCueAttacker.Reset();
+			ParryCueStartWorldTime = 0.0;
+			ParryCueEndWorldTime = 0.0;
+			return;
+		}
+	}
 
 	FString Label;
 	switch (PerilousType)
@@ -166,6 +181,8 @@ void UAshboundHUDWidget::HandlePerilousTelegraph(EPerilousType PerilousType, AAc
 	}
 
 	BaseIncomingLabel = Label;
+	bParryCueActive = false;
+	ParryCueAttacker.Reset();
 	ParryCueStartWorldTime = 0.0;
 	ParryCueEndWorldTime = 0.0;
 	if (UTextBlock* BannerText = Cast<UTextBlock>(PerilousKanjiBanner))
@@ -179,34 +196,28 @@ void UAshboundHUDWidget::HandlePerilousTelegraph(EPerilousType PerilousType, AAc
 
 void UAshboundHUDWidget::HandleIncomingAttackTelegraph(AActor* Attacker, FName AttackId, EPerilousType PerilousType, float StartupSec)
 {
-	if (!PerilousKanjiBanner || !GetWorld() || PerilousType != EPerilousType::None)
+	if (!GetWorld() || PerilousType != EPerilousType::None)
 	{
 		return;
 	}
 
-	FString AttackDesc = TEXT("INCOMING SLASH  -  WATCH SWORD, [RMB] PARRY");
-	const FString IdStr = AttackId.ToString();
-	if (IdStr.Contains(TEXT("Delayed")))
-	{
-		AttackDesc = TEXT("DELAYED OVERHEAD  -  WAIT FOR SWING, [RMB] PARRY");
-	}
-	else if (IdStr.Contains(TEXT("Combo_2")) || IdStr.Contains(TEXT("Slash_2")))
-	{
-		AttackDesc = TEXT("FAST FOLLOW-UP  -  [RMB] PARRY");
-	}
-
+	// Diegetic Sekiro style: avoid noisy text banners on normal swings — drive the golden reticle cue cleanly instead.
 	const double Now = GetWorld()->GetTimeSeconds();
-	BaseIncomingLabel = AttackDesc;
-	ParryCueStartWorldTime = Now + FMath::Max(0.04, static_cast<double>(StartupSec) - 0.24);
-	ParryCueEndWorldTime = Now + static_cast<double>(StartupSec) + 0.08;
-	PerilousHideWorldTime = ParryCueEndWorldTime + 0.10;
-
-	if (UTextBlock* BannerText = Cast<UTextBlock>(PerilousKanjiBanner))
+	const double Startup = FMath::Max(0.0, static_cast<double>(StartupSec));
+	BaseIncomingLabel.Reset();
+	bParryCueActive = Startup > 0.03;
+	if (bParryCueActive)
 	{
-		BannerText->SetText(FText::FromString(BaseIncomingLabel));
-		BannerText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.78f, 0.30f, 1.0f)));
+		ParryCueAttacker = Attacker;
+		ParryCueStartWorldTime = Now + FMath::Max(0.0, Startup - 0.24);
+		ParryCueEndWorldTime = Now + Startup + 0.08;
 	}
-	PerilousKanjiBanner->SetVisibility(ESlateVisibility::HitTestInvisible);
+	else
+	{
+		ParryCueAttacker.Reset();
+		ParryCueStartWorldTime = 0.0;
+		ParryCueEndWorldTime = 0.0;
+	}
 }
 
 void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
@@ -221,17 +232,6 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		{
 			PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed);
 			BaseIncomingLabel.Reset();
-		}
-		else if (ParryCueEndWorldTime > ParryCueStartWorldTime)
-		{
-			if (UTextBlock* BannerText = Cast<UTextBlock>(PerilousKanjiBanner))
-			{
-				if (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime)
-				{
-					BannerText->SetText(FText::FromString(TEXT("PARRY NOW!  [RMB]")));
-					BannerText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.86f, 0.18f, 1.0f)));
-				}
-			}
 		}
 	}
 	if (VictoryBannerText && VictoryBannerText->GetVisibility() != ESlateVisibility::Collapsed && GetWorld() && GetWorld()->GetTimeSeconds() >= VictoryHideWorldTime)
@@ -251,7 +251,11 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		}
 		if (PlayerPostureBar && PlayerPosture->MaxPosture > 0.0f)
 		{
-			PlayerPostureBar->SetPercent(FMath::Clamp(PlayerPosture->GetPosture() / PlayerPosture->MaxPosture, 0.0f, 1.0f));
+			const float Pct = FMath::Clamp(PlayerPosture->GetPosture() / PlayerPosture->MaxPosture, 0.0f, 1.0f);
+			PlayerPostureBar->SetPercent(Pct);
+			const float Pulse = (Pct >= 0.72f) ? (0.85f + 0.15f * FMath::Sin(static_cast<float>(Now) * 14.0f)) : 1.0f;
+			const FLinearColor BarCol = FMath::Lerp(FLinearColor(0.95f, 0.68f, 0.14f, 1.0f), FLinearColor(1.0f, 0.14f, 0.08f, 1.0f), FMath::Pow(Pct, 1.4f)) * FLinearColor(Pulse, Pulse, Pulse, 1.0f);
+			PlayerPostureBar->SetFillColorAndOpacity(BarCol);
 		}
 		if (GourdCountText)
 		{
@@ -303,7 +307,11 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		TargetPostureBar->SetVisibility(bHasTarget ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 		if (bHasTarget && TargetPosture->MaxPosture > 0.0f)
 		{
-			TargetPostureBar->SetPercent(FMath::Clamp(TargetPosture->GetPosture() / TargetPosture->MaxPosture, 0.0f, 1.0f));
+			const float TPct = FMath::Clamp(TargetPosture->GetPosture() / TargetPosture->MaxPosture, 0.0f, 1.0f);
+			TargetPostureBar->SetPercent(TPct);
+			const float TPulse = (TPct >= 0.72f) ? (0.85f + 0.15f * FMath::Sin(static_cast<float>(Now) * 14.0f)) : 1.0f;
+			const FLinearColor TBarCol = FMath::Lerp(FLinearColor(0.95f, 0.68f, 0.14f, 1.0f), FLinearColor(1.0f, 0.14f, 0.08f, 1.0f), FMath::Pow(TPct, 1.4f)) * FLinearColor(TPulse, TPulse, TPulse, 1.0f);
+			TargetPostureBar->SetFillColorAndOpacity(TBarCol);
 		}
 	}
 	if (TargetDeathblowPipsText)
@@ -319,7 +327,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				{
 					Pips += TEXT(" ");
 				}
-				Pips += TEXT("[*]");
+				Pips += TEXT("\u25CF");
 			}
 			TargetDeathblowPipsText->SetText(FText::FromString(Pips.IsEmpty() ? TEXT("0") : Pips));
 		}
@@ -377,7 +385,12 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				CanvasSlot->SetPosition(ScreenPos / DPIScale);
 			}
 			const bool bBroken = LockedPosture->IsPostureBroken();
-			const bool bParryFlash = (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime);
+			const bool bParryFlash = bPlayerAliveHUD && bParryCueActive && (!ParryCueAttacker.IsValid() || ParryCueAttacker.Get() == Locked) && (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime);
+			if (bParryCueActive && Now > ParryCueEndWorldTime)
+			{
+				bParryCueActive = false;
+				ParryCueAttacker.Reset();
+			}
 			const FString ReticleStr = bBroken ? TEXT("[DEATHBLOW]") : (bParryFlash ? TEXT("(PARRY)") : TEXT("(+)"));
 			const FLinearColor ReticleCol = bBroken
 				? FLinearColor(0.98f, 0.14f, 0.12f, 1.0f)

@@ -75,13 +75,47 @@ AAshboundCharacter::AAshboundCharacter()
 	KatanaMeshComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("KatanaMeshComp"));
 	KatanaMeshComp->SetupAttachment(GetMesh(), TEXT("weapon_base"));
 	KatanaMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	auto MakeGearComp = [&](const TCHAR* Name, FName SocketName) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* Comp = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+		Comp->SetupAttachment(GetMesh(), SocketName);
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		return Comp;
+	};
+	ScabbardMeshComp = MakeGearComp(TEXT("ScabbardMeshComp"), TEXT("pelvis"));
+	HeadgearMeshComp = MakeGearComp(TEXT("HeadgearMeshComp"), TEXT("head"));
+	BackGearMeshComp = MakeGearComp(TEXT("BackGearMeshComp"), TEXT("spine_03"));
+	LeftPauldronComp = MakeGearComp(TEXT("LeftPauldronComp"), TEXT("upperarm_l"));
+	RightPauldronComp = MakeGearComp(TEXT("RightPauldronComp"), TEXT("upperarm_r"));
 }
 
 void AAshboundCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 	GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+	if (CombatStateComp)
+	{
+		CombatStateComp->OnCombatHitResolved.AddUniqueDynamic(this, &AAshboundCharacter::HandleOwnCombatHitResolved);
+	}
 	ValidateInputBindings();
+}
+
+void AAshboundCharacter::HandleOwnCombatHitResolved(EResolveHitOutcome Outcome, AActor* Attacker, FVector HitLocation)
+{
+	if (Outcome == EResolveHitOutcome::Deflected)
+	{
+		ImpactFOVPunch = -5.5f;
+	}
+	else if (Outcome == EResolveHitOutcome::MikiriCountered || Outcome == EResolveHitOutcome::JumpKickCountered)
+	{
+		ImpactFOVPunch = -8.5f;
+	}
+	else if (Outcome == EResolveHitOutcome::Hit)
+	{
+		ImpactFOVPunch = 3.5f;
+	}
 }
 
 void AAshboundCharacter::ValidateInputBindings() const
@@ -146,8 +180,9 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	}
 	if (FollowCamera)
 	{
-		const float TargetFOV = LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f);
-		FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 8.0f));
+		ImpactFOVPunch = FMath::FInterpTo(ImpactFOVPunch, 0.0f, DeltaSeconds, 11.0f);
+		const float TargetFOV = (LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f)) + ImpactFOVPunch;
+		FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 10.0f));
 	}
 }
 

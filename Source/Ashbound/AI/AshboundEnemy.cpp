@@ -40,6 +40,20 @@ AAshboundEnemy::AAshboundEnemy()
 	KatanaMeshComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("KatanaMeshComp"));
 	KatanaMeshComp->SetupAttachment(GetMesh(), TEXT("weapon_base"));
 	KatanaMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	auto MakeGearComp = [&](const TCHAR* Name, FName SocketName) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* Comp = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+		Comp->SetupAttachment(GetMesh(), SocketName);
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		return Comp;
+	};
+	ScabbardMeshComp = MakeGearComp(TEXT("ScabbardMeshComp"), TEXT("pelvis"));
+	HeadgearMeshComp = MakeGearComp(TEXT("HeadgearMeshComp"), TEXT("head"));
+	BackGearMeshComp = MakeGearComp(TEXT("BackGearMeshComp"), TEXT("spine_03"));
+	LeftPauldronComp = MakeGearComp(TEXT("LeftPauldronComp"), TEXT("upperarm_l"));
+	RightPauldronComp = MakeGearComp(TEXT("RightPauldronComp"), TEXT("upperarm_r"));
 }
 
 void AAshboundEnemy::BeginPlay()
