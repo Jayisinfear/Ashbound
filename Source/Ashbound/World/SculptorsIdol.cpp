@@ -57,9 +57,16 @@ ASculptorsIdol::ASculptorsIdol()
 	EmberLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("EmberLight"));
 	EmberLight->SetupAttachment(RootComponent);
 	EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, 145.0f));
-	EmberLight->SetLightColor(FColor(255, 135, 45));
-	EmberLight->SetIntensity(3200.0f);
+	EmberLight->SetLightColor(FLinearColor(1.0f, 0.56f, 0.22f, 1.0f));
+	EmberLight->SetIntensityUnits(ELightUnits::Unitless);
+	EmberLight->bUseInverseSquaredFalloff = false;
+	EmberLight->LightFalloffExponent = 2.6f;
+	EmberLight->SetIntensity(2.2f);
 	EmberLight->SetAttenuationRadius(520.0f);
+	EmberLight->SetSourceRadius(42.0f);
+	EmberLight->SetSoftSourceRadius(64.0f);
+	EmberLight->SetSpecularScale(0.24f);
+	EmberLight->SetCastShadows(false);
 }
 
 void ASculptorsIdol::RestAtIdol(AAshboundCharacter* PlayerChar)

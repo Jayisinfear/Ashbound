@@ -60,6 +60,9 @@ class ASHBOUND_API AAshboundCharacter : public ACharacter, public IAshboundDange
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UStaticMeshComponent> WarHammerMeshComp;
 
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> BattleAxeMeshComp;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UStaticMeshComponent> ScabbardMeshComp;
 
@@ -185,10 +188,18 @@ public:
 	EPlayerWeaponType GetEquippedWeapon() const;
 
 	UFUNCTION(BlueprintCallable, Category = "Inventory")
+	void EquipArmor(EPlayerArmorType NewArmor, bool bPlayAudio = true);
+
+	UFUNCTION(BlueprintPure, Category = "Inventory")
+	EPlayerArmorType GetEquippedArmor() const { return EquippedArmor; }
+
+	UFUNCTION(BlueprintCallable, Category = "Inventory")
 	void SetInventoryOpen(bool bOpen);
 
 	UFUNCTION(BlueprintPure, Category = "Inventory")
 	bool IsInventoryOpen() const { return bInventoryOpen; }
+
+	FORCEINLINE UStaticMeshComponent* GetBattleAxeMeshComponent() const { return BattleAxeMeshComp; }
 
 	FORCEINLINE USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
 	FORCEINLINE UCameraComponent* GetFollowCamera() const { return FollowCamera; }
@@ -233,6 +244,10 @@ private:
 	bool bGuardInputHeld = false;
 	bool bChargingHeavy = false;
 	bool bInventoryOpen = false;
+	EPlayerArmorType EquippedArmor = EPlayerArmorType::KnightPlate;
+	float BaseMaxHealth = 120.0f;
+	float BaseStaminaRegen = 36.0f;
+	float FootstepTimer = 0.0f;
 	double HeavyChargeStartWorldTime = 0.0;
 	bool bRestoreCameraLagNextTick = false;
 	bool bDeathblowCameraActive = false;

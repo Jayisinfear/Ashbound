@@ -5,24 +5,24 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Combat/AshboundCombatTypes.h"
 #include "AshboundPlayerController.generated.h"
 
 class UInputMappingContext;
 class UUserWidget;
 class UAshboundHUDWidget;
 class UAshboundInventoryWidget;
+class UAshboundMenuWidget;
+class ASculptorsIdol;
+class UAudioComponent;
+class UAshboundSaveGame;
 
-/**
- *  Basic PlayerController class for a third person game
- *  Manages input mappings
- */
 UCLASS(abstract)
 class AAshboundPlayerController : public APlayerController
 {
 	GENERATED_BODY()
-	
+
 public:
-	/** Player HUD widget class to spawn automatically on BeginPlay */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
 	TSubclassOf<UAshboundHUDWidget> HUDWidgetClass;
 
@@ -35,20 +35,43 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Inventory")
 	bool IsInventoryOpen() const { return bInventoryVisible; }
 
+	UFUNCTION(BlueprintCallable, Category = "Menu")
+	void OpenGraceMenu(ASculptorsIdol* Idol);
+
+	UFUNCTION(BlueprintCallable, Category = "Menu")
+	void OpenPauseMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "Menu")
+	void CloseMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "Audio")
+	void StartBossMusic();
+
+	UFUNCTION(BlueprintCallable, Category = "Audio")
+	void StopBossMusic();
+
+	UFUNCTION(BlueprintCallable, Category = "Save")
+	void SavePlayerProgress();
+
+	UFUNCTION(BlueprintCallable, Category = "Save")
+	void MarkBossDefeatedAndSave();
+
+	UFUNCTION(BlueprintCallable, Category = "Settings")
+	void ApplyAudioSettings(float InMaster, float InSFX, float InAmb, float InMusic);
+
+	UFUNCTION(BlueprintCallable, Category = "Settings")
+	void ApplyGraphicsPreset(int32 PresetIndex);
+
 protected:
-	/** Input Mapping Contexts */
-	UPROPERTY(EditAnywhere, Category ="Input|Input Mappings")
+	UPROPERTY(EditAnywhere, Category = "Input|Input Mappings")
 	TArray<UInputMappingContext*> DefaultMappingContexts;
 
-	/** Input Mapping Contexts */
-	UPROPERTY(EditAnywhere, Category="Input|Input Mappings")
+	UPROPERTY(EditAnywhere, Category = "Input|Input Mappings")
 	TArray<UInputMappingContext*> MobileExcludedMappingContexts;
 
-	/** Mobile controls widget to spawn */
-	UPROPERTY(EditAnywhere, Category="Input|Touch Controls")
+	UPROPERTY(EditAnywhere, Category = "Input|Touch Controls")
 	TSubclassOf<UUserWidget> MobileControlsWidgetClass;
 
-	/** Pointer to the mobile controls widget */
 	UPROPERTY()
 	TObjectPtr<UUserWidget> MobileControlsWidget;
 
@@ -58,25 +81,59 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<UAshboundInventoryWidget> ActiveInventoryWidget;
 
-	bool bInventoryVisible = false;
+	UPROPERTY(Transient)
+	TObjectPtr<UAshboundMenuWidget> ActiveMenuWidget;
 
-	void PlayInventoryToggleSound();
-	void HandleEscapePressed();
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> AmbWindComp;
 
-	/** If true, the player will use UMG touch controls even if not playing on mobile platforms */
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> AmbFireComp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> BossMusicBaseComp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> BossMusicPercComp;
+
+	UPROPERTY(Transient)
+	TWeakObjectPtr<ASculptorsIdol> ActiveGraceIdol;
+
 	UPROPERTY(EditAnywhere, Config, Category = "Input|Touch Controls")
 	bool bForceTouchControls = false;
 
-	/** Gameplay initialization */
+	bool bInventoryVisible = false;
+	bool bMenuVisible = false;
+	bool bBossMusicActive = false;
+	bool bBossDefeatedSaved = false;
+	bool bSaveLoaded = false;
+	EPlayerWeaponType LoadedWeapon = EPlayerWeaponType::Sword;
+	EPlayerArmorType LoadedArmor = EPlayerArmorType::KnightPlate;
+
+	float MasterVolume = 1.0f;
+	float SFXVolume = 1.0f;
+	float AmbienceVolume = 0.70f;
+	float MusicVolume = 0.65f;
+	int32 GraphicsPreset = 1;
+
+	FTimerHandle CrowAmbTimerHandle;
+
 	virtual void BeginPlay() override;
-
-	/** Input mapping context setup */
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void SetupInputComponent() override;
-
-	/** Close inventory cleanly on pawn unpossess so input mode/cursor never get stuck */
+	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
-
-	/** Returns true if the player should use UMG touch controls */
 	bool ShouldUseTouchControls() const;
 
+private:
+	void LoadPlayerSave();
+	void StartAmbientAudio();
+	void PlayRandomCrowCall();
+	void PlayUIToggleSound(bool bOpening);
+	void HandleEscapePressed();
+	void HandleMenuRestAtGrace();
+	void HandleMenuOpenInventory();
+	void HandleMenuQuit();
+	void UpdatePlayerInputBlock();
+	void ApplyUIMode(UUserWidget* FocusWidget, bool bShowCursor);
 };

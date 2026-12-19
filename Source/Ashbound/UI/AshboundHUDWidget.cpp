@@ -8,9 +8,12 @@
 #include "Combat/PostureComponent.h"
 #include "Components/ProstheticComponent.h"
 #include "Components/GrappleComponent.h"
+#include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/Border.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
+#include "Blueprint/WidgetTree.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -49,6 +52,54 @@ void UAshboundHUDWidget::NativeConstruct()
 	bParryCueActive = false;
 	ParryCueAttacker.Reset();
 	BaseIncomingLabel.Reset();
+
+	// Inject Elden Ring-style delayed white/amber "ghost damage trail" bars right behind Player & Boss HP bars!
+	auto SpawnTrailBehind = [this](UProgressBar* PrimaryBar, const TCHAR* Name) -> UProgressBar*
+	{
+		if (!PrimaryBar || !WidgetTree)
+		{
+			return nullptr;
+		}
+		UCanvasPanel* ParentCanvas = Cast<UCanvasPanel>(PrimaryBar->GetParent());
+		UCanvasPanelSlot* SrcSlot = Cast<UCanvasPanelSlot>(PrimaryBar->Slot);
+		if (!ParentCanvas || !SrcSlot)
+		{
+			return nullptr;
+		}
+		UProgressBar* Trail = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), Name);
+		Trail->SetPercent(1.0f);
+		Trail->SetFillColorAndOpacity(FLinearColor(0.95f, 0.85f, 0.62f, 0.88f));
+		Trail->SetVisibility(PrimaryBar->GetVisibility());
+		if (UCanvasPanelSlot* TrailSlot = ParentCanvas->AddChildToCanvas(Trail))
+		{
+			TrailSlot->SetLayout(SrcSlot->GetLayout());
+			TrailSlot->SetZOrder(SrcSlot->GetZOrder() - 1);
+		}
+		return Trail;
+	};
+	if (!PlayerDamageTrailBar)
+	{
+		PlayerDamageTrailBar = SpawnTrailBehind(PlayerHealthBar, TEXT("PlayerDamageTrailBar"));
+	}
+	if (!TargetDamageTrailBar)
+	{
+		TargetDamageTrailBar = SpawnTrailBehind(TargetHealthBar, TEXT("TargetDamageTrailBar"));
+	}
+	if (!ScreenFadeOverlay && WidgetTree)
+	{
+		if (UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(WidgetTree->RootWidget))
+		{
+			ScreenFadeOverlay = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ScreenFadeOverlay"));
+			ScreenFadeOverlay->SetBrushColor(FLinearColor(0.08f, 0.01f, 0.01f, 0.0f));
+			ScreenFadeOverlay->SetVisibility(ESlateVisibility::HitTestInvisible);
+			if (UCanvasPanelSlot* FadeSlot = RootCanvas->AddChildToCanvas(ScreenFadeOverlay))
+			{
+				FadeSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+				FadeSlot->SetOffsets(FMargin(0.0f));
+				FadeSlot->SetZOrder(5);
+			}
+		}
+	}
 	CacheAndBindPlayer();
 }
 
@@ -254,7 +305,20 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	{
 		if (PlayerHealthBar && PlayerPosture->MaxHealth > 0.0f)
 		{
-			PlayerHealthBar->SetPercent(FMath::Clamp(PlayerPosture->GetHealth() / PlayerPosture->MaxHealth, 0.0f, 1.0f));
+			const float Pct = FMath::Clamp(PlayerPosture->GetHealth() / PlayerPosture->MaxHealth, 0.0f, 1.0f);
+			PlayerHealthBar->SetPercent(Pct);
+			if (Pct > PlayerTrailPercent) { PlayerTrailPercent = Pct; }
+			else { PlayerTrailPercent = FMath::FInterpTo(PlayerTrailPercent, Pct, InDeltaTime, 1.6f); }
+			if (PlayerDamageTrailBar) { PlayerDamageTrailBar->SetPercent(PlayerTrailPercent); }
+		}
+		if (ScreenFadeOverlay)
+		{
+			const bool bDeadFade = !PlayerPosture->IsAlive();
+			const bool bVictoryFade = VictoryBannerText && VictoryBannerText->GetVisibility() != ESlateVisibility::Collapsed;
+			const float TargetAlpha = bDeadFade ? 0.42f : (bVictoryFade ? 0.18f : 0.0f);
+			ScreenFadeAlpha = FMath::FInterpTo(ScreenFadeAlpha, TargetAlpha, InDeltaTime, 2.2f);
+			const FLinearColor Tint = bVictoryFade ? FLinearColor(0.28f, 0.22f, 0.06f, ScreenFadeAlpha) : FLinearColor(0.14f, 0.01f, 0.01f, ScreenFadeAlpha);
+			ScreenFadeOverlay->SetBrushColor(Tint);
 		}
 		if (PlayerPostureBar && PlayerPosture->MaxPosture > 0.0f)
 		{
@@ -304,10 +368,24 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 
 	if (ControlsLegendText)
 	{
-		const TCHAR* WeaponName = (CachedPlayer->GetEquippedWeapon() == EPlayerWeaponType::WarHammer) ? TEXT("War Hammer") : TEXT("Blade");
+		const TCHAR* WeaponName = TEXT("Blade");
+		switch (CachedPlayer->GetEquippedWeapon())
+		{
+		case EPlayerWeaponType::WarHammer: WeaponName = TEXT("Hammer"); break;
+		case EPlayerWeaponType::BattleAxe: WeaponName = TEXT("Axe"); break;
+		default: break;
+		}
+		const TCHAR* ArmorName = TEXT("Knight");
+		switch (CachedPlayer->GetEquippedArmor())
+		{
+		case EPlayerArmorType::Dragonlord: ArmorName = TEXT("Dragonlord"); break;
+		case EPlayerArmorType::Novaborn:   ArmorName = TEXT("Novaborn"); break;
+		case EPlayerArmorType::WhiteTiger: ArmorName = TEXT("White Tiger"); break;
+		default: break;
+		}
 		ControlsLegendText->SetText(FText::FromString(FString::Printf(
-			TEXT("[%s]  |  WASD Move | LMB Light | RMB Heavy/Charge | Shift Roll | Space Jump | R Flask | Q Lock-On | E Grace | I Inventory"),
-			WeaponName)));
+			TEXT("[%s | %s]  WASD Move | LMB Light | RMB Heavy/Charge | Shift Roll | Space Jump | R Flask | Q Lock | E Grace | I Inv | Esc Menu"),
+			WeaponName, ArmorName)));
 	}
 	const UPostureComponent* PlayerPostureCheck = CachedPlayer->GetPostureComponent();
 	const bool bPlayerAliveHUD = !PlayerPostureCheck || PlayerPostureCheck->IsAlive();
@@ -322,9 +400,17 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	if (TargetHealthBar)
 	{
 		TargetHealthBar->SetVisibility(bHasTarget ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		if (TargetDamageTrailBar)
+		{
+			TargetDamageTrailBar->SetVisibility(bHasTarget ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		}
 		if (bHasTarget && TargetPosture->MaxHealth > 0.0f)
 		{
-			TargetHealthBar->SetPercent(FMath::Clamp(TargetPosture->GetHealth() / TargetPosture->MaxHealth, 0.0f, 1.0f));
+			const float TPct = FMath::Clamp(TargetPosture->GetHealth() / TargetPosture->MaxHealth, 0.0f, 1.0f);
+			TargetHealthBar->SetPercent(TPct);
+			if (TPct > TargetTrailPercent) { TargetTrailPercent = TPct; }
+			else { TargetTrailPercent = FMath::FInterpTo(TargetTrailPercent, TPct, InDeltaTime, 1.4f); }
+			if (TargetDamageTrailBar) { TargetDamageTrailBar->SetPercent(TargetTrailPercent); }
 		}
 	}
 	if (TargetPostureBar)

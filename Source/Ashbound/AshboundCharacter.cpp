@@ -22,6 +22,7 @@
 #include "Components/GrappleComponent.h"
 #include "World/SculptorsIdol.h"
 #include "AI/AshboundEnemy.h"
+#include "AshboundPlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -84,6 +85,13 @@ AAshboundCharacter::AAshboundCharacter()
 	WarHammerMeshComp->SetHiddenInGame(true, true);
 	WarHammerMeshComp->SetVisibility(false, true);
 
+	BattleAxeMeshComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BattleAxeMeshComp"));
+	BattleAxeMeshComp->SetupAttachment(GetMesh(), TEXT("FX_Sword_Bottom"));
+	BattleAxeMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	BattleAxeMeshComp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	BattleAxeMeshComp->SetHiddenInGame(true, true);
+	BattleAxeMeshComp->SetVisibility(false, true);
+
 	auto MakeGearComp = [&](const TCHAR* Name, FName SocketName) -> UStaticMeshComponent*
 	{
 		UStaticMeshComponent* Comp = CreateDefaultSubobject<UStaticMeshComponent>(Name);
@@ -114,6 +122,11 @@ void AAshboundCharacter::BeginPlay()
 	{
 		CombatStateComp->OnCombatHitResolved.AddUniqueDynamic(this, &AAshboundCharacter::HandleOwnCombatHitResolved);
 	}
+	if (PostureComp)
+	{
+		BaseMaxHealth = PostureComp->MaxHealth;
+		BaseStaminaRegen = PostureComp->StaminaRegenPerSec;
+	}
 	if (WarHammerMeshComp)
 	{
 		if (GetMesh() && GetMesh()->DoesSocketExist(TEXT("FX_Sword_Bottom")))
@@ -128,7 +141,22 @@ void AAshboundCharacter::BeginPlay()
 			}
 		}
 	}
-	EquipWeapon(EPlayerWeaponType::Sword, /*bPlayAudio=*/false);
+	if (BattleAxeMeshComp)
+	{
+		if (GetMesh() && GetMesh()->DoesSocketExist(TEXT("FX_Sword_Bottom")))
+		{
+			BattleAxeMeshComp->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("FX_Sword_Bottom"));
+		}
+		if (!BattleAxeMeshComp->GetStaticMesh())
+		{
+			if (UStaticMesh* AxeSM = Cast<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Ashbound/Meshes/SM_AshboundBattleAxe.SM_AshboundBattleAxe")).TryLoad()))
+			{
+				BattleAxeMeshComp->SetStaticMesh(AxeSM);
+			}
+		}
+	}
+	EquipArmor(EquippedArmor, /*bPlayAudio=*/false);
+	EquipWeapon(GetEquippedWeapon(), /*bPlayAudio=*/false);
 	ValidateInputBindings();
 }
 
@@ -342,6 +370,33 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 		CombatStateComp->TryResumeHeldGuard();
 	}
 	UpdateDeathblowCutsceneCamera(RealDelta);
+	// Crisp procedural footstep SFX synchronized with ground velocity (zero montage edits required!)
+	if (!bIsDead && !bInventoryOpen && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->FootstepSFX)
+	{
+		if (const UCharacterMovementComponent* MoveComp = GetCharacterMovement(); MoveComp && !MoveComp->IsFalling())
+		{
+			const float Speed2D = GetVelocity().Size2D();
+			if (Speed2D > 85.0f && !CombatStateComp->HasTag(AshboundTags::Action_Dodging))
+			{
+				const float StepInterval = (Speed2D > 580.0f) ? 0.27f : 0.41f;
+				FootstepTimer += DeltaSeconds;
+				if (FootstepTimer >= StepInterval)
+				{
+					FootstepTimer = 0.0f;
+					UGameplayStatics::PlaySoundAtLocation(
+						GetWorld(),
+						CombatStateComp->FeedbackData->FootstepSFX,
+						GetActorLocation() - FVector(0.0f, 0.0f, 92.0f),
+						0.36f * CombatStateComp->SFXVolumeScale,
+						FMath::FRandRange(0.88f, 1.12f));
+				}
+			}
+			else
+			{
+				FootstepTimer = 0.18f;
+			}
+		}
+	}
 	if (!bDeathblowCameraActive)
 	{
 		UpdateLockOnCamera(DeltaSeconds);
@@ -479,9 +534,11 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 	}
 
 	const bool bUseHammer = (NewWeapon == EPlayerWeaponType::WarHammer);
+	const bool bUseAxe = (NewWeapon == EPlayerWeaponType::BattleAxe);
+	const bool bHideNativeSword = (bUseHammer || bUseAxe);
 	if (GetMesh())
 	{
-		if (bUseHammer)
+		if (bHideNativeSword)
 		{
 			GetMesh()->HideBoneByName(TEXT("sword_bottom"), PBO_None);
 		}
@@ -501,19 +558,113 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 			WarHammerMeshComp->SetRelativeRotation(FRotator(0.0f, 0.0f, 0.0f));
 		}
 	}
+	if (BattleAxeMeshComp)
+	{
+		BattleAxeMeshComp->SetHiddenInGame(!bUseAxe, true);
+		BattleAxeMeshComp->SetVisibility(bUseAxe, true);
+		if (bUseAxe && GetMesh() && GetMesh()->DoesSocketExist(TEXT("FX_Sword_Bottom")))
+		{
+			BattleAxeMeshComp->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("FX_Sword_Bottom"));
+			BattleAxeMeshComp->SetRelativeLocation(FVector(0.0f, 0.0f, -10.0f));
+			BattleAxeMeshComp->SetRelativeRotation(FRotator(0.0f, 0.0f, 0.0f));
+		}
+	}
 	if (WeaponTraceComp)
 	{
-		WeaponTraceComp->FallbackBladeLength = bUseHammer ? 138.0f : 120.0f;
+		WeaponTraceComp->FallbackBladeLength = bUseHammer ? 138.0f : (bUseAxe ? 130.0f : 120.0f);
 	}
 
 	if (bPlayAudio && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData)
 	{
-		USoundBase* EquipSFX = bUseHammer
+		USoundBase* EquipSFX = bHideNativeSword
 			? (CombatStateComp->FeedbackData->UIEquipHammerSFX ? CombatStateComp->FeedbackData->UIEquipHammerSFX.Get() : CombatStateComp->FeedbackData->UIEquipSFX.Get())
 			: CombatStateComp->FeedbackData->UIEquipSFX.Get();
 		if (EquipSFX)
 		{
-			UGameplayStatics::PlaySound2D(GetWorld(), EquipSFX, 0.90f, 1.0f);
+			UGameplayStatics::PlaySound2D(GetWorld(), EquipSFX, 0.90f * CombatStateComp->SFXVolumeScale, bUseAxe ? 1.12f : 1.0f);
+		}
+	}
+}
+
+void AAshboundCharacter::EquipArmor(EPlayerArmorType NewArmor, bool bPlayAudio)
+{
+	EquippedArmor = NewArmor;
+	const TCHAR* MeshPath = TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Meshes/Greystone.Greystone");
+	float DmgTakenMult = 1.0f;
+	float PostureTakenMult = 1.0f;
+	float RollSpeedMult = 1.0f;
+	float BonusHP = 0.0f;
+	float StamRegenMult = 1.0f;
+
+	switch (NewArmor)
+	{
+	case EPlayerArmorType::Dragonlord:
+		MeshPath = TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Dragonlord/Meshes/Greystone_Dragonlord.Greystone_Dragonlord");
+		DmgTakenMult = 0.72f;
+		PostureTakenMult = 0.75f;
+		RollSpeedMult = 0.90f;
+		BonusHP = 35.0f;
+		StamRegenMult = 0.92f;
+		break;
+	case EPlayerArmorType::Novaborn:
+		MeshPath = TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Novaborn/Meshes/Greystone_Novaborn.Greystone_Novaborn");
+		DmgTakenMult = 1.08f;
+		PostureTakenMult = 1.05f;
+		RollSpeedMult = 1.14f;
+		BonusHP = 10.0f;
+		StamRegenMult = 1.25f;
+		break;
+	case EPlayerArmorType::WhiteTiger:
+		MeshPath = TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/WhiteTiger/Meshes/Greystone_WhiteTiger.Greystone_WhiteTiger");
+		DmgTakenMult = 0.85f;
+		PostureTakenMult = 0.88f;
+		RollSpeedMult = 1.04f;
+		BonusHP = 20.0f;
+		StamRegenMult = 1.08f;
+		break;
+	default:
+		break;
+	}
+
+	if (GetMesh())
+	{
+		if (USkeletalMesh* SkinMesh = Cast<USkeletalMesh>(FSoftObjectPath(MeshPath).TryLoad()))
+		{
+			UClass* PrevAnimClass = GetMesh()->GetAnimClass();
+			GetMesh()->SetSkeletalMeshAsset(SkinMesh);
+			GetMesh()->EmptyOverrideMaterials();
+			if (PrevAnimClass)
+			{
+				GetMesh()->SetAnimInstanceClass(PrevAnimClass);
+			}
+		}
+		// Re-apply weapon bone hiding & socket attachment after swapping skeletal mesh!
+		EquipWeapon(GetEquippedWeapon(), /*bPlayAudio=*/false);
+	}
+	if (CombatStateComp)
+	{
+		CombatStateComp->SetArmorMultipliers(DmgTakenMult, PostureTakenMult, RollSpeedMult);
+	}
+	if (PostureComp)
+	{
+		const float OldMax = FMath::Max(1.0f, PostureComp->MaxHealth);
+		const float Pct = FMath::Clamp(PostureComp->GetHealth() / OldMax, 0.0f, 1.0f);
+		PostureComp->MaxHealth = BaseMaxHealth + BonusHP;
+		PostureComp->StaminaRegenPerSec = BaseStaminaRegen * StamRegenMult;
+		if (PostureComp->IsAlive() && Pct > 0.99f && BonusHP > 0.0f)
+		{
+			PostureComp->ApplyHealAmount(BonusHP);
+		}
+		PostureComp->ClampHealthToMax();
+	}
+	if (bPlayAudio && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData)
+	{
+		USoundBase* ArmorSFX = CombatStateComp->FeedbackData->UIEquipHammerSFX
+			? CombatStateComp->FeedbackData->UIEquipHammerSFX.Get()
+			: CombatStateComp->FeedbackData->UIEquipSFX.Get();
+		if (ArmorSFX)
+		{
+			UGameplayStatics::PlaySound2D(GetWorld(), ArmorSFX, 0.78f * CombatStateComp->SFXVolumeScale, 1.18f);
 		}
 	}
 }
@@ -873,7 +1024,14 @@ void AAshboundCharacter::OnInteractPressed()
 		{
 			if (FVector::Dist(GetActorLocation(), Idol->GetActorLocation()) <= Idol->InteractionRadius)
 			{
-				Idol->RestAtIdol(this);
+				if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetController()))
+				{
+					PC->OpenGraceMenu(Idol);
+				}
+				else
+				{
+					Idol->RestAtIdol(this);
+				}
 				break;
 			}
 		}

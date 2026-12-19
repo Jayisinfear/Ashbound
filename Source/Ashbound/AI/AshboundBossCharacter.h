@@ -29,6 +29,9 @@ public:
 	FOnBossPhaseChanged OnBossPhaseChanged;
 
 private:
+	UPROPERTY(Transient)
+	TObjectPtr<class UParticleSystemComponent> Phase2AuraComp;
+
 	FVector InitialMeshRelLocation = FVector(0.0f, 0.0f, -104.0f);
 	FRotator InitialMeshRelRotation = FRotator(0.0f, -90.0f, 0.0f);
 	bool bCapturedInitialMeshTransform = false;

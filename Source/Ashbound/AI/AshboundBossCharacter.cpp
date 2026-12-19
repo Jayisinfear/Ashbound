@@ -7,6 +7,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/AnimInstance.h"
 #include "NiagaraFunctionLibrary.h"
+#include "Particles/ParticleSystem.h"
+#include "Particles/ParticleSystemComponent.h"
 #include "Kismet/GameplayStatics.h"
 
 AAshboundBossCharacter::AAshboundBossCharacter()
@@ -72,6 +74,10 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 	bBossDeathAnimPaused = false;
 	bBossDeathSettleBurstDone = false;
 	BossDeathElapsed = 0.0f;
+	if (Phase2AuraComp)
+	{
+		Phase2AuraComp->DeactivateSystem();
+	}
 
 	if (USkeletalMeshComponent* SkelMesh = GetMesh())
 	{
@@ -165,6 +171,10 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 	bBossDeathAnimPaused = false;
 	bBossDeathSettleBurstDone = false;
 	BossDeathElapsed = 0.0f;
+	if (Phase2AuraComp)
+	{
+		Phase2AuraComp->DeactivateSystem();
+	}
 
 	if (USkeletalMeshComponent* SkelMesh = GetMesh())
 	{
@@ -187,6 +197,40 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 	{
 		CombatAIComp->SetPhase(2);
 		CombatAIComp->DecisionIntervalSec = 0.26f;
+		// Phase 2 dramatic visual & audio escalation: swirling soul aura + burst + menacing roar!
+		if (CombatStateComp && CombatStateComp->FeedbackData && GetMesh())
+		{
+			if (CombatStateComp->FeedbackData->BossPhase2AuraFX && !Phase2AuraComp)
+			{
+				Phase2AuraComp = UGameplayStatics::SpawnEmitterAttached(
+					CombatStateComp->FeedbackData->BossPhase2AuraFX,
+					GetMesh(),
+					TEXT("pelvis"),
+					FVector::ZeroVector,
+					FRotator::ZeroRotator,
+					EAttachLocation::SnapToTarget,
+					/*bAutoDestroy=*/false);
+			}
+			if (Phase2AuraComp)
+			{
+				Phase2AuraComp->ActivateSystem(true);
+			}
+			if (GetWorld())
+			{
+				if (CombatStateComp->FeedbackData->AshEmbersFX)
+				{
+					UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersFX, GetActorLocation() + FVector(0.0f, 0.0f, 40.0f), FRotator::ZeroRotator, FVector(1.5f), true);
+				}
+				if (CombatStateComp->FeedbackData->BossDeathSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossDeathSFX, GetActorLocation(), 0.95f * CombatStateComp->SFXVolumeScale, 1.32f);
+				}
+				if (APlayerController* PC = GetWorld()->GetFirstPlayerController(); PC && CombatStateComp->FeedbackData->HeavyHitCameraShake)
+				{
+					PC->ClientStartCameraShake(CombatStateComp->FeedbackData->HeavyHitCameraShake, 1.5f);
+				}
+			}
+		}
 		OnBossPhaseChanged.Broadcast(2);
 	}
 }

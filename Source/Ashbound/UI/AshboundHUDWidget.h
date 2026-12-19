@@ -72,6 +72,18 @@ private:
 	TWeakObjectPtr<ABossArenaGate> CachedArenaGate;
 	TWeakObjectPtr<AActor> BoundBossActor;
 	TWeakObjectPtr<AActor> ParryCueAttacker;
+	UPROPERTY(Transient)
+	TObjectPtr<UProgressBar> PlayerDamageTrailBar;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UProgressBar> TargetDamageTrailBar;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UBorder> ScreenFadeOverlay;
+
+	float PlayerTrailPercent = 1.0f;
+	float TargetTrailPercent = 1.0f;
+	float ScreenFadeAlpha = 0.0f;
 	double PerilousHideWorldTime = 0.0;
 	double ParryCueStartWorldTime = 0.0;
 	double ParryCueEndWorldTime = 0.0;

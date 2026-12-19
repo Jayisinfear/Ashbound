@@ -5,6 +5,7 @@
 #include "AI/CombatAIComponent.h"
 #include "Combat/PostureComponent.h"
 #include "AshboundCharacter.h"
+#include "AshboundPlayerController.h"
 #include "UObject/ConstructorHelpers.h"
 
 ABossArenaGate::ABossArenaGate()
@@ -100,6 +101,10 @@ void ABossArenaGate::OnEntryBeginOverlap(
 			FogWallMesh->SetVisibility(true);
 		}
 		BossAI->ActivateEncounter(PlayerChar);
+		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(PlayerChar->GetController()))
+		{
+			PC->StartBossMusic();
+		}
 	}
 }
 
@@ -111,6 +116,14 @@ void ABossArenaGate::HandleBossDied(AActor* DeadBoss)
 	{
 		FogWallMesh->SetVisibility(false);
 	}
+	if (GetWorld())
+	{
+		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+		{
+			PC->StopBossMusic();
+			PC->MarkBossDefeatedAndSave();
+		}
+	}
 }
 
 void ABossArenaGate::ResetCombatActor_Implementation()
@@ -120,5 +133,12 @@ void ABossArenaGate::ResetCombatActor_Implementation()
 	if (FogWallMesh)
 	{
 		FogWallMesh->SetVisibility(false);
+	}
+	if (GetWorld())
+	{
+		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+		{
+			PC->StopBossMusic();
+		}
 	}
 }

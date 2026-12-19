@@ -4,6 +4,8 @@
 #include "Components/ActorComponent.h"
 #include "WeaponTraceComponent.generated.h"
 
+class UParticleSystemComponent;
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnBladeHitActor, AActor*, HitActor, FVector, HitLocation, FName, AttackId);
 
 /**
@@ -59,6 +61,9 @@ public:
 
 private:
 	TWeakObjectPtr<USkeletalMeshComponent> CachedMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UParticleSystemComponent> ActiveTrailComp;
 
 	bool bSwingActive = false;
 	int32 ActiveSampleCount = 5;

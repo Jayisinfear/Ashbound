@@ -123,6 +123,9 @@ public:
 	void RestoreAll();
 
 	UFUNCTION(BlueprintCallable, Category = "Vitals")
+	void ClampHealthToMax();
+
+	UFUNCTION(BlueprintCallable, Category = "Vitals")
 	void SetGuardingState(bool bInGuarding) { bGuarding = bInGuarding; }
 
 	UFUNCTION(BlueprintCallable, Category = "Vitals")

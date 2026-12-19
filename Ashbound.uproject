@@ -43,6 +43,10 @@
 		{
 			"Name": "IKRig",
 			"Enabled": true
+		},
+		{
+			"Name": "Cascade",
+			"Enabled": true
 		}
 	]
 }

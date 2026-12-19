@@ -229,6 +229,15 @@ bool UPostureComponent::TryConsumeStamina(float Amount)
 	return true;
 }
 
+void UPostureComponent::ClampHealthToMax()
+{
+	if (CurrentHealth > MaxHealth)
+	{
+		CurrentHealth = MaxHealth;
+		BroadcastVitals();
+	}
+}
+
 void UPostureComponent::RestoreAll()
 {
 	MaxHealth = FMath::IsFinite(MaxHealth) ? FMath::Max(1.0f, MaxHealth) : 1.0f;

@@ -52,7 +52,17 @@ UENUM(BlueprintType)
 enum class EPlayerWeaponType : uint8
 {
 	Sword      UMETA(DisplayName = "Greystone's Blade (Sword)"),
-	WarHammer  UMETA(DisplayName = "Iron War Hammer")
+	WarHammer  UMETA(DisplayName = "Iron War Hammer"),
+	BattleAxe  UMETA(DisplayName = "Executioner's Axe")
+};
+
+UENUM(BlueprintType)
+enum class EPlayerArmorType : uint8
+{
+	KnightPlate  UMETA(DisplayName = "Knight Plate"),
+	Dragonlord   UMETA(DisplayName = "Dragonlord Plate"),
+	Novaborn     UMETA(DisplayName = "Novaborn Armor"),
+	WhiteTiger   UMETA(DisplayName = "White Tiger Furs")
 };
 
 /**

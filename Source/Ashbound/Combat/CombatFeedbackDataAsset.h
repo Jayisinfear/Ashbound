@@ -6,6 +6,7 @@
 #include "CombatFeedbackDataAsset.generated.h"
 
 class UNiagaraSystem;
+class UParticleSystem;
 class USoundBase;
 class UCameraShakeBase;
 class UAnimMontage;
@@ -90,6 +91,42 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
 	TObjectPtr<USoundBase> UIEquipHammerSFX;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Ambient")
+	TObjectPtr<USoundBase> AmbWindLoopSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Ambient")
+	TObjectPtr<USoundBase> AmbFireLoopSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Ambient")
+	TObjectPtr<USoundBase> AmbCrowsSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Ambient")
+	TObjectPtr<USoundBase> BossMusicLoopSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Ambient")
+	TObjectPtr<USoundBase> BossMusicPercSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Ambient")
+	TObjectPtr<USoundBase> BossGateStingerSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Foley")
+	TObjectPtr<USoundBase> FootstepSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
+	TObjectPtr<UParticleSystem> SwordTrailFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
+	TObjectPtr<UParticleSystem> HammerTrailFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
+	TObjectPtr<UParticleSystem> HammerSlamImpactFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
+	TObjectPtr<UParticleSystem> BossPhase2AuraFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
+	TObjectPtr<UParticleSystem> AshEmbersFX;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Camera")
 	TSubclassOf<UCameraShakeBase> DeflectCameraShake;
 
@@ -128,6 +165,27 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages")
 	TObjectPtr<UAnimMontage> ProstheticCastMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Hammer")
+	TObjectPtr<UAnimMontage> HammerLight1Montage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Hammer")
+	TObjectPtr<UAnimMontage> HammerLight2Montage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Hammer")
+	TObjectPtr<UAnimMontage> HammerHeavyMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Hammer")
+	TObjectPtr<UAnimMontage> HammerChargeMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Dodge")
+	TObjectPtr<UAnimMontage> DodgeBackMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Dodge")
+	TObjectPtr<UAnimMontage> DodgeLeftMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Dodge")
+	TObjectPtr<UAnimMontage> DodgeRightMontage;
 };
 
 namespace AshboundData

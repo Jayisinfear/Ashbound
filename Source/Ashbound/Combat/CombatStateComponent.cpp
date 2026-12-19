@@ -14,6 +14,7 @@
 #include "Animation/AnimMontage.h"
 #include "MotionWarpingComponent.h"
 #include "NiagaraFunctionLibrary.h"
+#include "Particles/ParticleSystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/DataTable.h"
@@ -407,20 +408,34 @@ const FAttackFrameDataRow* UCombatStateComponent::FindAttackRow(FName AttackId) 
 void UCombatStateComponent::SetEquippedWeapon(EPlayerWeaponType NewWeapon)
 {
 	EquippedWeapon = NewWeapon;
-	if (NewWeapon == EPlayerWeaponType::WarHammer)
+	switch (NewWeapon)
 	{
+	case EPlayerWeaponType::WarHammer:
 		WeaponDamageMultiplier = 1.55f;
 		WeaponPostureMultiplier = 1.95f;
 		WeaponSpeedMultiplier = 0.76f;
 		WeaponStaminaMultiplier = 1.45f;
-	}
-	else
-	{
+		break;
+	case EPlayerWeaponType::BattleAxe:
+		WeaponDamageMultiplier = 1.28f;
+		WeaponPostureMultiplier = 1.40f;
+		WeaponSpeedMultiplier = 0.88f;
+		WeaponStaminaMultiplier = 1.22f;
+		break;
+	default:
 		WeaponDamageMultiplier = 1.0f;
 		WeaponPostureMultiplier = 1.0f;
 		WeaponSpeedMultiplier = 1.0f;
 		WeaponStaminaMultiplier = 1.0f;
+		break;
 	}
+}
+
+void UCombatStateComponent::SetArmorMultipliers(float InDamageTakenMult, float InPostureTakenMult, float InRollSpeedMult)
+{
+	ArmorDamageTakenMultiplier = FMath::Clamp(InDamageTakenMult, 0.25f, 2.0f);
+	ArmorPostureTakenMultiplier = FMath::Clamp(InPostureTakenMult, 0.25f, 2.0f);
+	ArmorRollSpeedMultiplier = FMath::Clamp(InRollSpeedMult, 0.65f, 1.35f);
 }
 
 bool UCombatStateComponent::TryStartLightAttack()
@@ -665,6 +680,26 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 
 	const double Now = World->GetTimeSeconds();
 	UAnimMontage* LoadedMontage = Row.Montage.IsNull() ? nullptr : Row.Montage.LoadSynchronous();
+	// Dedicated heavy slam moveset for War Hammer (distinct feel from sword swings!)
+	if (OwnerCharacter && OwnerCharacter->IsPlayerControlled() && EquippedWeapon == EPlayerWeaponType::WarHammer && FeedbackData)
+	{
+		if ((Row.AttackId == TEXT("Player_Light_1") || Row.AttackId == TEXT("Player_Light_3")) && FeedbackData->HammerLight1Montage)
+		{
+			LoadedMontage = FeedbackData->HammerLight1Montage.Get();
+		}
+		else if ((Row.AttackId == TEXT("Player_Light_2") || Row.AttackId == TEXT("Player_Light_4")) && FeedbackData->HammerLight2Montage)
+		{
+			LoadedMontage = FeedbackData->HammerLight2Montage.Get();
+		}
+		else if (Row.AttackId == TEXT("Player_HeavyAttack") && FeedbackData->HammerHeavyMontage)
+		{
+			LoadedMontage = FeedbackData->HammerHeavyMontage.Get();
+		}
+		else if (Row.AttackId == TEXT("Player_ChargeAttack") && FeedbackData->HammerChargeMontage)
+		{
+			LoadedMontage = FeedbackData->HammerChargeMontage.Get();
+		}
+	}
 
 	if (OwnerCharacter && LoadedMontage)
 	{
@@ -916,16 +951,37 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 			}
 			MoveComp->GroundFriction = 1.15f;
 			MoveComp->BrakingDecelerationWalking = 520.0f;
-			MoveComp->Velocity.X = Dir.X * 1020.0f;
-			MoveComp->Velocity.Y = Dir.Y * 1020.0f;
+			MoveComp->Velocity.X = Dir.X * 1020.0f * ArmorRollSpeedMultiplier;
+			MoveComp->Velocity.Y = Dir.Y * 1020.0f * ArmorRollSpeedMultiplier;
 		}
 		if (FeedbackData && FeedbackData->DashStepSFX && GetWorld())
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DashStepSFX, OwnerCharacter->GetActorLocation());
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DashStepSFX, OwnerCharacter->GetActorLocation(), 0.90f * SFXVolumeScale, FMath::FRandRange(0.92f, 1.08f));
 		}
-		if (FeedbackData && FeedbackData->DodgeMontage && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
+		if (FeedbackData && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
 		{
-			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(FeedbackData->DodgeMontage, 1.0f);
+			// 4-way directional roll animation selection relative to actor facing
+			UAnimMontage* ChosenDodge = FeedbackData->DodgeMontage.Get();
+			const FVector Fwd = OwnerCharacter->GetActorForwardVector().GetSafeNormal2D();
+			const FVector Right = OwnerCharacter->GetActorRightVector().GetSafeNormal2D();
+			const float FwdDot = FVector::DotProduct(Fwd, Dir);
+			const float RightDot = FVector::DotProduct(Right, Dir);
+			if (FwdDot < -0.55f && FeedbackData->DodgeBackMontage)
+			{
+				ChosenDodge = FeedbackData->DodgeBackMontage.Get();
+			}
+			else if (RightDot > 0.55f && FeedbackData->DodgeRightMontage)
+			{
+				ChosenDodge = FeedbackData->DodgeRightMontage.Get();
+			}
+			else if (RightDot < -0.55f && FeedbackData->DodgeLeftMontage)
+			{
+				ChosenDodge = FeedbackData->DodgeLeftMontage.Get();
+			}
+			if (ChosenDodge)
+			{
+				OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(ChosenDodge, FMath::Clamp(ArmorRollSpeedMultiplier, 0.82f, 1.25f));
+			}
 		}
 		else if (bWasHealing)
 		{
@@ -1197,7 +1253,7 @@ void UCombatStateComponent::ExecutePendingDeathblowCollapse()
 		}
 		if (FeedbackData->DeathblowSFX && GetWorld())
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathblowSFX, ImpactPoint);
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathblowSFX, ImpactPoint, 1.05f * SFXVolumeScale, 1.0f);
 		}
 		if (FeedbackData->HeavyHitCameraShake && OwnerCharacter)
 		{
@@ -1409,12 +1465,12 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 	{
 		if (Res.DefenderHealthDamage > 0.0f)
 		{
-			PostureComp->ApplyHealthDamage(Res.DefenderHealthDamage);
+			PostureComp->ApplyHealthDamage(Res.DefenderHealthDamage * ArmorDamageTakenMultiplier);
 		}
 		if (Res.DefenderPostureDamage > 0.0f)
 		{
 			const bool bAllowBreak = (Res.Outcome != EResolveHitOutcome::Deflected);
-			PostureComp->ApplyPostureDamage(Res.DefenderPostureDamage, bAllowBreak);
+			PostureComp->ApplyPostureDamage(Res.DefenderPostureDamage * ArmorPostureTakenMultiplier, bAllowBreak);
 		}
 	}
 
@@ -1536,10 +1592,14 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	{
 		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Vfx, Location);
 	}
+	if (bAttackerUsedHammer && (Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) && FeedbackData->HammerSlamImpactFX)
+	{
+		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->HammerSlamImpactFX, Location, FRotator::ZeroRotator, FVector(0.65f), true);
+	}
 	if (Sfx)
 	{
 		const float Pitch = bAttackerUsedHammer ? FMath::FRandRange(0.90f, 1.00f) : FMath::FRandRange(0.93f, 1.07f);
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, bAttackerUsedHammer ? 1.10f : 1.00f, Pitch);
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, (bAttackerUsedHammer ? 1.10f : 1.00f) * SFXVolumeScale, Pitch);
 	}
 	if (ShakeClass)
 	{
@@ -1596,7 +1656,7 @@ void UCombatStateComponent::BroadcastPerilousTelegraph(EPerilousType Type, AActo
 
 	if (FeedbackData && FeedbackData->PerilousAlertSFX && GetWorld() && GetOwner())
 	{
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PerilousAlertSFX, GetOwner()->GetActorLocation());
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PerilousAlertSFX, GetOwner()->GetActorLocation(), 1.0f * SFXVolumeScale, 1.0f);
 	}
 
 	if (UWorld* World = GetWorld())

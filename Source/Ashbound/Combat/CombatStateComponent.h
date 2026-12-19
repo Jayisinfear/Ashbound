@@ -79,6 +79,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Combat|Weapon")
 	float GetWeaponStaminaMultiplier() const { return WeaponStaminaMultiplier; }
 
+	UFUNCTION(BlueprintCallable, Category = "Combat|Armor")
+	void SetArmorMultipliers(float InDamageTakenMult, float InPostureTakenMult, float InRollSpeedMult);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Audio")
+	float SFXVolumeScale = 1.0f;
+
 	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
 	FOnCombatHitResolved OnCombatHitResolved;
 
@@ -212,6 +218,9 @@ private:
 	float WeaponPostureMultiplier = 1.0f;
 	float WeaponSpeedMultiplier = 1.0f;
 	float WeaponStaminaMultiplier = 1.0f;
+	float ArmorDamageTakenMultiplier = 1.0f;
+	float ArmorPostureTakenMultiplier = 1.0f;
+	float ArmorRollSpeedMultiplier = 1.0f;
 	bool bAttackCommitted = false;
 	bool bComboWindowOpen = false;
 	bool bMikiriWindowActive = false;

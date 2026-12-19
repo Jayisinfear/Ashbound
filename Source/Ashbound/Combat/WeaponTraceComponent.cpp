@@ -5,6 +5,8 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Particles/ParticleSystem.h"
+#include "Particles/ParticleSystemComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
@@ -73,14 +75,46 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 		{
 			if (State->FeedbackData)
 			{
-				const bool bHammer = (State->GetEquippedWeapon() == EPlayerWeaponType::WarHammer);
+				const EPlayerWeaponType W = State->GetEquippedWeapon();
+				const bool bHammer = (W == EPlayerWeaponType::WarHammer);
+				const bool bAxe = (W == EPlayerWeaponType::BattleAxe);
 				USoundBase* SwingSFX = (bHammer && State->FeedbackData->HammerWhooshSFX)
 					? State->FeedbackData->HammerWhooshSFX.Get()
 					: State->FeedbackData->KatanaWhooshSFX.Get();
 				if (SwingSFX)
 				{
-					const float Pitch = bHammer ? FMath::FRandRange(0.90f, 1.00f) : FMath::FRandRange(0.94f, 1.08f);
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SwingSFX, Owner->GetActorLocation(), 0.92f, Pitch);
+					const float Pitch = bHammer ? FMath::FRandRange(0.90f, 1.00f)
+						: (bAxe ? FMath::FRandRange(0.84f, 0.94f) : FMath::FRandRange(0.94f, 1.08f));
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SwingSFX, Owner->GetActorLocation(), 0.92f * State->SFXVolumeScale, Pitch);
+				}
+
+				// Real Paragon Cascade ribbon weapon trail!
+				UParticleSystem* TrailFX = bHammer
+					? (State->FeedbackData->HammerTrailFX ? State->FeedbackData->HammerTrailFX.Get() : State->FeedbackData->SwordTrailFX.Get())
+					: State->FeedbackData->SwordTrailFX.Get();
+				if (bEnableBladeTrail && TrailFX && CachedMesh.IsValid())
+				{
+					const FName AttachSock = CachedMesh->DoesSocketExist(BaseSocketName) ? BaseSocketName : FallbackHandSocket;
+					if (!ActiveTrailComp || ActiveTrailComp->Template != TrailFX)
+					{
+						if (ActiveTrailComp)
+						{
+							ActiveTrailComp->DestroyComponent();
+							ActiveTrailComp = nullptr;
+						}
+						ActiveTrailComp = UGameplayStatics::SpawnEmitterAttached(
+							TrailFX,
+							CachedMesh.Get(),
+							AttachSock,
+							FVector::ZeroVector,
+							FRotator::ZeroRotator,
+							EAttachLocation::SnapToTarget,
+							/*bAutoDestroy=*/false);
+					}
+					if (ActiveTrailComp)
+					{
+						ActiveTrailComp->ActivateSystem(true);
+					}
 				}
 			}
 		}
@@ -100,6 +134,10 @@ void UWeaponTraceComponent::EndSwingTrace(const UAnimSequenceBase* SourceAnim)
 	ActiveTraceSourceAnim.Reset();
 	PrevSampleLocations.Reset();
 	HitActorsThisSwing.Empty();
+	if (ActiveTrailComp)
+	{
+		ActiveTrailComp->DeactivateSystem();
+	}
 }
 
 void UWeaponTraceComponent::SampleBladePoints(TArray<FVector>& OutPoints, int32 SampleCount) const
@@ -122,10 +160,16 @@ void UWeaponTraceComponent::SampleBladePoints(TArray<FVector>& OutPoints, int32 
 			float ExtraReach = 18.0f;
 			if (const AActor* Owner = GetOwner())
 			{
-				if (const UCombatStateComponent* State = Owner->FindComponentByClass<UCombatStateComponent>();
-					State && State->GetEquippedWeapon() == EPlayerWeaponType::WarHammer)
+				if (const UCombatStateComponent* State = Owner->FindComponentByClass<UCombatStateComponent>())
 				{
-					ExtraReach = 34.0f;
+					if (State->GetEquippedWeapon() == EPlayerWeaponType::WarHammer)
+					{
+						ExtraReach = 34.0f;
+					}
+					else if (State->GetEquippedWeapon() == EPlayerWeaponType::BattleAxe)
+					{
+						ExtraReach = 28.0f;
+					}
 				}
 			}
 			TipLoc += BladeDir * ExtraReach;
@@ -235,7 +279,7 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	ObjParams.AddObjectTypesToQuery(ECC_Pawn);
 
 	const bool bDrawDebug = UCombatDebugSubsystem::IsDebugEnabled();
-	if (Self->bEnableBladeTrail && CurrPoints.Num() >= 3)
+	if (bDrawDebug && Self->bEnableBladeTrail && CurrPoints.Num() >= 3)
 	{
 		const APawn* OwnerPawn = Cast<APawn>(WeakOwner.Get());
 		const bool bIsPlayer = OwnerPawn && OwnerPawn->IsPlayerControlled();
