@@ -1,11 +1,18 @@
 #include "AI/AshboundBossCharacter.h"
 #include "AI/CombatAIComponent.h"
+#include "Combat/CombatStateComponent.h"
+#include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/PostureComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimInstance.h"
+#include "NiagaraFunctionLibrary.h"
+#include "Kismet/GameplayStatics.h"
 
 AAshboundBossCharacter::AAshboundBossCharacter()
 {
+	PrimaryActorTick.bCanEverTick = true;
+
 	if (GetCapsuleComponent())
 	{
 		GetCapsuleComponent()->InitCapsuleSize(46.0f, 104.0f);
@@ -23,6 +30,11 @@ AAshboundBossCharacter::AAshboundBossCharacter()
 		PostureComp->BasePostureRegenPerSec = 14.0f;
 		PostureComp->MaxDeathblowNodes = 2;
 	}
+	if (CombatStateComp)
+	{
+		// Drive a clean grounded collapse instead of Sevarog's floating Death_front (which flips skirt bones skyward).
+		CombatStateComp->bSkipDefaultDeathMontage = true;
+	}
 	if (CombatAIComp)
 	{
 		CombatAIComp->bIsFeelGauntletDummy = false;
@@ -37,14 +49,134 @@ void AAshboundBossCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
+	if (GetMesh())
+	{
+		InitialMeshRelLocation = GetMesh()->GetRelativeLocation();
+		InitialMeshRelRotation = GetMesh()->GetRelativeRotation();
+		bCapturedInitialMeshTransform = true;
+	}
 	if (PostureComp)
 	{
 		PostureComp->OnDeathblowNodesChanged.AddDynamic(this, &AAshboundBossCharacter::HandleDeathblowNodesChanged);
+		PostureComp->OnActorDied.AddDynamic(this, &AAshboundBossCharacter::HandleBossDied);
+	}
+}
+
+void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
+{
+	if (bBossDeathSequenceActive)
+	{
+		return;
+	}
+	bBossDeathSequenceActive = true;
+	bBossDeathAnimPaused = false;
+	bBossDeathSettleBurstDone = false;
+	BossDeathElapsed = 0.0f;
+
+	if (USkeletalMeshComponent* SkelMesh = GetMesh())
+	{
+		SkelMesh->bPauseAnims = false;
+		// Play Sevarog's hunched defeat stagger (Stun_Start) cleanly instead of upside-down Death_front!
+		if (CombatStateComp && CombatStateComp->FeedbackData)
+		{
+			if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+			{
+				AnimInst->StopAllMontages(0.08f);
+				if (UAnimMontage* CollapseAnim = CombatStateComp->FeedbackData->PostureBrokenMontage.Get())
+				{
+					AnimInst->Montage_Play(CollapseAnim, 0.72f);
+				}
+			}
+			if (GetWorld())
+			{
+				if (CombatStateComp->FeedbackData->BossDeathSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossDeathSFX, GetActorLocation(), 1.15f, 1.0f);
+				}
+				if (CombatStateComp->FeedbackData->DeathblowVFX)
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathblowVFX, GetActorLocation() + FVector(0.0f, 0.0f, 30.0f));
+				}
+			}
+		}
+	}
+}
+
+void AAshboundBossCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	if (!bBossDeathSequenceActive || !GetMesh())
+	{
+		return;
+	}
+
+	BossDeathElapsed += DeltaSeconds;
+	USkeletalMeshComponent* SkelMesh = GetMesh();
+
+	// Freeze the hunched kneel pose right at the bottom of Stun_Start before any blend-back to Idle/Death_front!
+	if (!bBossDeathAnimPaused && BossDeathElapsed >= 1.25f)
+	{
+		SkelMesh->bPauseAnims = true;
+		bBossDeathAnimPaused = true;
+	}
+
+	// Smoothly drop Sevarog down flush onto the stone flagstones so his lower wraith cloak tucks under Z=0
+	// and bow his torso gently forward (~24 deg toward his front) — reads unmistakably as felled & dead.
+	const float DropAlpha = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp(BossDeathElapsed / 1.95f, 0.0f, 1.0f), 2.1f);
+	const float TiltAlpha = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp((BossDeathElapsed - 0.35f) / 1.55f, 0.0f, 1.0f), 2.0f);
+
+	FVector TargetLoc = InitialMeshRelLocation;
+	TargetLoc.Z = InitialMeshRelLocation.Z - 76.0f * DropAlpha;
+	SkelMesh->SetRelativeLocation(TargetLoc);
+
+	// Mesh faces +Y in local space (RelativeRotation Yaw=-90). Rotating +Roll bows him cleanly forward toward the ground.
+	const FRotator BowOffset(0.0f, 0.0f, 24.0f * TiltAlpha);
+	const FQuat FinalRot = FQuat(InitialMeshRelRotation) * FQuat(BowOffset);
+	SkelMesh->SetRelativeRotation(FinalRot.Rotator());
+
+	if (!bBossDeathSettleBurstDone && BossDeathElapsed >= 1.40f)
+	{
+		bBossDeathSettleBurstDone = true;
+		if (CombatStateComp && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->DeathblowVFX && GetWorld())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathblowVFX, GetActorLocation() - FVector(0.0f, 0.0f, 40.0f));
+		}
+	}
+
+	// Elden Ring Demigod Felled flourish: once settled, softly sink remains into ash so no stiff corpse blocks sightlines.
+	if (BossDeathElapsed >= 3.8f)
+	{
+		const float AshAlpha = FMath::Clamp((BossDeathElapsed - 3.8f) / 2.2f, 0.0f, 1.0f);
+		FVector SinkLoc = InitialMeshRelLocation;
+		SinkLoc.Z = InitialMeshRelLocation.Z - 76.0f - 150.0f * AshAlpha;
+		SkelMesh->SetRelativeLocation(SinkLoc);
+		if (AshAlpha >= 1.0f)
+		{
+			SkelMesh->SetHiddenInGame(true, true);
+			bBossDeathSequenceActive = false;
+		}
 	}
 }
 
 void AAshboundBossCharacter::ResetCombatActor_Implementation()
 {
+	bBossDeathSequenceActive = false;
+	bBossDeathAnimPaused = false;
+	bBossDeathSettleBurstDone = false;
+	BossDeathElapsed = 0.0f;
+
+	if (USkeletalMeshComponent* SkelMesh = GetMesh())
+	{
+		SkelMesh->bPauseAnims = false;
+		SkelMesh->SetHiddenInGame(false, false);
+		if (bCapturedInitialMeshTransform)
+		{
+			SkelMesh->SetRelativeLocation(InitialMeshRelLocation);
+			SkelMesh->SetRelativeRotation(InitialMeshRelRotation);
+		}
+	}
+
 	Super::ResetCombatActor_Implementation();
 	OnBossPhaseChanged.Broadcast(1);
 }

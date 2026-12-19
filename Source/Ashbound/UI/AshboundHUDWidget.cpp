@@ -302,6 +302,13 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		}
 	}
 
+	if (ControlsLegendText)
+	{
+		const TCHAR* WeaponName = (CachedPlayer->GetEquippedWeapon() == EPlayerWeaponType::WarHammer) ? TEXT("War Hammer") : TEXT("Blade");
+		ControlsLegendText->SetText(FText::FromString(FString::Printf(
+			TEXT("[%s]  |  WASD Move | LMB Light | RMB Heavy/Charge | Shift Roll | Space Jump | R Flask | Q Lock-On | E Grace | I Inventory"),
+			WeaponName)));
+	}
 	const UPostureComponent* PlayerPostureCheck = CachedPlayer->GetPostureComponent();
 	const bool bPlayerAliveHUD = !PlayerPostureCheck || PlayerPostureCheck->IsAlive();
 	const AActor* Target = CachedPlayer->GetLockedTarget();

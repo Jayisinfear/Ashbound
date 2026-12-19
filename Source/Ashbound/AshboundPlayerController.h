@@ -10,6 +10,7 @@
 class UInputMappingContext;
 class UUserWidget;
 class UAshboundHUDWidget;
+class UAshboundInventoryWidget;
 
 /**
  *  Basic PlayerController class for a third person game
@@ -24,6 +25,15 @@ public:
 	/** Player HUD widget class to spawn automatically on BeginPlay */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
 	TSubclassOf<UAshboundHUDWidget> HUDWidgetClass;
+
+	UFUNCTION(BlueprintCallable, Category = "Inventory")
+	void ToggleInventory();
+
+	UFUNCTION(BlueprintCallable, Category = "Inventory")
+	void CloseInventory();
+
+	UFUNCTION(BlueprintPure, Category = "Inventory")
+	bool IsInventoryOpen() const { return bInventoryVisible; }
 
 protected:
 	/** Input Mapping Contexts */
@@ -45,6 +55,14 @@ protected:
 	UPROPERTY(Transient)
 	TObjectPtr<UAshboundHUDWidget> ActiveHUDWidget;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UAshboundInventoryWidget> ActiveInventoryWidget;
+
+	bool bInventoryVisible = false;
+
+	void PlayInventoryToggleSound();
+	void HandleEscapePressed();
+
 	/** If true, the player will use UMG touch controls even if not playing on mobile platforms */
 	UPROPERTY(EditAnywhere, Config, Category = "Input|Touch Controls")
 	bool bForceTouchControls = false;
@@ -54,6 +72,9 @@ protected:
 
 	/** Input mapping context setup */
 	virtual void SetupInputComponent() override;
+
+	/** Close inventory cleanly on pawn unpossess so input mode/cursor never get stuck */
+	virtual void OnUnPossess() override;
 
 	/** Returns true if the player should use UMG touch controls */
 	bool ShouldUseTouchControls() const;

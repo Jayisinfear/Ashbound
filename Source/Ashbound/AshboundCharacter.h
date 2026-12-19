@@ -4,6 +4,7 @@
 #include "GameFramework/Character.h"
 #include "Logging/LogMacros.h"
 #include "Combat/AshboundCombatInterfaces.h"
+#include "Combat/AshboundCombatTypes.h"
 #include "AshboundCharacter.generated.h"
 
 class USpringArmComponent;
@@ -55,6 +56,9 @@ class ASHBOUND_API AAshboundCharacter : public ACharacter, public IAshboundDange
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UStaticMeshComponent> KatanaMeshComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Weapon", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UStaticMeshComponent> WarHammerMeshComp;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components|Gear", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UStaticMeshComponent> ScabbardMeshComp;
@@ -174,12 +178,25 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Combat|LockOn")
 	AActor* GetLockedTarget() const { return LockedTarget.Get(); }
 
+	UFUNCTION(BlueprintCallable, Category = "Inventory")
+	void EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudio = true);
+
+	UFUNCTION(BlueprintPure, Category = "Inventory")
+	EPlayerWeaponType GetEquippedWeapon() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Inventory")
+	void SetInventoryOpen(bool bOpen);
+
+	UFUNCTION(BlueprintPure, Category = "Inventory")
+	bool IsInventoryOpen() const { return bInventoryOpen; }
+
 	FORCEINLINE USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
 	FORCEINLINE UCameraComponent* GetFollowCamera() const { return FollowCamera; }
 	FORCEINLINE UCombatStateComponent* GetCombatStateComponent() const { return CombatStateComp; }
 	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
 	FORCEINLINE UWeaponTraceComponent* GetWeaponTraceComponent() const { return WeaponTraceComp; }
 	FORCEINLINE UStaticMeshComponent* GetKatanaMeshComponent() const { return KatanaMeshComp; }
+	FORCEINLINE UStaticMeshComponent* GetWarHammerMeshComponent() const { return WarHammerMeshComp; }
 	FORCEINLINE UStaticMeshComponent* GetScabbardMeshComponent() const { return ScabbardMeshComp; }
 	FORCEINLINE UStaticMeshComponent* GetHeadgearMeshComponent() const { return HeadgearMeshComp; }
 	FORCEINLINE UStaticMeshComponent* GetBackGearMeshComponent() const { return BackGearMeshComp; }
@@ -215,6 +232,7 @@ private:
 	bool bIsSprinting = false;
 	bool bGuardInputHeld = false;
 	bool bChargingHeavy = false;
+	bool bInventoryOpen = false;
 	double HeavyChargeStartWorldTime = 0.0;
 	bool bRestoreCameraLagNextTick = false;
 	bool bDeathblowCameraActive = false;

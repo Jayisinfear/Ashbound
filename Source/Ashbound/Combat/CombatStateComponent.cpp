@@ -404,6 +404,25 @@ const FAttackFrameDataRow* UCombatStateComponent::FindAttackRow(FName AttackId) 
 	return AttackDataTable->FindRow<FAttackFrameDataRow>(AttackId, TEXT("AshboundFindAttackRow"), false);
 }
 
+void UCombatStateComponent::SetEquippedWeapon(EPlayerWeaponType NewWeapon)
+{
+	EquippedWeapon = NewWeapon;
+	if (NewWeapon == EPlayerWeaponType::WarHammer)
+	{
+		WeaponDamageMultiplier = 1.55f;
+		WeaponPostureMultiplier = 1.95f;
+		WeaponSpeedMultiplier = 0.76f;
+		WeaponStaminaMultiplier = 1.45f;
+	}
+	else
+	{
+		WeaponDamageMultiplier = 1.0f;
+		WeaponPostureMultiplier = 1.0f;
+		WeaponSpeedMultiplier = 1.0f;
+		WeaponStaminaMultiplier = 1.0f;
+	}
+}
+
 bool UCombatStateComponent::TryStartLightAttack()
 {
 	static const FName ComboIds[] = {
@@ -439,7 +458,7 @@ bool UCombatStateComponent::TryStartLightAttack()
 	{
 		if (bIsPlayerPawn && PostureComp)
 		{
-			PostureComp->TryConsumeStamina(14.0f);
+			PostureComp->TryConsumeStamina(14.0f * WeaponStaminaMultiplier);
 		}
 		ComboIndex = CandidateComboIndex;
 		LastLightAttackEndWorldTime = 0.0;
@@ -469,7 +488,7 @@ bool UCombatStateComponent::TryStartHeavyAttack(bool bCharged)
 	}
 	const FName PrimaryHeavyId = bCharged ? FName(TEXT("Player_ChargeAttack")) : FName(TEXT("Player_HeavyAttack"));
 	const FName ChosenId = FindAttackRow(PrimaryHeavyId) ? PrimaryHeavyId : FName(TEXT("Player_ChargedThrust"));
-	const float StaminaCost = bCharged ? 34.0f : 26.0f;
+	const float StaminaCost = (bCharged ? 34.0f : 26.0f) * WeaponStaminaMultiplier;
 	if (TryStartAttackById(ChosenId))
 	{
 		if (bIsPlayerPawn && PostureComp)
@@ -571,7 +590,7 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		return false;
 	}
 	ApplyAttackLunge(Row->LungeDistance);
-	const float EffectiveStartupSec = FMath::Max(0.12f, Row->StartupSec / FMath::Max(0.1f, Row->PlayRate));
+	const float EffectiveStartupSec = FMath::Max(0.12f, Row->StartupSec / FMath::Max(0.1f, Row->PlayRate * WeaponSpeedMultiplier));
 	if (CurrentTarget.IsValid() && CurrentTarget->GetClass()->ImplementsInterface(UAshboundDangerReceiver::StaticClass()))
 	{
 		IAshboundDangerReceiver::Execute_NotifyIncomingAttack(CurrentTarget.Get(), GetOwner(), AttackId, Row->PerilousType, EffectiveStartupSec);
@@ -651,8 +670,8 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 	{
 		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
 		{
-			// Single source of truth: Row.PlayRate drives playback speed (Montage->RateScale is authored at 1.0f to prevent double multiplication).
-			const float SafePlayRate = FMath::Max(0.1f, Row.PlayRate);
+			// Single source of truth: Row.PlayRate * WeaponSpeedMultiplier drives playback speed.
+			const float SafePlayRate = FMath::Max(0.1f, Row.PlayRate * WeaponSpeedMultiplier);
 			ActiveAttackMontage = LoadedMontage;
 			const float Duration = AnimInst->Montage_Play(LoadedMontage, SafePlayRate);
 			if (Duration > 0.0f)
@@ -684,7 +703,7 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 
 	// Placeholder fallback when montage is not yet assigned in Editor:
 	// Activates trace after scaled startup for a crisp 0.14s swing window so C++ combat & Feel Gauntlet are testable.
-	const float FallbackStartupSec = FMath::Max(0.02f, Row.StartupSec / FMath::Max(0.1f, Row.PlayRate));
+	const float FallbackStartupSec = FMath::Max(0.02f, Row.StartupSec / FMath::Max(0.1f, Row.PlayRate * WeaponSpeedMultiplier));
 	SetActionDeadline(Now + static_cast<double>(FallbackStartupSec + 0.24f));
 	if (WeaponTraceComp)
 	{
@@ -1278,7 +1297,15 @@ void UCombatStateComponent::DeliverBladeHitTo(AActor* DefenderActor, const FVect
 
 	const FAttackFrameDataRow* Row = FindAttackRow(AttackId);
 	FAttackFrameDataRow DefaultRow;
-	const FAttackFrameDataRow& EffectiveRow = Row ? *Row : DefaultRow;
+	FAttackFrameDataRow EffectiveRow = Row ? *Row : DefaultRow;
+	EffectiveRow.HealthDamage *= WeaponDamageMultiplier;
+	EffectiveRow.PostureDamage *= WeaponPostureMultiplier;
+	EffectiveRow.BlockedPostureDamage *= WeaponPostureMultiplier;
+	if (EquippedWeapon == EPlayerWeaponType::WarHammer)
+	{
+		EffectiveRow.HitstopDuration += 0.03f;
+		EffectiveRow.HitPushbackImpulse *= 1.35f;
+	}
 
 	UCombatStateComponent* DefenderCombat = DefenderActor->FindComponentByClass<UCombatStateComponent>();
 	if (!DefenderCombat)
@@ -1440,12 +1467,20 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 		}
 	}
 
-	SpawnFeedback(Res.Outcome, HitLocation);
+	bool bAttackerUsedHammer = false;
+	if (AttackerActor)
+	{
+		if (const UCombatStateComponent* AttackerState = AttackerActor->FindComponentByClass<UCombatStateComponent>())
+		{
+			bAttackerUsedHammer = (AttackerState->GetEquippedWeapon() == EPlayerWeaponType::WarHammer);
+		}
+	}
+	SpawnFeedback(Res.Outcome, HitLocation, bAttackerUsedHammer);
 	OnCombatHitResolved.Broadcast(Res.Outcome, AttackerActor, HitLocation);
 	return Res;
 }
 
-void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location)
+void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer)
 {
 	if (!GetWorld())
 	{
@@ -1488,7 +1523,9 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	case EResolveHitOutcome::Hit:
 	case EResolveHitOutcome::JumpKickCountered:
 		Vfx = FeedbackData->FleshHitVFX;
-		Sfx = FeedbackData->FleshSlashSFX;
+		Sfx = (bAttackerUsedHammer && FeedbackData->HammerImpactSFX)
+			? FeedbackData->HammerImpactSFX.Get()
+			: FeedbackData->FleshSlashSFX.Get();
 		ShakeClass = FeedbackData->HeavyHitCameraShake;
 		break;
 	default:
@@ -1501,13 +1538,14 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	}
 	if (Sfx)
 	{
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location);
+		const float Pitch = bAttackerUsedHammer ? FMath::FRandRange(0.90f, 1.00f) : FMath::FRandRange(0.93f, 1.07f);
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, bAttackerUsedHammer ? 1.10f : 1.00f, Pitch);
 	}
 	if (ShakeClass)
 	{
 		if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
 		{
-			PC->ClientStartCameraShake(ShakeClass);
+			PC->ClientStartCameraShake(ShakeClass, bAttackerUsedHammer ? 1.45f : 1.00f);
 		}
 	}
 }
@@ -1642,12 +1680,15 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 		{
 			Cap->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		}
-		UAnimMontage* DieAnim = (FeedbackData && FeedbackData->DeathMontage)
-			? FeedbackData->DeathMontage.Get()
-			: (FeedbackData ? FeedbackData->DeathblowVictimCollapseMontage.Get() : nullptr);
-		if (DieAnim && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
+		if (!bSkipDefaultDeathMontage)
 		{
-			OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(DieAnim, 1.0f);
+			UAnimMontage* DieAnim = (FeedbackData && FeedbackData->DeathMontage)
+				? FeedbackData->DeathMontage.Get()
+				: (FeedbackData ? FeedbackData->DeathblowVictimCollapseMontage.Get() : nullptr);
+			if (DieAnim && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
+			{
+				OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(DieAnim, 1.0f);
+			}
 		}
 	}
 }

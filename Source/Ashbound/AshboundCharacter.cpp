@@ -13,6 +13,7 @@
 #include "InputActionValue.h"
 #include "MotionWarpingComponent.h"
 #include "Combat/CombatStateComponent.h"
+#include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/WeaponTraceComponent.h"
 #include "Combat/InputBufferComponent.h"
@@ -76,6 +77,13 @@ AAshboundCharacter::AAshboundCharacter()
 	KatanaMeshComp->SetupAttachment(GetMesh(), TEXT("weapon_base"));
 	KatanaMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
+	WarHammerMeshComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WarHammerMeshComp"));
+	WarHammerMeshComp->SetupAttachment(GetMesh(), TEXT("FX_Sword_Bottom"));
+	WarHammerMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	WarHammerMeshComp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	WarHammerMeshComp->SetHiddenInGame(true, true);
+	WarHammerMeshComp->SetVisibility(false, true);
+
 	auto MakeGearComp = [&](const TCHAR* Name, FName SocketName) -> UStaticMeshComponent*
 	{
 		UStaticMeshComponent* Comp = CreateDefaultSubobject<UStaticMeshComponent>(Name);
@@ -106,6 +114,21 @@ void AAshboundCharacter::BeginPlay()
 	{
 		CombatStateComp->OnCombatHitResolved.AddUniqueDynamic(this, &AAshboundCharacter::HandleOwnCombatHitResolved);
 	}
+	if (WarHammerMeshComp)
+	{
+		if (GetMesh() && GetMesh()->DoesSocketExist(TEXT("FX_Sword_Bottom")))
+		{
+			WarHammerMeshComp->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("FX_Sword_Bottom"));
+		}
+		if (!WarHammerMeshComp->GetStaticMesh())
+		{
+			if (UStaticMesh* HammerSM = Cast<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Ashbound/Meshes/SM_AshboundWarHammer.SM_AshboundWarHammer")).TryLoad()))
+			{
+				WarHammerMeshComp->SetStaticMesh(HammerSM);
+			}
+		}
+	}
+	EquipWeapon(EPlayerWeaponType::Sword, /*bPlayAudio=*/false);
 	ValidateInputBindings();
 }
 
@@ -443,13 +466,84 @@ void AAshboundCharacter::Look(const FInputActionValue& Value)
 	DoLook(LookAxisVector.X, LookAxisVector.Y);
 }
 
+EPlayerWeaponType AAshboundCharacter::GetEquippedWeapon() const
+{
+	return CombatStateComp ? CombatStateComp->GetEquippedWeapon() : EPlayerWeaponType::Sword;
+}
+
+void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudio)
+{
+	if (CombatStateComp)
+	{
+		CombatStateComp->SetEquippedWeapon(NewWeapon);
+	}
+
+	const bool bUseHammer = (NewWeapon == EPlayerWeaponType::WarHammer);
+	if (GetMesh())
+	{
+		if (bUseHammer)
+		{
+			GetMesh()->HideBoneByName(TEXT("sword_bottom"), PBO_None);
+		}
+		else
+		{
+			GetMesh()->UnHideBoneByName(TEXT("sword_bottom"));
+		}
+	}
+	if (WarHammerMeshComp)
+	{
+		WarHammerMeshComp->SetHiddenInGame(!bUseHammer, true);
+		WarHammerMeshComp->SetVisibility(bUseHammer, true);
+		if (bUseHammer && GetMesh() && GetMesh()->DoesSocketExist(TEXT("FX_Sword_Bottom")))
+		{
+			WarHammerMeshComp->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("FX_Sword_Bottom"));
+			WarHammerMeshComp->SetRelativeLocation(FVector(0.0f, 0.0f, -12.0f));
+			WarHammerMeshComp->SetRelativeRotation(FRotator(0.0f, 0.0f, 0.0f));
+		}
+	}
+	if (WeaponTraceComp)
+	{
+		WeaponTraceComp->FallbackBladeLength = bUseHammer ? 138.0f : 120.0f;
+	}
+
+	if (bPlayAudio && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData)
+	{
+		USoundBase* EquipSFX = bUseHammer
+			? (CombatStateComp->FeedbackData->UIEquipHammerSFX ? CombatStateComp->FeedbackData->UIEquipHammerSFX.Get() : CombatStateComp->FeedbackData->UIEquipSFX.Get())
+			: CombatStateComp->FeedbackData->UIEquipSFX.Get();
+		if (EquipSFX)
+		{
+			UGameplayStatics::PlaySound2D(GetWorld(), EquipSFX, 0.90f, 1.0f);
+		}
+	}
+}
+
+void AAshboundCharacter::SetInventoryOpen(bool bOpen)
+{
+	bInventoryOpen = bOpen;
+	if (bOpen)
+	{
+		bGuardInputHeld = false;
+		bChargingHeavy = false;
+		ClearMoveInput();
+		if (CombatStateComp)
+		{
+			CombatStateComp->StopGuard();
+		}
+		if (bIsSprinting)
+		{
+			OnSprintEnd();
+		}
+	}
+}
+
 void AAshboundCharacter::DoMove(float Right, float Forward)
 {
 	if (!GetController() || !CombatStateComp)
 	{
 		return;
 	}
-	if (bDeathblowCameraActive || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	if (bInventoryOpen || bDeathblowCameraActive || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		return;
 	}
@@ -465,7 +559,7 @@ void AAshboundCharacter::DoMove(float Right, float Forward)
 
 void AAshboundCharacter::DoLook(float Yaw, float Pitch)
 {
-	if (!GetController() || bDeathblowCameraActive)
+	if (!GetController() || bDeathblowCameraActive || bInventoryOpen)
 	{
 		return;
 	}
@@ -478,7 +572,7 @@ void AAshboundCharacter::DoLook(float Yaw, float Pitch)
 
 void AAshboundCharacter::DoJumpStart()
 {
-	if (bDeathblowCameraActive || (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))))
+	if (bInventoryOpen || bDeathblowCameraActive || (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))))
 	{
 		return;
 	}
@@ -492,7 +586,7 @@ void AAshboundCharacter::DoJumpEnd()
 
 void AAshboundCharacter::OnSprintStart()
 {
-	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	if (bInventoryOpen || (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))))
 	{
 		OnSprintEnd();
 		return;
@@ -523,7 +617,7 @@ void AAshboundCharacter::OnSprintEnd()
 
 void AAshboundCharacter::OnAttackPressed()
 {
-	if (!CombatStateComp || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	if (bInventoryOpen || !CombatStateComp || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		return;
 	}
@@ -581,7 +675,7 @@ void AAshboundCharacter::OnAttackPressed()
 
 void AAshboundCharacter::OnChargedAttackPressed()
 {
-	if (!CombatStateComp || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	if (bInventoryOpen || !CombatStateComp || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		return;
 	}
@@ -590,7 +684,7 @@ void AAshboundCharacter::OnChargedAttackPressed()
 
 void AAshboundCharacter::OnGuardPressed()
 {
-	if (!CombatStateComp)
+	if (bInventoryOpen || !CombatStateComp)
 	{
 		return;
 	}
@@ -629,7 +723,7 @@ void AAshboundCharacter::OnGuardReleased()
 
 void AAshboundCharacter::OnDodgePressed()
 {
-	if (!CombatStateComp ||
+	if (bInventoryOpen || !CombatStateComp ||
 		CombatStateComp->HasTag(AshboundTags::Status_Dead) ||
 		CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
@@ -682,7 +776,7 @@ void AAshboundCharacter::OnSwitchTarget(const FInputActionValue& Value)
 
 void AAshboundCharacter::OnHealPressed()
 {
-	if (CombatStateComp && !CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	if (!bInventoryOpen && CombatStateComp && !CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		CombatStateComp->TryStartHeal();
 	}
@@ -788,6 +882,10 @@ void AAshboundCharacter::OnInteractPressed()
 
 void AAshboundCharacter::OnProstheticPressed()
 {
+	if (bInventoryOpen)
+	{
+		return;
+	}
 	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
 	{
 		return;
@@ -800,7 +898,7 @@ void AAshboundCharacter::OnProstheticPressed()
 
 void AAshboundCharacter::OnCycleProstheticPressed()
 {
-	if (ProstheticComp)
+	if (!bInventoryOpen && ProstheticComp)
 	{
 		ProstheticComp->CycleProsthetic();
 	}
@@ -808,7 +906,7 @@ void AAshboundCharacter::OnCycleProstheticPressed()
 
 void AAshboundCharacter::OnCombatArtPressed()
 {
-	if (CombatStateComp && !CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	if (!bInventoryOpen && CombatStateComp && !CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		CombatStateComp->TryStartCombatArt();
 	}
@@ -816,6 +914,10 @@ void AAshboundCharacter::OnCombatArtPressed()
 
 void AAshboundCharacter::OnGrapplePressed()
 {
+	if (bInventoryOpen)
+	{
+		return;
+	}
 	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
 	{
 		return;

@@ -48,6 +48,13 @@ enum class EProstheticType : uint8
 	FlameVent
 };
 
+UENUM(BlueprintType)
+enum class EPlayerWeaponType : uint8
+{
+	Sword      UMETA(DisplayName = "Greystone's Blade (Sword)"),
+	WarHammer  UMETA(DisplayName = "Iron War Hammer")
+};
+
 /**
  * Plain UObject-free attack specification used by ResolveHit() and unit tests.
  */

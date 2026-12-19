@@ -57,6 +57,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
 	bool bEnableSekiroDeflect = false;
 
+	/** When true, HandleActorDied skips playing FeedbackData->DeathMontage so custom boss death sequences can drive the pose cleanly. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
+	bool bSkipDefaultDeathMontage = false;
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Weapon")
+	EPlayerWeaponType GetEquippedWeapon() const { return EquippedWeapon; }
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Weapon")
+	void SetEquippedWeapon(EPlayerWeaponType NewWeapon);
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Weapon")
+	float GetWeaponDamageMultiplier() const { return WeaponDamageMultiplier; }
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Weapon")
+	float GetWeaponPostureMultiplier() const { return WeaponPostureMultiplier; }
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Weapon")
+	float GetWeaponSpeedMultiplier() const { return WeaponSpeedMultiplier; }
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Weapon")
+	float GetWeaponStaminaMultiplier() const { return WeaponStaminaMultiplier; }
+
 	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
 	FOnCombatHitResolved OnCombatHitResolved;
 
@@ -185,6 +207,11 @@ private:
 	int32 ComboIndex = 0;
 	double LastLightAttackEndWorldTime = 0.0;
 	FName ActiveAttackId = NAME_None;
+	EPlayerWeaponType EquippedWeapon = EPlayerWeaponType::Sword;
+	float WeaponDamageMultiplier = 1.0f;
+	float WeaponPostureMultiplier = 1.0f;
+	float WeaponSpeedMultiplier = 1.0f;
+	float WeaponStaminaMultiplier = 1.0f;
 	bool bAttackCommitted = false;
 	bool bComboWindowOpen = false;
 	bool bMikiriWindowActive = false;
@@ -232,7 +259,7 @@ private:
 	void SetActionDeadline(double EndWorldTime);
 	bool PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row);
 	void ApplyAttackLunge(float Distance);
-	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location);
+	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer = false);
 	void HandleBufferedInputIfReady();
 
 	void FinishActiveAction(uint64 ExpectedGenToken);

@@ -71,9 +71,17 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 	{
 		if (const UCombatStateComponent* State = Owner->FindComponentByClass<UCombatStateComponent>())
 		{
-			if (State->FeedbackData && State->FeedbackData->KatanaWhooshSFX)
+			if (State->FeedbackData)
 			{
-				UGameplayStatics::PlaySoundAtLocation(GetWorld(), State->FeedbackData->KatanaWhooshSFX, Owner->GetActorLocation());
+				const bool bHammer = (State->GetEquippedWeapon() == EPlayerWeaponType::WarHammer);
+				USoundBase* SwingSFX = (bHammer && State->FeedbackData->HammerWhooshSFX)
+					? State->FeedbackData->HammerWhooshSFX.Get()
+					: State->FeedbackData->KatanaWhooshSFX.Get();
+				if (SwingSFX)
+				{
+					const float Pitch = bHammer ? FMath::FRandRange(0.90f, 1.00f) : FMath::FRandRange(0.94f, 1.08f);
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SwingSFX, Owner->GetActorLocation(), 0.92f, Pitch);
+				}
 			}
 		}
 	}
@@ -111,7 +119,16 @@ void UWeaponTraceComponent::SampleBladePoints(TArray<FVector>& OutPoints, int32 
 		const FVector BladeDir = (TipLoc - BaseLoc).GetSafeNormal();
 		if (!BladeDir.IsNearlyZero())
 		{
-			TipLoc += BladeDir * 18.0f;
+			float ExtraReach = 18.0f;
+			if (const AActor* Owner = GetOwner())
+			{
+				if (const UCombatStateComponent* State = Owner->FindComponentByClass<UCombatStateComponent>();
+					State && State->GetEquippedWeapon() == EPlayerWeaponType::WarHammer)
+				{
+					ExtraReach = 34.0f;
+				}
+			}
+			TipLoc += BladeDir * ExtraReach;
 		}
 	}
 	else if (MeshComp && MeshComp->DoesSocketExist(FallbackHandSocket))
