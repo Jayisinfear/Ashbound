@@ -21,6 +21,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "InputMappingContext.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -242,6 +243,19 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 	else
 	{
 		AddError(TEXT("L_AshboundArena map failed to load"));
+	}
+
+	UStaticMesh* ToriiMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Ashbound/Meshes/Blender/SM_AshboundTorii.SM_AshboundTorii"));
+	TestNotNull(TEXT("SM_AshboundTorii loads"), ToriiMesh);
+	if (ToriiMesh)
+	{
+		const UBodySetup* ToriiBody = ToriiMesh->GetBodySetup();
+		TestNotNull(TEXT("SM_AshboundTorii has BodySetup"), ToriiBody);
+		if (ToriiBody)
+		{
+			TestEqual(TEXT("SM_AshboundTorii uses complex-as-simple so doorway stays open"),
+				ToriiBody->CollisionTraceFlag, ECollisionTraceFlag::CTF_UseComplexAsSimple);
+		}
 	}
 
 	return !HasAnyErrors();

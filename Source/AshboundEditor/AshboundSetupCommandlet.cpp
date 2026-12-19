@@ -14,6 +14,7 @@
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/WeaponTraceComponent.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "UI/AshboundHUDWidget.h"
 #include "World/BossArenaGate.h"
 #include "World/GrapplePoint.h"
@@ -3162,6 +3163,24 @@ namespace
 
 		// Load Blender 5.3 sculpted hero architecture & foliage (with clean fallback to basic shapes)
 		UStaticMesh* BlenderToriiMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_AshboundTorii.SM_AshboundTorii"));
+		if (BlenderToriiMesh)
+		{
+			// Auto-imported convex hull wraps the entire Torii archway like an invisible wall; use exact triangle collision so players walk cleanly under the arch while pillars remain solid.
+			if (UBodySetup* ToriiBody = BlenderToriiMesh->GetBodySetup())
+			{
+				if (ToriiBody->CollisionTraceFlag != CTF_UseComplexAsSimple)
+				{
+					ToriiBody->CollisionTraceFlag = CTF_UseComplexAsSimple;
+					ToriiBody->InvalidatePhysicsData();
+					ToriiBody->CreatePhysicsMeshes();
+					BlenderToriiMesh->MarkPackageDirty();
+					if (!SavePackageAsset(BlenderToriiMesh))
+					{
+						UE_LOG(LogAshboundSetup, Error, TEXT("Failed to save open-archway collision on SM_AshboundTorii"));
+					}
+				}
+			}
+		}
 		UStaticMesh* BlenderToroMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ToroLantern.SM_ToroLantern"));
 		UStaticMesh* BlenderMapleMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_MapleTree.SM_MapleTree"));
 		UStaticMesh* BlenderPineMesh = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_PineTree.SM_PineTree"));
