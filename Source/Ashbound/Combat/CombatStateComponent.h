@@ -183,6 +183,7 @@ private:
 	bool bDeathblowIsBackstab = false;
 
 	int32 ComboIndex = 0;
+	double LastLightAttackEndWorldTime = 0.0;
 	FName ActiveAttackId = NAME_None;
 	bool bAttackCommitted = false;
 	bool bComboWindowOpen = false;

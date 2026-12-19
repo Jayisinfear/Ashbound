@@ -4046,6 +4046,8 @@ namespace
 			{ TEXT("Player_SprintSlash"), TEXT("AM_Player_SprintSlash") },
 			{ TEXT("Player_CombatArt_Whirlwind"), TEXT("AM_Player_Whirlwind") },
 			{ TEXT("Player_ChargedThrust"), TEXT("AM_Player_ChargedThrust") },
+			{ TEXT("Player_HeavyAttack"), TEXT("AM_Player_HeavyAttack") },
+			{ TEXT("Player_ChargeAttack"), TEXT("AM_Player_ChargeAttack") },
 			{ TEXT("Player_JumpKick"), TEXT("AM_Player_JumpKick") },
 			{ TEXT("Enemy_Slash_1"), TEXT("AM_Enemy_Slash_1") },
 			{ TEXT("Enemy_Slash_2"), TEXT("AM_Enemy_Slash_2") },
@@ -4274,26 +4276,36 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 			return BuildMontageFromDirectSequence(GSMontageDir, Spec, GreystoneSkel, GreystoneMesh, Seq);
 		};
 
-		// Exact sword_top velocity peaks measured via Saved/analyze_greystone.py
-		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.05f, 0.293f, 0.22f, 0.25f, true, true, false, false, LoadGSAnim(TEXT("Attack_A_Med"))))
+		// Exact sword_top velocity peaks measured via Saved/analyze_gs_moveset.py
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.05f, 0.283f, 0.21f, 0.24f, true, true, false, false, LoadGSAnim(TEXT("Attack_A_Med"))))
 		{
 			CreatedMontages.Add(TEXT("AM_Player_Light_1"), M);
-			CsvTimingOverrides.Add(TEXT("Player_Light_1"), FVector4(1.05f, 0.293f, 0.22f, 0.25f));
+			CsvTimingOverrides.Add(TEXT("Player_Light_1"), FVector4(1.05f, 0.283f, 0.21f, 0.24f));
 		}
-		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 0.92f, 0.160f, 0.12f, 0.14f, true, true, false, false, LoadGSAnim(TEXT("Attack_B_Fast"))))
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 1.20f, 0.267f, 0.20f, 0.23f, true, true, false, false, LoadGSAnim(TEXT("Attack_B_Med"))))
 		{
 			CreatedMontages.Add(TEXT("AM_Player_Light_2"), M);
-			CsvTimingOverrides.Add(TEXT("Player_Light_2"), FVector4(0.92f, 0.160f, 0.12f, 0.14f));
+			CsvTimingOverrides.Add(TEXT("Player_Light_2"), FVector4(1.20f, 0.267f, 0.20f, 0.23f));
 		}
-		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 0.92f, 0.180f, 0.13f, 0.15f, true, true, false, false, LoadGSAnim(TEXT("Attack_C_Fast"))))
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 1.35f, 0.283f, 0.21f, 0.24f, true, true, false, false, LoadGSAnim(TEXT("Attack_C_Med"))))
 		{
 			CreatedMontages.Add(TEXT("AM_Player_Light_3"), M);
-			CsvTimingOverrides.Add(TEXT("Player_Light_3"), FVector4(0.92f, 0.180f, 0.13f, 0.15f));
+			CsvTimingOverrides.Add(TEXT("Player_Light_3"), FVector4(1.35f, 0.283f, 0.21f, 0.24f));
 		}
-		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.00f, 0.267f, 0.20f, 0.23f, true, true, false, false, LoadGSAnim(TEXT("Attack_D_Med"))))
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 0.95f, 0.267f, 0.20f, 0.23f, true, true, false, false, LoadGSAnim(TEXT("Attack_D_Med"))))
 		{
 			CreatedMontages.Add(TEXT("AM_Player_Light_4"), M);
-			CsvTimingOverrides.Add(TEXT("Player_Light_4"), FVector4(1.00f, 0.267f, 0.20f, 0.23f));
+			CsvTimingOverrides.Add(TEXT("Player_Light_4"), FVector4(0.95f, 0.267f, 0.20f, 0.23f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_HeavyAttack"), TEXT("Heavy"), TEXT("Player_HeavyAttack"), 1.15f, 0.404f, 0.30f, 0.36f, true, true, false, false, LoadGSAnim(TEXT("Attack_PrimaryA"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_HeavyAttack"), M);
+			CsvTimingOverrides.Add(TEXT("Player_HeavyAttack"), FVector4(1.15f, 0.404f, 0.30f, 0.36f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_ChargeAttack"), TEXT("Charge"), TEXT("Player_ChargeAttack"), 1.10f, 0.917f, 0.65f, 0.80f, true, false, false, false, LoadGSAnim(TEXT("Ability_R"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_ChargeAttack"), M);
+			CsvTimingOverrides.Add(TEXT("Player_ChargeAttack"), FVector4(1.10f, 0.917f, 0.65f, 0.80f));
 		}
 		UAnimSequence* MixamoSlideAttack = LoadOrNull<UAnimSequence>(TEXT("/Game/Ashbound/Animations/Greystone/Mixamo/GS_AS_MX_GS_SlideAttack.GS_AS_MX_GS_SlideAttack"));
 		UAnimSequence* MixamoHighSpin = LoadOrNull<UAnimSequence>(TEXT("/Game/Ashbound/Animations/Greystone/Mixamo/GS_AS_MX_GS_HighSpinAttack.GS_AS_MX_GS_HighSpinAttack"));

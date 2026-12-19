@@ -194,6 +194,15 @@ void UCombatStateComponent::FinishActiveAction(uint64 ExpectedGenToken)
 	const bool bWasHealing = HasTag(AshboundTags::Action_Healing);
 	const bool bWasDeathblow = HasTag(AshboundTags::Action_Deathblow);
 	const bool bWasDodging = HasTag(AshboundTags::Action_Dodging);
+	const bool bWasPlayerLightCombo = OwnerCharacter && OwnerCharacter->IsPlayerControlled() && ActiveAttackId.ToString().StartsWith(TEXT("Player_Light_"));
+	if (bWasPlayerLightCombo && GetWorld())
+	{
+		LastLightAttackEndWorldTime = GetWorld()->GetTimeSeconds();
+	}
+	else if (HasTag(AshboundTags::Action_Attacking))
+	{
+		LastLightAttackEndWorldTime = 0.0;
+	}
 	SetActionDeadline(0.0);
 	ClearFallbackTraceTimers();
 	RestoreDodgeFriction();
@@ -261,6 +270,7 @@ void UCombatStateComponent::InterruptCurrentAction()
 	bDeathblowIsBackstab = false;
 	ActiveAttackMontage.Reset();
 	ComboIndex = 0;
+	LastLightAttackEndWorldTime = 0.0;
 	ActiveAttackId = NAME_None;
 	bAttackCommitted = false;
 	bComboWindowOpen = false;
@@ -422,7 +432,9 @@ bool UCombatStateComponent::TryStartLightAttack()
 	{
 		return false;
 	}
-	const int32 CandidateComboIndex = HasTag(AshboundTags::Action_Attacking) ? ((ComboIndex + 1) % 4) : 0;
+	const bool bWithinComboGrace = GetWorld() && LastLightAttackEndWorldTime > 0.0 && (GetWorld()->GetTimeSeconds() - LastLightAttackEndWorldTime) <= 1.25;
+	const bool bAdvanceCombo = (HasTag(AshboundTags::Action_Attacking) && bComboWindowOpen) || (!HasTag(AshboundTags::Action_Attacking) && bWithinComboGrace);
+	const int32 CandidateComboIndex = bAdvanceCombo ? ((ComboIndex + 1) % 4) : 0;
 	if (TryStartAttackById(ComboIds[CandidateComboIndex]))
 	{
 		if (bIsPlayerPawn && PostureComp)
@@ -430,6 +442,7 @@ bool UCombatStateComponent::TryStartLightAttack()
 			PostureComp->TryConsumeStamina(14.0f);
 		}
 		ComboIndex = CandidateComboIndex;
+		LastLightAttackEndWorldTime = 0.0;
 		return true;
 	}
 	return false;
@@ -454,13 +467,17 @@ bool UCombatStateComponent::TryStartHeavyAttack(bool bCharged)
 	{
 		return false;
 	}
+	const FName PrimaryHeavyId = bCharged ? FName(TEXT("Player_ChargeAttack")) : FName(TEXT("Player_HeavyAttack"));
+	const FName ChosenId = FindAttackRow(PrimaryHeavyId) ? PrimaryHeavyId : FName(TEXT("Player_ChargedThrust"));
 	const float StaminaCost = bCharged ? 34.0f : 26.0f;
-	if (TryStartAttackById(bCharged ? TEXT("Player_CombatArt_Whirlwind") : TEXT("Player_ChargedThrust")))
+	if (TryStartAttackById(ChosenId))
 	{
 		if (bIsPlayerPawn && PostureComp)
 		{
 			PostureComp->TryConsumeStamina(StaminaCost);
 		}
+		ComboIndex = 0;
+		LastLightAttackEndWorldTime = 0.0;
 		return true;
 	}
 	return false;
@@ -1221,6 +1238,7 @@ void UCombatStateComponent::ResetToIdle()
 	ActiveTags.Reset();
 	PendingDeathblowVictim.Reset();
 	ComboIndex = 0;
+	LastLightAttackEndWorldTime = 0.0;
 	ActiveAttackId = NAME_None;
 	bAttackCommitted = false;
 	bComboWindowOpen = false;

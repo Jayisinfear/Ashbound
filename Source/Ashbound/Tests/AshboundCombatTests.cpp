@@ -220,6 +220,21 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 		}
 		TestNotNull(TEXT("Player_SprintSlash row present"), AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Player_SprintSlash"), TEXT("AssetTest"), false));
 		TestNotNull(TEXT("Player_CombatArt_Whirlwind row present"), AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Player_CombatArt_Whirlwind"), TEXT("AssetTest"), false));
+		for (const TCHAR* PlayerRowId : {
+			TEXT("Player_Light_1"),
+			TEXT("Player_Light_2"),
+			TEXT("Player_Light_3"),
+			TEXT("Player_Light_4"),
+			TEXT("Player_HeavyAttack"),
+			TEXT("Player_ChargeAttack") })
+		{
+			const FAttackFrameDataRow* PlayerRow = AttackTable->FindRow<FAttackFrameDataRow>(PlayerRowId, TEXT("AssetTest"), false);
+			TestNotNull(FString::Printf(TEXT("%s row present"), PlayerRowId), PlayerRow);
+			if (PlayerRow)
+			{
+				TestNotNull(FString::Printf(TEXT("%s montage loads"), PlayerRowId), PlayerRow->Montage.LoadSynchronous());
+			}
+		}
 		for (const TCHAR* BossRowId : {
 			TEXT("Boss_FastFlurry_1"),
 			TEXT("Boss_FastFlurry_2"),
@@ -384,6 +399,10 @@ bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Has Attacking tag for Combat Art"), PlayerCombat->HasTag(AshboundTags::Action_Attacking));
 		PlayerCombat->InterruptCurrentAction();
 		TestTrue(TEXT("SprintSlash succeeds"), PlayerCombat->TryStartAttackById(TEXT("Player_SprintSlash")));
+		PlayerCombat->InterruptCurrentAction();
+		TestTrue(TEXT("Heavy attack (RMB tap) succeeds"), PlayerCombat->TryStartHeavyAttack(false));
+		PlayerCombat->InterruptCurrentAction();
+		TestTrue(TEXT("Charge attack (RMB hold) succeeds"), PlayerCombat->TryStartHeavyAttack(true));
 		PlayerCombat->InterruptCurrentAction();
 
 		// 5. Prosthetic cycling, shuriken self-damage immunity, enemy damage & brief hit stun.

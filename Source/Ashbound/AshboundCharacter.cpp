@@ -307,8 +307,8 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	}
 	else if (bChargingHeavy && CombatStateComp && !CombatStateComp->bEnableSekiroDeflect && GetWorld())
 	{
-		// Auto-release Charged Heavy (R2) once fully charged after 0.42s!
-		if ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.42)
+		// Auto-release Charged Heavy (R2) once fully charged after 0.50s!
+		if ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.50)
 		{
 			bChargingHeavy = false;
 			CombatStateComp->TryStartHeavyAttack(/*bCharged=*/true);
@@ -614,7 +614,7 @@ void AAshboundCharacter::OnGuardReleased()
 	{
 		if (bChargingHeavy)
 		{
-			const bool bCharged = GetWorld() && ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.36);
+			const bool bCharged = GetWorld() && ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.34);
 			bChargingHeavy = false;
 			CombatStateComp->TryStartHeavyAttack(bCharged);
 		}
