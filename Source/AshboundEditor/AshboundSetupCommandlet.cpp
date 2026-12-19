@@ -1616,7 +1616,9 @@ namespace
 		{
 			UANS_IFrameWindow* IFrames = NewObject<UANS_IFrameWindow>(Montage);
 			IFrames->bEnableMikiriWindow = false;
-			AddNotifyState(IFrames, 0.01f, FMath::Min(0.26f, AnimLen * 0.65f));
+			// Scale unscaled notify duration by PlayRate so real-time dodge i-frames stay ~0.32s across playback speeds.
+			const float SafeRate = FMath::Max(0.1f, Spec.PlayRate);
+			AddNotifyState(IFrames, 0.01f, FMath::Min(0.32f * SafeRate, AnimLen * 0.65f));
 		}
 
 		if (Spec.bAddDeathblowCollapse)
@@ -2665,7 +2667,9 @@ namespace
 		{
 			UANS_IFrameWindow* IFrames = NewObject<UANS_IFrameWindow>(Montage);
 			IFrames->bEnableMikiriWindow = false;
-			AddNotifyState(IFrames, 0.01f, FMath::Min(0.26f, AnimLen * 0.65f));
+			// Scale unscaled notify duration by PlayRate so real-time dodge i-frames stay ~0.32s across playback speeds.
+			const float SafeRate = FMath::Max(0.1f, Spec.PlayRate);
+			AddNotifyState(IFrames, 0.01f, FMath::Min(0.32f * SafeRate, AnimLen * 0.65f));
 		}
 		if (Spec.bAddDeathblowCollapse)
 		{
@@ -2677,6 +2681,237 @@ namespace
 		FAssetRegistryModule::AssetCreated(Montage);
 		SavePackageAsset(Montage);
 		return Montage;
+	}
+
+	bool TrimAnimSequenceInPlace(UAnimSequence* Seq, float StartSec, float EndSec, const UAnimSequence* PelvisMotionSrc = nullptr)
+	{
+		if (!Seq || EndSec <= StartSec + 0.1f)
+		{
+			return false;
+		}
+		const IAnimationDataModel* Model = Seq->GetDataModel();
+		if (!Model)
+		{
+			return false;
+		}
+		const float OrigLen = Seq->GetPlayLength();
+		const float TargetLen = EndSec - StartSec;
+		if (FMath::IsNearlyEqual(OrigLen, TargetLen, 0.08f))
+		{
+			return true;
+		}
+		if (OrigLen < TargetLen)
+		{
+			UE_LOG(LogAshboundSetup, Warning, TEXT("Sequence %s (%.3fs) shorter than trim window (%.3fs)"), *Seq->GetName(), OrigLen, TargetLen);
+			return false;
+		}
+		const int32 TotalFrames = Model->GetNumberOfKeys();
+		if (TotalFrames < 4)
+		{
+			return false;
+		}
+		const double ModelRate = Model->GetFrameRate().AsDecimal();
+		const double FrameRate = (ModelRate > 1.0) ? ModelRate : ((OrigLen > 0.01f) ? (static_cast<double>(TotalFrames - 1) / static_cast<double>(OrigLen)) : 30.0);
+		const int32 StartIdx = FMath::Clamp(FMath::RoundToInt(StartSec * FrameRate), 0, TotalFrames - 2);
+		const int32 EndIdx = FMath::Clamp(FMath::RoundToInt(EndSec * FrameRate), StartIdx + 2, TotalFrames - 1);
+		const int32 NewKeyCount = EndIdx - StartIdx + 1;
+
+		// Optional: transplant world-space pelvis somersault rotation & Z arc from source UEFN roll
+		// because UE5.9 IKRetargetBatchOperation can leave Paragon pelvis rotation locked during full 360 flips.
+		TArray<FTransform> SrcPelvisKeys;
+		FQuat SrcPelvisStartRot = FQuat::Identity;
+		if (PelvisMotionSrc && PelvisMotionSrc->GetDataModel() && PelvisMotionSrc->GetDataModel()->IsValidBoneTrackName(TEXT("pelvis")))
+		{
+			const IAnimationDataModel* SrcModel = PelvisMotionSrc->GetDataModel();
+			SrcModel->GetBoneTrackTransforms(TEXT("pelvis"), SrcPelvisKeys);
+			if (SrcPelvisKeys.Num() > 0)
+			{
+				const int32 SrcStartIdx = FMath::Clamp(FMath::RoundToInt(StartSec * SrcModel->GetFrameRate().AsDecimal()), 0, SrcPelvisKeys.Num() - 1);
+				SrcPelvisStartRot = SrcPelvisKeys[SrcStartIdx].GetRotation().GetNormalized();
+			}
+		}
+		const double SrcRate = (PelvisMotionSrc && PelvisMotionSrc->GetDataModel()) ? FMath::Max(1.0, PelvisMotionSrc->GetDataModel()->GetFrameRate().AsDecimal()) : FrameRate;
+
+		TArray<FName> TrackNames;
+		Model->GetBoneTrackNames(TrackNames);
+		TMap<FName, TArray<FTransform>> SlicedTracks;
+		SlicedTracks.Reserve(TrackNames.Num());
+		for (const FName& BoneName : TrackNames)
+		{
+			TArray<FTransform> Keys;
+			Model->GetBoneTrackTransforms(BoneName, Keys);
+			if (Keys.Num() == 0)
+			{
+				continue;
+			}
+			TArray<FTransform> Slice;
+			Slice.Reserve(NewKeyCount);
+			const FTransform FirstT = Keys[FMath::Min(StartIdx, Keys.Num() - 1)];
+			const FVector FirstLoc = FirstT.GetLocation();
+			const FQuat FirstRot = FirstT.GetRotation().GetNormalized();
+			const float PelvisLiftZ = (BoneName == TEXT("pelvis") && FirstLoc.Z < 60.0f) ? (96.0f - FirstLoc.Z) : 0.0f;
+			for (int32 i = StartIdx; i <= EndIdx; ++i)
+			{
+				FTransform T = Keys[FMath::Min(i, Keys.Num() - 1)];
+				if (BoneName == TEXT("root"))
+				{
+					T = FTransform::Identity;
+				}
+				else if (BoneName == TEXT("pelvis"))
+				{
+					// Strip horizontal XY travel so dodge velocity drives motion cleanly while preserving full roll Z arc & 360 rotation.
+					FVector L = T.GetLocation();
+					L.X = FirstLoc.X;
+					L.Y = FirstLoc.Y;
+					if (SrcPelvisKeys.Num() > 0)
+					{
+						const double SampleSec = StartSec + static_cast<double>(i - StartIdx) / FrameRate;
+						const int32 SrcIdx = FMath::Clamp(FMath::RoundToInt(SampleSec * SrcRate), 0, SrcPelvisKeys.Num() - 1);
+						const FTransform& SrcT = SrcPelvisKeys[SrcIdx];
+						const FQuat SrcDeltaWorld = SrcT.GetRotation().GetNormalized() * SrcPelvisStartRot.Inverse();
+						T.SetRotation((SrcDeltaWorld * FirstRot).GetNormalized());
+						L.Z = FMath::Max(24.0f, SrcT.GetLocation().Z + 12.0f);
+					}
+					else
+					{
+						L.Z += PelvisLiftZ;
+					}
+					T.SetLocation(L);
+				}
+				Slice.Add(T);
+			}
+			SlicedTracks.Add(BoneName, MoveTemp(Slice));
+		}
+
+		IAnimationDataController& DataCtrl = Seq->GetController();
+		DataCtrl.OpenBracket(FText::FromString(TEXT("Trim UEFN Ground Roll")), false);
+		DataCtrl.SetNumberOfFrames(FFrameNumber(NewKeyCount - 1), false);
+		for (const TPair<FName, TArray<FTransform>>& Pair : SlicedTracks)
+		{
+			TArray<FVector> Pos; TArray<FQuat> Rot; TArray<FVector> Scale;
+			Pos.Reserve(NewKeyCount); Rot.Reserve(NewKeyCount); Scale.Reserve(NewKeyCount);
+			for (const FTransform& T : Pair.Value)
+			{
+				Pos.Add(T.GetLocation());
+				Rot.Add(T.GetRotation().GetNormalized());
+				Scale.Add(T.GetScale3D());
+			}
+			DataCtrl.SetBoneTrackKeys(Pair.Key, Pos, Rot, Scale, false);
+		}
+		DataCtrl.CloseBracket(false);
+
+		Seq->bEnableRootMotion = false;
+		Seq->bForceRootLock = true;
+		Seq->PostEditChange();
+		SavePackageAsset(Seq);
+		UE_LOG(LogAshboundSetup, Log, TEXT("Trimmed %s -> %.3fs (%d keys)"), *Seq->GetName(), Seq->GetPlayLength(), NewKeyCount);
+		return true;
+	}
+
+	UAnimSequence* RetargetUEFNGroundRoll(
+		USkeletalMesh* TargetMesh,
+		const FString& TargetTag,
+		const FString& DestFolder)
+	{
+		if (!TargetMesh)
+		{
+			return nullptr;
+		}
+		UAnimSequence* SrcRoll = LoadOrNull<UAnimSequence>(TEXT("/Game/Characters/UEFN_Mannequin/Animations/Jump/M_Neutral_Jump_F_Land_Roll_Lfoot.M_Neutral_Jump_F_Land_Roll_Lfoot"));
+		USkeletalMesh* UEFNMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/Characters/UEFN_Mannequin/Meshes/SKM_UEFN_Mannequin.SKM_UEFN_Mannequin"));
+		UIKRigDefinition* UEFNRig = LoadOrNull<UIKRigDefinition>(TEXT("/Game/Characters/UEFN_Mannequin/Rigs/IK_UEFN_Mannequin.IK_UEFN_Mannequin"));
+		if (!SrcRoll || !UEFNMesh || !UEFNRig)
+		{
+			return nullptr;
+		}
+
+		const FString OutName = TEXT("M_Neutral_Jump_F_Land_Roll_Lfoot");
+		const FString ExistingPath = DestFolder / OutName + TEXT(".") + OutName;
+		if (UAnimSequence* Existing = LoadOrNull<UAnimSequence>(ExistingPath))
+		{
+			if (Existing->GetSkeleton() == TargetMesh->GetSkeleton() && FMath::IsNearlyEqual(Existing->GetPlayLength(), 1.15f, 0.08f))
+			{
+				return Existing;
+			}
+		}
+
+		const FString RigName = FString::Printf(TEXT("IK_%s"), *TargetTag);
+		const FString RigPkgPath = TEXT("/Game/Ashbound/Mixamo") / RigName;
+		UPackage* RigPkg = PreparePackage(RigPkgPath);
+		UIKRigDefinition* TargetRig = FindObject<UIKRigDefinition>(RigPkg, *RigName);
+		if (!TargetRig)
+		{
+			TargetRig = NewObject<UIKRigDefinition>(RigPkg, FName(*RigName), RF_Public | RF_Standalone);
+		}
+		if (UIKRigController* Ctrl = UIKRigController::GetController(TargetRig))
+		{
+			Ctrl->SetSkeletalMesh(TargetMesh);
+			Ctrl->ApplyAutoGeneratedRetargetDefinition();
+			FAssetRegistryModule::AssetCreated(TargetRig);
+			SavePackageAsset(TargetRig);
+		}
+
+		const FString RtgName = FString::Printf(TEXT("RTG_UEFN_To%s"), *TargetTag);
+		const FString RtgPkgPath = TEXT("/Game/Ashbound/Mixamo") / RtgName;
+		UPackage* RtgPkg = PreparePackage(RtgPkgPath);
+		UIKRetargeter* Retargeter = FindObject<UIKRetargeter>(RtgPkg, *RtgName);
+		if (!Retargeter)
+		{
+			Retargeter = NewObject<UIKRetargeter>(RtgPkg, FName(*RtgName), RF_Public | RF_Standalone);
+		}
+		if (UIKRetargeterController* RtgCtrl = UIKRetargeterController::GetController(Retargeter))
+		{
+			RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Source, UEFNRig);
+			RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Target, TargetRig);
+			RtgCtrl->RemoveAllOps();
+			RtgCtrl->AddDefaultOps();
+			RtgCtrl->AutoMapChains(EAutoMapChainType::Fuzzy, true);
+			RtgCtrl->AutoAlignAllBones(ERetargetSourceOrTarget::Source, ERetargetAutoAlignMethod::ChainToChain);
+			for (int32 OpIdx = 0; OpIdx < RtgCtrl->GetNumRetargetOps(); ++OpIdx)
+			{
+				if (UIKRetargetPelvisMotionController* PelvisCtrl = Cast<UIKRetargetPelvisMotionController>(RtgCtrl->GetOpController(OpIdx)))
+				{
+					FIKRetargetPelvisMotionOpSettings PelvisSettings = PelvisCtrl->GetSettings();
+					PelvisSettings.SourcePelvisBone.BoneName = TEXT("pelvis");
+					PelvisSettings.TargetPelvisBone.BoneName = TEXT("pelvis");
+					PelvisSettings.RotationAlpha = 1.0;
+					PelvisSettings.TranslationAlpha = 1.0;
+					PelvisSettings.BlendToAbsoluteOffset = FVector(0.0, 0.0, 1.0);
+					PelvisSettings.ScaleHorizontal = 0.0;
+					PelvisSettings.AffectIKHorizontal = 0.0;
+					PelvisCtrl->SetSettings(PelvisSettings);
+				}
+			}
+			FAssetRegistryModule::AssetCreated(Retargeter);
+			SavePackageAsset(Retargeter);
+		}
+
+		FIKRetargetBatchOperationInputs Inputs;
+		Inputs.AssetsToRetarget = { FAssetData(SrcRoll) };
+		Inputs.SourceMesh = UEFNMesh;
+		Inputs.TargetMesh = TargetMesh;
+		Inputs.IKRetargetAsset = Retargeter;
+		Inputs.TargetPath = DestFolder;
+		Inputs.bOverwriteExistingFiles = true;
+		Inputs.bIncludeReferencedAssets = false;
+		const TArray<FIKRetargetBatchAssetResult> Results = UIKRetargetBatchOperation::RunBatchRetargetWithResults(Inputs);
+		for (const FIKRetargetBatchAssetResult& Res : Results)
+		{
+			if (Res.Status == EIKRetargetBatchAssetStatus::Retargeted)
+			{
+				if (UAnimSequence* RetSeq = Cast<UAnimSequence>(Res.RetargetedAsset.GetAsset()))
+				{
+					// Verified via Saved/gas_roll_window.txt: [1.00s..2.15s] is the exact ground-level tuck-and-roll slice (pZ: 89->15->86).
+					if (!TrimAnimSequenceInPlace(RetSeq, 1.00f, 2.15f, SrcRoll) || !FMath::IsNearlyEqual(RetSeq->GetPlayLength(), 1.15f, 0.08f))
+					{
+						UE_LOG(LogAshboundSetup, Warning, TEXT("Trim failed or produced unexpected duration for %s (%.3fs)"), *RetSeq->GetName(), RetSeq->GetPlayLength());
+						return nullptr;
+					}
+					return RetSeq;
+				}
+			}
+		}
+		return nullptr;
 	}
 
 	UAnimSequence* RetargetSingleMannyClip(
@@ -2739,12 +2974,17 @@ namespace
 			RtgCtrl->RemoveAllOps();
 			RtgCtrl->AddDefaultOps();
 			RtgCtrl->AutoMapChains(EAutoMapChainType::Fuzzy, true);
-			RtgCtrl->AutoAlignAllBones(ERetargetSourceOrTarget::Target, ERetargetAutoAlignMethod::ChainToChain);
+			RtgCtrl->AutoAlignAllBones(ERetargetSourceOrTarget::Source, ERetargetAutoAlignMethod::ChainToChain);
 			for (int32 OpIdx = 0; OpIdx < RtgCtrl->GetNumRetargetOps(); ++OpIdx)
 			{
 				if (UIKRetargetPelvisMotionController* PelvisCtrl = Cast<UIKRetargetPelvisMotionController>(RtgCtrl->GetOpController(OpIdx)))
 				{
 					FIKRetargetPelvisMotionOpSettings PelvisSettings = PelvisCtrl->GetSettings();
+					PelvisSettings.SourcePelvisBone.BoneName = TEXT("pelvis");
+					PelvisSettings.TargetPelvisBone.BoneName = TEXT("pelvis");
+					PelvisSettings.RotationAlpha = 1.0;
+					PelvisSettings.TranslationAlpha = 1.0;
+					PelvisSettings.BlendToAbsoluteOffset = FVector(0.0, 0.0, 1.0);
 					PelvisSettings.ScaleHorizontal = 0.0;
 					PelvisSettings.AffectIKHorizontal = 0.0;
 					PelvisCtrl->SetSettings(PelvisSettings);
@@ -3914,20 +4154,28 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 			CsvTimingOverrides.Add(TEXT("Player_JumpKick"), FVector4(1.05f, 0.284f, 0.18f, 0.24f));
 		}
 
-		UAnimSequence* GSDodgeSeq = RetargetSingleMannyClip(
-			TEXT("MM_Dash"),
-			LoadOrNull<UAnimSequence>(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash")),
-			MannyMesh,
+		UAnimSequence* GSDodgeSeq = RetargetUEFNGroundRoll(
 			GreystoneMesh,
 			TEXT("Greystone"),
 			TEXT("/Game/Ashbound/Animations/Greystone"));
+		const float GSDodgeRate = GSDodgeSeq ? 1.85f : 1.35f;
+		if (!GSDodgeSeq)
+		{
+			GSDodgeSeq = RetargetSingleMannyClip(
+				TEXT("MM_Dash"),
+				LoadOrNull<UAnimSequence>(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash")),
+				MannyMesh,
+				GreystoneMesh,
+				TEXT("Greystone"),
+				TEXT("/Game/Ashbound/Animations/Greystone"));
+		}
 		if (!GSDodgeSeq)
 		{
 			GSDodgeSeq = LoadGSAnim(TEXT("Jump_Start"));
 		}
 
 		TMap<FString, UAnimMontage*> GSOverrides;
-		GSOverrides.Add(TEXT("Dodge"), BuildGSMontage(TEXT("AM_GS_Dodge"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, false, false, true, false, GSDodgeSeq));
+		GSOverrides.Add(TEXT("Dodge"), BuildGSMontage(TEXT("AM_GS_Dodge"), NAME_None, NAME_None, GSDodgeRate, 0.0f, 0.0f, 0.0f, false, false, true, false, GSDodgeSeq));
 		GSOverrides.Add(TEXT("HealDrink"), BuildGSMontage(TEXT("AM_GS_HealDrink"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Cast"))));
 		GSOverrides.Add(TEXT("HitReact"), BuildGSMontage(TEXT("AM_GS_HitReact"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("HitReact_Front"))));
 		GSOverrides.Add(TEXT("DeflectRecoil"), BuildGSMontage(TEXT("AM_GS_DeflectRecoil"), NAME_None, NAME_None, 1.20f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Deflect_InPlace"))));
