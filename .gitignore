@@ -20,3 +20,10 @@ Build/
 
 # Raw source art packs (stored outside Content/)
 SourceArt/
+
+# Downloaded free Fab/Epic asset packs (multi-GB; exceeds GitHub LFS free quota)
+Content/Paragon*/
+Content/DarkRuins*/
+Content/Megascans/
+Content/Medieval*/
+Content/GameAnimationSample*/

@@ -38,19 +38,25 @@ bool FAshboundResolveHitTest::RunTest(const FString& Parameters)
 	Slash.BlockedPostureDamage = 30.0f;
 	Slash.DeflectedAttackerPostureDamage = 40.0f;
 
-	// 1. Deflect within timestamp window beats Hit/Block and never breaks defender posture.
+	// 1. Opt-in deflect works when bAllowDeflect=true; pure Elden Ring default (false) disables deflect.
 	FDefenderCombatState Deflecting;
 	Deflecting.bIsGuarding = true;
+	Deflecting.bAllowDeflect = true;
 	Deflecting.GuardPressedTime = 1.00;
 	Deflecting.HitTime = 1.10;
 	Deflecting.EffectiveDeflectWindowSec = 0.15f;
 
 	const FResolveHitResult DeflectRes = ResolveHit(Slash, Deflecting, 99.0f, 100.0f);
-	TestEqual(TEXT("Deflect outcome"), DeflectRes.Outcome, EResolveHitOutcome::Deflected);
+	TestEqual(TEXT("Opt-in deflect outcome"), DeflectRes.Outcome, EResolveHitOutcome::Deflected);
 	TestEqual(TEXT("Deflect zero health dmg"), DeflectRes.DefenderHealthDamage, 0.0f);
 	TestFalse(TEXT("Deflect never posture-breaks defender"), DeflectRes.bBreakDefenderPosture);
 	TestEqual(TEXT("Deflect damages attacker posture"), DeflectRes.AttackerPostureDamage, 40.0f);
 	TestEqual(TEXT("Deflect causes zero defender posture damage"), DeflectRes.DefenderPostureDamage, 0.0f);
+
+	FDefenderCombatState EldenNoDeflect = Deflecting;
+	EldenNoDeflect.bAllowDeflect = false;
+	const FResolveHitResult NoDeflectRes = ResolveHit(Slash, EldenNoDeflect, 0.0f, 100.0f);
+	TestEqual(TEXT("Pure Elden Ring mode disables deflect"), NoDeflectRes.Outcome, EResolveHitOutcome::Blocked);
 
 	// 2. Late guard becomes regular Block and can break posture.
 	FDefenderCombatState Blocking = Deflecting;
@@ -290,13 +296,23 @@ bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
 		Combat->InterruptCurrentAction();
 		TestEqual(TEXT("GroundFriction restored after dodge"), MoveComp->GroundFriction, OrigFriction);
 
-		// 2. Guard + resume guard preserves guarding cleanly.
-		TestTrue(TEXT("TryStartGuard succeeds"), Combat->TryStartGuard());
+		// 2. Pure Elden Ring mode disables Sekiro Guard; Stamina consumes & restores cleanly.
+		TestFalse(TEXT("Pure Elden Ring default disables Sekiro deflect"), Combat->bEnableSekiroDeflect);
+		TestFalse(TEXT("TryStartGuard disabled when deflect off"), Combat->TryStartGuard());
+		Combat->bEnableSekiroDeflect = true;
+		TestTrue(TEXT("TryStartGuard works when explicitly re-enabled"), Combat->TryStartGuard());
 		TestTrue(TEXT("Has Guarding tag"), Combat->HasTag(AshboundTags::Action_Guarding));
 		Combat->StopGuard();
 		TestFalse(TEXT("StopGuard removes Guarding tag"), Combat->HasTag(AshboundTags::Action_Guarding));
 		Combat->TryResumeHeldGuard();
 		TestTrue(TEXT("TryResumeHeldGuard restores Guarding tag"), Combat->HasTag(AshboundTags::Action_Guarding));
+		Combat->bEnableSekiroDeflect = false;
+		Combat->StopGuard();
+
+		TestTrue(TEXT("Stamina consumes cleanly"), Posture->TryConsumeStamina(25.0f));
+		TestEqual(TEXT("Stamina reduced to 75"), Posture->GetStamina(), 75.0f);
+		Posture->RestoreAll();
+		TestEqual(TEXT("RestoreAll refills stamina"), Posture->GetStamina(), Posture->MaxStamina);
 
 		// 3. Death disables movement and pawn collision; NotifyResurrected restores both.
 		Posture->ApplyHealthDamage(Posture->MaxHealth * 2.0f);

@@ -177,6 +177,7 @@ public:
 	FORCEINLINE UCameraComponent* GetFollowCamera() const { return FollowCamera; }
 	FORCEINLINE UCombatStateComponent* GetCombatStateComponent() const { return CombatStateComp; }
 	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
+	FORCEINLINE UWeaponTraceComponent* GetWeaponTraceComponent() const { return WeaponTraceComp; }
 	FORCEINLINE UStaticMeshComponent* GetKatanaMeshComponent() const { return KatanaMeshComp; }
 	FORCEINLINE UStaticMeshComponent* GetScabbardMeshComponent() const { return ScabbardMeshComp; }
 	FORCEINLINE UStaticMeshComponent* GetHeadgearMeshComponent() const { return HeadgearMeshComp; }
@@ -212,6 +213,8 @@ private:
 	float ImpactFOVPunch = 0.0f;
 	bool bIsSprinting = false;
 	bool bGuardInputHeld = false;
+	bool bChargingHeavy = false;
+	double HeavyChargeStartWorldTime = 0.0;
 	bool bRestoreCameraLagNextTick = false;
 
 	UFUNCTION()

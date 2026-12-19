@@ -132,7 +132,9 @@ void UAshboundHUDWidget::HandleBossDefeated(AActor* DeadBoss)
 	}
 	if (VictoryBannerText && GetWorld())
 	{
-		VictoryBannerText->SetText(FText::FromString(TEXT("IMMORTALITY SEVERED\nSHINOBI EXECUTION")));
+		const UCombatStateComponent* CombatState = CachedPlayer.IsValid() ? CachedPlayer->GetCombatStateComponent() : nullptr;
+		const bool bSekiro = CombatState && CombatState->bEnableSekiroDeflect;
+		VictoryBannerText->SetText(FText::FromString(bSekiro ? TEXT("IMMORTALITY SEVERED\nSHINOBI EXECUTION") : TEXT("DEMIGOD FELLED")));
 		VictoryBannerText->SetVisibility(ESlateVisibility::HitTestInvisible);
 		VictoryHideWorldTime = GetWorld()->GetTimeSeconds() + 4.5;
 	}
@@ -171,8 +173,13 @@ void UAshboundHUDWidget::HandlePerilousTelegraph(EPerilousType PerilousType, AAc
 	switch (PerilousType)
 	{
 	case EPerilousType::Thrust:
-		Label = TEXT("PERILOUS THRUST  -  [RMB] DEFLECT / [SHIFT] DODGE");
+	{
+		const UCombatStateComponent* CombatState = CachedPlayer.IsValid() ? CachedPlayer->GetCombatStateComponent() : nullptr;
+		Label = (CombatState && CombatState->bEnableSekiroDeflect)
+			? TEXT("PERILOUS THRUST  -  [RMB] DEFLECT / [SHIFT] DODGE")
+			: TEXT("HEAVY THRUST  -  [SHIFT] DODGE ROLL");
 		break;
+	}
 	case EPerilousType::Sweep:
 		Label = TEXT("PERILOUS SWEEP  -  [SPACE] JUMP");
 		break;
@@ -251,11 +258,22 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		}
 		if (PlayerPostureBar && PlayerPosture->MaxPosture > 0.0f)
 		{
-			const float Pct = FMath::Clamp(PlayerPosture->GetPosture() / PlayerPosture->MaxPosture, 0.0f, 1.0f);
-			PlayerPostureBar->SetPercent(Pct);
-			const float Pulse = (Pct >= 0.72f) ? (0.85f + 0.15f * FMath::Sin(static_cast<float>(Now) * 14.0f)) : 1.0f;
-			const FLinearColor BarCol = FMath::Lerp(FLinearColor(0.95f, 0.68f, 0.14f, 1.0f), FLinearColor(1.0f, 0.14f, 0.08f, 1.0f), FMath::Pow(Pct, 1.4f)) * FLinearColor(Pulse, Pulse, Pulse, 1.0f);
-			PlayerPostureBar->SetFillColorAndOpacity(BarCol);
+			const UCombatStateComponent* CombatState = CachedPlayer->GetCombatStateComponent();
+			if (CombatState && !CombatState->bEnableSekiroDeflect && PlayerPosture->MaxStamina > 0.0f)
+			{
+				// Pure Elden Ring mode: Player bar renders Emerald Stamina instead of Sekiro Posture.
+				const float SPct = FMath::Clamp(PlayerPosture->GetStamina() / PlayerPosture->MaxStamina, 0.0f, 1.0f);
+				PlayerPostureBar->SetPercent(SPct);
+				PlayerPostureBar->SetFillColorAndOpacity(FLinearColor(0.18f, 0.68f, 0.34f, 1.0f));
+			}
+			else
+			{
+				const float Pct = FMath::Clamp(PlayerPosture->GetPosture() / PlayerPosture->MaxPosture, 0.0f, 1.0f);
+				PlayerPostureBar->SetPercent(Pct);
+				const float Pulse = (Pct >= 0.72f) ? (0.85f + 0.15f * FMath::Sin(static_cast<float>(Now) * 14.0f)) : 1.0f;
+				const FLinearColor BarCol = FMath::Lerp(FLinearColor(0.95f, 0.68f, 0.14f, 1.0f), FLinearColor(1.0f, 0.14f, 0.08f, 1.0f), FMath::Pow(Pct, 1.4f)) * FLinearColor(Pulse, Pulse, Pulse, 1.0f);
+				PlayerPostureBar->SetFillColorAndOpacity(BarCol);
+			}
 		}
 		if (GourdCountText)
 		{
@@ -385,13 +403,17 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				CanvasSlot->SetPosition(ScreenPos / DPIScale);
 			}
 			const bool bBroken = LockedPosture->IsPostureBroken();
-			const bool bParryFlash = bPlayerAliveHUD && bParryCueActive && (!ParryCueAttacker.IsValid() || ParryCueAttacker.Get() == Locked) && (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime);
+			const UCombatStateComponent* PlayerState = CachedPlayer->GetCombatStateComponent();
+			const bool bSekiroDeflect = PlayerState && PlayerState->bEnableSekiroDeflect;
+			const bool bParryFlash = bSekiroDeflect && bPlayerAliveHUD && bParryCueActive && (!ParryCueAttacker.IsValid() || ParryCueAttacker.Get() == Locked) && (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime);
 			if (bParryCueActive && Now > ParryCueEndWorldTime)
 			{
 				bParryCueActive = false;
 				ParryCueAttacker.Reset();
 			}
-			const FString ReticleStr = bBroken ? TEXT("[DEATHBLOW]") : (bParryFlash ? TEXT("(PARRY)") : TEXT("(+)"));
+			const FString ReticleStr = bBroken
+				? (bSekiroDeflect ? TEXT("[DEATHBLOW]") : TEXT("[CRITICAL]"))
+				: (bParryFlash ? TEXT("(PARRY)") : TEXT("(+)"));
 			const FLinearColor ReticleCol = bBroken
 				? FLinearColor(0.98f, 0.14f, 0.12f, 1.0f)
 				: (bParryFlash ? FLinearColor(1.0f, 0.85f, 0.15f, 1.0f) : FLinearColor(0.98f, 0.98f, 0.98f, 0.95f));
@@ -448,7 +470,9 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		{
 			if (UTextBlock* PromptTextBlock = Cast<UTextBlock>(DeathblowPrompt))
 			{
-				PromptTextBlock->SetText(FText::FromString(TEXT("DEATHBLOW [LMB]")));
+				const UCombatStateComponent* CombatState = CachedPlayer->GetCombatStateComponent();
+				const bool bSekiro = CombatState && CombatState->bEnableSekiroDeflect;
+				PromptTextBlock->SetText(FText::FromString(bSekiro ? TEXT("DEATHBLOW [LMB]") : TEXT("CRITICAL [LMB]")));
 			}
 			DeathblowPrompt->SetVisibility(ESlateVisibility::HitTestInvisible);
 		}

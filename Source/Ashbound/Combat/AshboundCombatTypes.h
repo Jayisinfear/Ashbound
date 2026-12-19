@@ -85,6 +85,7 @@ struct ASHBOUND_API FDefenderCombatState
 	bool bIsInMikiriWindow = false;
 	bool bIsHealing = false;
 	bool bFacingAttacker = true;
+	bool bAllowDeflect = false;
 	double GuardPressedTime = -10.0;
 	double HitTime = 0.0;
 	float EffectiveDeflectWindowSec = 0.15f;

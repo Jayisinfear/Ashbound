@@ -37,6 +37,14 @@ void UPostureComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 			BurnEndWorldTime = 0.0;
 		}
 	}
+	if (!FMath::IsFinite(CurrentStamina))
+	{
+		CurrentStamina = 0.0f;
+	}
+	else if (!bIsDead && FMath::IsFinite(DeltaTime) && DeltaTime > 0.0f && CurrentStamina < MaxStamina && (Now - LastStaminaUseTime) >= static_cast<double>(StaminaRegenDelaySec))
+	{
+		CurrentStamina = FMath::Min(MaxStamina, CurrentStamina + StaminaRegenPerSec * DeltaTime);
+	}
 	if (bIsDead || bIsPostureBroken || CurrentPosture <= 0.0f)
 	{
 		return;
@@ -205,10 +213,29 @@ void UPostureComponent::SetBurningState(bool bInBurning)
 	BurnEndWorldTime = (bInBurning && GetWorld()) ? (GetWorld()->GetTimeSeconds() + 4.5) : 0.0;
 }
 
+bool UPostureComponent::TryConsumeStamina(float Amount)
+{
+	if (bIsDead || !FMath::IsFinite(Amount) || Amount <= 0.0f)
+	{
+		return false;
+	}
+	if (!FMath::IsFinite(CurrentStamina) || CurrentStamina <= 0.5f)
+	{
+		return false;
+	}
+	// Soulsborne rule: any positive stamina lets you commit the action (drains cleanly to 0).
+	CurrentStamina = FMath::Max(0.0f, CurrentStamina - Amount);
+	LastStaminaUseTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	return true;
+}
+
 void UPostureComponent::RestoreAll()
 {
-	MaxHealth = FMath::Max(1.0f, MaxHealth);
-	MaxPosture = FMath::Max(1.0f, MaxPosture);
+	MaxHealth = FMath::IsFinite(MaxHealth) ? FMath::Max(1.0f, MaxHealth) : 1.0f;
+	MaxPosture = FMath::IsFinite(MaxPosture) ? FMath::Max(1.0f, MaxPosture) : 1.0f;
+	MaxStamina = FMath::IsFinite(MaxStamina) ? FMath::Max(1.0f, MaxStamina) : 1.0f;
+	StaminaRegenPerSec = FMath::IsFinite(StaminaRegenPerSec) ? FMath::Max(0.0f, StaminaRegenPerSec) : 0.0f;
+	StaminaRegenDelaySec = FMath::IsFinite(StaminaRegenDelaySec) ? FMath::Max(0.0f, StaminaRegenDelaySec) : 0.0f;
 	MaxDeathblowNodes = FMath::Max(1, MaxDeathblowNodes);
 	MaxGourdCharges = FMath::Max(0, MaxGourdCharges);
 	MaxResurrectionNodes = FMath::Max(0, MaxResurrectionNodes);
@@ -220,10 +247,12 @@ void UPostureComponent::RestoreAll()
 	BurnEndWorldTime = 0.0;
 	CurrentHealth = MaxHealth;
 	CurrentPosture = 0.0f;
+	CurrentStamina = MaxStamina;
 	RemainingDeathblowNodes = FMath::Max(1, MaxDeathblowNodes);
 	RemainingGourdCharges = MaxGourdCharges;
 	RemainingResurrectionNodes = MaxResurrectionNodes;
 	LastPostureHitTime = GetWorld() ? (GetWorld()->GetTimeSeconds() - static_cast<double>(PostureRegenDelaySec)) : -10.0;
+	LastStaminaUseTime = GetWorld() ? (GetWorld()->GetTimeSeconds() - static_cast<double>(StaminaRegenDelaySec)) : -10.0;
 	OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
 	BroadcastVitals();
 }

@@ -53,6 +53,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
 	bool bConsumeGourdOnStart = true;
 
+	/** Pure Elden Ring default (false): dodge-roll + stamina + charged heavy + stance break, no Sekiro deflect/parry. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Tuning")
+	bool bEnableSekiroDeflect = false;
+
 	UPROPERTY(BlueprintAssignable, Category = "Combat|Events")
 	FOnCombatHitResolved OnCombatHitResolved;
 
@@ -93,6 +97,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
 	bool TryStartChargedThrust();
+
+	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
+	bool TryStartHeavyAttack(bool bCharged);
 
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
 	bool TryStartCombatArt();

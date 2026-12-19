@@ -12,6 +12,8 @@
 #include "Combat/AshboundCombatTypes.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatStateComponent.h"
+#include "Combat/PostureComponent.h"
+#include "Combat/WeaponTraceComponent.h"
 #include "UI/AshboundHUDWidget.h"
 #include "World/BossArenaGate.h"
 #include "World/GrapplePoint.h"
@@ -2212,6 +2214,625 @@ namespace
 		return RetargetABP;
 	}
 
+	UAnimBlueprint* CreateParagonAnimBlueprint(
+		const FString& DestFolder,
+		const FString& AssetName,
+		USkeleton* TargetSkeleton,
+		USkeletalMesh* TargetMesh,
+		UBlendSpace* LocomotionBS,
+		UAnimSequence* FallSeq,
+		UAnimSequence* DeathSeq)
+	{
+		if (!TargetSkeleton || !LocomotionBS)
+		{
+			return nullptr;
+		}
+		const FString DestPath = DestFolder / AssetName;
+		UAnimBlueprint* NewABP = LoadOrNull<UAnimBlueprint>(DestPath + TEXT(".") + AssetName);
+		if (NewABP && (NewABP->TargetSkeleton != TargetSkeleton || NewABP->ParentClass != UAshboundAnimInstance::StaticClass()))
+		{
+			if (UPackage* OldPkg = NewABP->GetOutermost())
+			{
+				TArray<UObject*> PkgObjects;
+				GetObjectsWithPackage(OldPkg, PkgObjects, false);
+				for (UObject* Obj : PkgObjects)
+				{
+					if (Obj)
+					{
+						Obj->ClearFlags(RF_Public | RF_Standalone);
+						Obj->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+					}
+				}
+				ResetLoaders(OldPkg);
+			}
+			FString OldFilename;
+			if (FPackageName::TryConvertLongPackageNameToFilename(DestPath, OldFilename, FPackageName::GetAssetPackageExtension()))
+			{
+				IFileManager::Get().Delete(*OldFilename, false, true);
+			}
+			NewABP = nullptr;
+		}
+		if (!NewABP)
+		{
+			UPackage* Pkg = PreparePackage(DestPath);
+			UAnimBlueprintFactory* Factory = NewObject<UAnimBlueprintFactory>();
+			Factory->BlueprintType = BPTYPE_Normal;
+			Factory->ParentClass = UAshboundAnimInstance::StaticClass();
+			Factory->TargetSkeleton = TargetSkeleton;
+			Factory->PreviewSkeletalMesh = TargetMesh;
+			NewABP = Cast<UAnimBlueprint>(Factory->FactoryCreateNew(UAnimBlueprint::StaticClass(), Pkg, FName(*AssetName), RF_Public | RF_Standalone, nullptr, GWarn));
+		}
+		if (!NewABP)
+		{
+			return nullptr;
+		}
+		NewABP->TargetSkeleton = TargetSkeleton;
+		if (TargetMesh)
+		{
+			NewABP->SetPreviewMesh(TargetMesh);
+		}
+		NewABP->ParentClass = UAshboundAnimInstance::StaticClass();
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(NewABP);
+		FKismetEditorUtilities::CompileBlueprint(NewABP);
+
+		UEdGraph* AnimGraph = nullptr;
+		for (UEdGraph* Graph : NewABP->FunctionGraphs)
+		{
+			if (Graph && Graph->IsA<UAnimationGraph>())
+			{
+				AnimGraph = Graph;
+				break;
+			}
+		}
+		if (AnimGraph)
+		{
+			if (UAnimGraphNode_Root* RootNode = FBlueprintEditorUtils::GetAnimGraphRoot(AnimGraph))
+			{
+				TArray<UEdGraphNode*> ToRemove;
+				for (UEdGraphNode* Node : AnimGraph->Nodes)
+				{
+					if (Node && Node != RootNode)
+					{
+						ToRemove.Add(Node);
+					}
+				}
+				for (UEdGraphNode* Node : ToRemove)
+				{
+					AnimGraph->RemoveNode(Node);
+				}
+
+				auto FindPoseOutputPin = [](UEdGraphNode* Node) -> UEdGraphPin*
+				{
+					for (UEdGraphPin* Pin : Node->Pins)
+					{
+						if (Pin && Pin->Direction == EGPD_Output) return Pin;
+					}
+					return nullptr;
+				};
+				auto FindPoseInputPin = [](UEdGraphNode* Node, int32 TargetIdx) -> UEdGraphPin*
+				{
+					int32 Seen = 0;
+					for (UEdGraphPin* Pin : Node->Pins)
+					{
+						if (Pin && Pin->Direction == EGPD_Input && Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Struct)
+						{
+							if (Seen == TargetIdx) return Pin;
+							++Seen;
+						}
+					}
+					return nullptr;
+				};
+				const UEdGraphSchema* GraphSchema = AnimGraph->GetSchema();
+				auto TryLink = [&](UEdGraphPin* OutPin, UEdGraphPin* InPin, const TCHAR* Desc)
+				{
+					if (!OutPin || !InPin)
+					{
+						UE_LOG(LogAshboundSetup, Warning, TEXT("[%s] Missing pin wiring %s"), *AssetName, Desc);
+						return;
+					}
+					if (!GraphSchema->TryCreateConnection(OutPin, InPin))
+					{
+						OutPin->MakeLinkTo(InPin);
+					}
+				};
+				auto SpawnVarGetter = [&](FName VarName, int32 X, int32 Y) -> UEdGraphPin*
+				{
+					FProperty* Prop = UAshboundAnimInstance::StaticClass()->FindPropertyByName(VarName);
+					if (!Prop) return nullptr;
+					UBlueprintVariableNodeSpawner* Spawner = UBlueprintVariableNodeSpawner::CreateFromMemberOrParam(
+						UK2Node_VariableGet::StaticClass(), Prop, nullptr, UAshboundAnimInstance::StaticClass());
+					if (!Spawner) return nullptr;
+					if (UK2Node_VariableGet* Getter = Cast<UK2Node_VariableGet>(Spawner->Invoke(AnimGraph, IBlueprintNodeBinder::FBindingSet(), FVector2D(X, Y))))
+					{
+						return Getter->GetValuePin();
+					}
+					return nullptr;
+				};
+
+				// Locomotion BlendSpace
+				FGraphNodeCreator<UAnimGraphNode_BlendSpacePlayer> BSCreator(*AnimGraph);
+				UAnimGraphNode_BlendSpacePlayer* BSNode = BSCreator.CreateNode();
+				BSNode->NodePosX = -920;
+				BSNode->NodePosY = 0;
+				BSCreator.Finalize();
+				BSNode->SetAnimationAsset(LocomotionBS);
+				TryLink(SpawnVarGetter(TEXT("MovementDirection"), -1180, 40), BSNode->FindPin(TEXT("X")), TEXT("Dir->BS.X"));
+				TryLink(SpawnVarGetter(TEXT("GroundSpeed"), -1180, 120), BSNode->FindPin(TEXT("Y")), TEXT("Speed->BS.Y"));
+
+				// Airborne Fall blend
+				UEdGraphNode* CurPoseNode = BSNode;
+				if (FallSeq)
+				{
+					FGraphNodeCreator<UAnimGraphNode_SequencePlayer> FallCreator(*AnimGraph);
+					UAnimGraphNode_SequencePlayer* FallNode = FallCreator.CreateNode();
+					FallNode->NodePosX = -760;
+					FallNode->NodePosY = -260;
+					FallCreator.Finalize();
+					FallNode->SetAnimationAsset(FallSeq);
+					FallNode->Node.SetLoopAnimation(true);
+
+					FGraphNodeCreator<UAnimGraphNode_BlendListByBool> AirCreator(*AnimGraph);
+					UAnimGraphNode_BlendListByBool* AirBlend = AirCreator.CreateNode();
+					AirBlend->NodePosX = -480;
+					AirBlend->NodePosY = -40;
+					AirCreator.Finalize();
+					TryLink(SpawnVarGetter(TEXT("bIsAirborne"), -680, 100), AirBlend->FindPin(TEXT("bActiveValue")), TEXT("Air->Blend"));
+					TryLink(FindPoseOutputPin(FallNode), FindPoseInputPin(AirBlend, 0), TEXT("Fall->Air.True"));
+					TryLink(FindPoseOutputPin(CurPoseNode), FindPoseInputPin(AirBlend, 1), TEXT("Loco->Air.False"));
+					CurPoseNode = AirBlend;
+				}
+
+				// Non-looping Death hold blend
+				if (DeathSeq)
+				{
+					FGraphNodeCreator<UAnimGraphNode_SequencePlayer> DeathCreator(*AnimGraph);
+					UAnimGraphNode_SequencePlayer* DeathNode = DeathCreator.CreateNode();
+					DeathNode->NodePosX = -480;
+					DeathNode->NodePosY = -300;
+					DeathCreator.Finalize();
+					DeathNode->SetAnimationAsset(DeathSeq);
+					DeathNode->Node.SetLoopAnimation(false);
+					if (UEdGraphPin* LoopPin = DeathNode->FindPin(TEXT("bLoopAnimation")))
+					{
+						LoopPin->DefaultValue = TEXT("false");
+					}
+
+					FGraphNodeCreator<UAnimGraphNode_BlendListByBool> DeathBlendCreator(*AnimGraph);
+					UAnimGraphNode_BlendListByBool* DeathBlend = DeathBlendCreator.CreateNode();
+					DeathBlend->NodePosX = -220;
+					DeathBlend->NodePosY = -80;
+					DeathBlendCreator.Finalize();
+					TryLink(SpawnVarGetter(TEXT("bIsDead"), -400, 120), DeathBlend->FindPin(TEXT("bActiveValue")), TEXT("Dead->Blend"));
+					TryLink(FindPoseOutputPin(DeathNode), FindPoseInputPin(DeathBlend, 0), TEXT("Death->Blend.True"));
+					TryLink(FindPoseOutputPin(CurPoseNode), FindPoseInputPin(DeathBlend, 1), TEXT("Prev->Blend.False"));
+					CurPoseNode = DeathBlend;
+				}
+
+				// DefaultSlot -> Inertialization -> Root
+				FGraphNodeCreator<UAnimGraphNode_Slot> SlotCreator(*AnimGraph);
+				UAnimGraphNode_Slot* SlotNode = SlotCreator.CreateNode();
+				SlotNode->NodePosX = 40;
+				SlotNode->NodePosY = -80;
+				SlotNode->Node.SlotName = TEXT("DefaultSlot");
+				SlotNode->Node.bAlwaysUpdateSourcePose = true;
+				SlotCreator.Finalize();
+				TryLink(FindPoseOutputPin(CurPoseNode), FindPoseInputPin(SlotNode, 0), TEXT("Pose->Slot"));
+
+				FGraphNodeCreator<UAnimGraphNode_Inertialization> InertialCreator(*AnimGraph);
+				UAnimGraphNode_Inertialization* InertialNode = InertialCreator.CreateNode();
+				InertialNode->NodePosX = 260;
+				InertialNode->NodePosY = -80;
+				InertialCreator.Finalize();
+				if (UEdGraphPin* RootSrc = FindPoseInputPin(RootNode, 0))
+				{
+					RootSrc->BreakAllPinLinks();
+				}
+				TryLink(FindPoseOutputPin(SlotNode), FindPoseInputPin(InertialNode, 0), TEXT("Slot->Inertial"));
+				TryLink(FindPoseOutputPin(InertialNode), FindPoseInputPin(RootNode, 0), TEXT("Inertial->Root"));
+			}
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsModified(NewABP);
+		FKismetEditorUtilities::CompileBlueprint(NewABP);
+		FAssetRegistryModule::AssetCreated(NewABP);
+		SavePackageAsset(NewABP);
+		UE_LOG(LogAshboundSetup, Log, TEXT("Configured Paragon AnimBP %s (Target=%s)"), *AssetName, *GetNameSafe(TargetSkeleton));
+		return NewABP;
+	}
+
+	UBlendSpace* CreateParagonLocomotionBlendSpace(
+		const FString& DestFolder,
+		const FString& AssetName,
+		USkeleton* TargetSkeleton,
+		USkeletalMesh* TargetMesh,
+		UAnimSequence* IdleSeq,
+		UAnimSequence* JogFwd,
+		UAnimSequence* JogBwd,
+		UAnimSequence* JogLeft,
+		UAnimSequence* JogRight,
+		UAnimSequence* RunFwd,
+		UAnimSequence* RunBwd,
+		UAnimSequence* RunLeft,
+		UAnimSequence* RunRight)
+	{
+		if (!TargetSkeleton || !IdleSeq)
+		{
+			return nullptr;
+		}
+		const FString BSPkgPath = DestFolder / AssetName;
+		UBlendSpace* BlendSpace = LoadOrNull<UBlendSpace>(BSPkgPath + TEXT(".") + AssetName);
+		if (BlendSpace && BlendSpace->GetSkeleton() != TargetSkeleton)
+		{
+			if (UPackage* OldPkg = BlendSpace->GetOutermost())
+			{
+				TArray<UObject*> PkgObjects;
+				GetObjectsWithPackage(OldPkg, PkgObjects, false);
+				for (UObject* Obj : PkgObjects)
+				{
+					if (Obj)
+					{
+						Obj->ClearFlags(RF_Public | RF_Standalone);
+						Obj->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+					}
+				}
+				ResetLoaders(OldPkg);
+			}
+			FString OldFilename;
+			if (FPackageName::TryConvertLongPackageNameToFilename(BSPkgPath, OldFilename, FPackageName::GetAssetPackageExtension()))
+			{
+				IFileManager::Get().Delete(*OldFilename, false, true);
+			}
+			BlendSpace = nullptr;
+		}
+		if (!BlendSpace)
+		{
+			UPackage* Pkg = PreparePackage(BSPkgPath);
+			UBlendSpaceFactoryNew* Factory = NewObject<UBlendSpaceFactoryNew>();
+			Factory->TargetSkeleton = TargetSkeleton;
+			Factory->PreviewSkeletalMesh = TargetMesh;
+			BlendSpace = Cast<UBlendSpace>(Factory->FactoryCreateNew(UBlendSpace::StaticClass(), Pkg, FName(*AssetName), RF_Public | RF_Standalone, nullptr, GWarn));
+		}
+		if (!BlendSpace)
+		{
+			return nullptr;
+		}
+		if (UBlendSpaceController* BSCtrl = UBlendSpaceController::Get(BlendSpace))
+		{
+			BSCtrl->OpenBracket(FText::FromString(TEXT("Configure Paragon Locomotion BlendSpace")), false);
+			BSCtrl->ClearSamples(false);
+
+			FBlendParameter DirParam;
+			DirParam.DisplayName = TEXT("Direction");
+			DirParam.Min = -180.0f;
+			DirParam.Max = 180.0f;
+			DirParam.GridNum = 8;
+			DirParam.bWrapInput = true;
+
+			FBlendParameter SpeedParam;
+			SpeedParam.DisplayName = TEXT("Speed");
+			SpeedParam.Min = 0.0f;
+			SpeedParam.Max = 760.0f;
+			SpeedParam.GridNum = 4;
+			SpeedParam.bWrapInput = false;
+
+			BSCtrl->SetAxisParameter(0, DirParam, false);
+			BSCtrl->SetAxisParameter(1, SpeedParam, false);
+
+			auto SafeAdd = [&](UAnimSequence* Seq, float Dir, float Speed)
+			{
+				if (Seq && Seq->GetSkeleton() == TargetSkeleton)
+				{
+					BSCtrl->AddAnimationSample(Seq, FVector(Dir, Speed, 0.0f), false);
+				}
+			};
+			// Idle row
+			SafeAdd(IdleSeq, -180.0f, 0.0f);
+			SafeAdd(IdleSeq, -90.0f, 0.0f);
+			SafeAdd(IdleSeq, 0.0f, 0.0f);
+			SafeAdd(IdleSeq, 90.0f, 0.0f);
+			SafeAdd(IdleSeq, 180.0f, 0.0f);
+			// Combat jog row (420)
+			SafeAdd(JogBwd ? JogBwd : JogFwd, -180.0f, 420.0f);
+			SafeAdd(JogLeft ? JogLeft : JogFwd, -90.0f, 420.0f);
+			SafeAdd(JogFwd ? JogFwd : IdleSeq, 0.0f, 420.0f);
+			SafeAdd(JogRight ? JogRight : JogFwd, 90.0f, 420.0f);
+			SafeAdd(JogBwd ? JogBwd : JogFwd, 180.0f, 420.0f);
+			// Sprint / TravelMode row (740)
+			SafeAdd(RunBwd ? RunBwd : (JogBwd ? JogBwd : RunFwd), -180.0f, 740.0f);
+			SafeAdd(RunLeft ? RunLeft : (JogLeft ? JogLeft : RunFwd), -90.0f, 740.0f);
+			SafeAdd(RunFwd ? RunFwd : JogFwd, 0.0f, 740.0f);
+			SafeAdd(RunRight ? RunRight : (JogRight ? JogRight : RunFwd), 90.0f, 740.0f);
+			SafeAdd(RunBwd ? RunBwd : (JogBwd ? JogBwd : RunFwd), 180.0f, 740.0f);
+
+			BSCtrl->CloseBracket(false);
+		}
+		BlendSpace->ValidateSampleData();
+		BlendSpace->ResampleData();
+		BlendSpace->PostEditChange();
+		FAssetRegistryModule::AssetCreated(BlendSpace);
+		SavePackageAsset(BlendSpace);
+		return BlendSpace;
+	}
+
+	UAnimMontage* BuildMontageFromDirectSequence(
+		const FString& DestFolder,
+		const FMontageBuildSpec& Spec,
+		USkeleton* TargetSkeleton,
+		USkeletalMesh* TargetMesh,
+		UAnimSequence* SrcSeq)
+	{
+		if (!TargetSkeleton || !SrcSeq || SrcSeq->GetSkeleton() != TargetSkeleton)
+		{
+			UE_LOG(LogAshboundSetup, Warning, TEXT("Missing or mismatched skeleton for %s (Target=%s, Src=%s)"),
+				*Spec.MontageName, *GetNameSafe(TargetSkeleton), SrcSeq ? *GetNameSafe(SrcSeq->GetSkeleton()) : TEXT("null"));
+			return nullptr;
+		}
+		const FString PkgPath = DestFolder / Spec.MontageName;
+		if (UAnimMontage* OldMontage = LoadOrNull<UAnimMontage>(PkgPath + TEXT(".") + Spec.MontageName))
+		{
+			if (UPackage* OldPkg = OldMontage->GetOutermost())
+			{
+				TArray<UObject*> PkgObjects;
+				GetObjectsWithPackage(OldPkg, PkgObjects, false);
+				for (UObject* Obj : PkgObjects)
+				{
+					if (Obj)
+					{
+						Obj->ClearFlags(RF_Public | RF_Standalone);
+						Obj->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional);
+					}
+				}
+				ResetLoaders(OldPkg);
+			}
+			FString OldFilename;
+			if (FPackageName::TryConvertLongPackageNameToFilename(PkgPath, OldFilename, FPackageName::GetAssetPackageExtension()))
+			{
+				IFileManager::Get().Delete(*OldFilename, false, true);
+			}
+		}
+		UPackage* Pkg = PreparePackage(PkgPath);
+		UAnimMontageFactory* Factory = NewObject<UAnimMontageFactory>();
+		Factory->TargetSkeleton = TargetSkeleton;
+		Factory->SourceAnimation = SrcSeq;
+		Factory->PreviewSkeletalMesh = TargetMesh;
+
+		UAnimMontage* Montage = Cast<UAnimMontage>(Factory->FactoryCreateNew(UAnimMontage::StaticClass(), Pkg, FName(*Spec.MontageName), RF_Public | RF_Standalone, nullptr, GWarn));
+		if (!Montage)
+		{
+			return nullptr;
+		}
+		UAnimMontageFactory::EnsureStartingSection(Montage);
+		if (Montage->CompositeSections.Num() > 0 && !Spec.SectionName.IsNone())
+		{
+			Montage->CompositeSections[0].SectionName = Spec.SectionName;
+		}
+		if (Montage->SlotAnimTracks.Num() > 0)
+		{
+			Montage->SlotAnimTracks[0].SlotName = TEXT("DefaultSlot");
+		}
+		Montage->RateScale = Spec.bAddWeaponTrace ? 1.0f : Spec.PlayRate;
+		Montage->BlendIn.SetBlendTime(0.08f);
+		Montage->BlendIn.SetBlendOption(EAlphaBlendOption::Cubic);
+		Montage->BlendOut.SetBlendTime(0.16f);
+		Montage->BlendOut.SetBlendOption(EAlphaBlendOption::Cubic);
+		Montage->bEnableAutoBlendOut = true;
+
+		const float AnimLen = FMath::Max(0.35f, Montage->GetPlayLength());
+		const float MaxNotifyTime = FMath::Max(0.02f, AnimLen - 0.05f);
+		auto AddNotifyState = [&](UAnimNotifyState* StateObj, float StartTime, float Duration)
+		{
+			const float ClampedStart = FMath::Clamp(StartTime, 0.01f, MaxNotifyTime);
+			FAnimNotifyEvent& Ev = Montage->Notifies.AddDefaulted_GetRef();
+			Ev.NotifyName = FName(*StateObj->GetClass()->GetName());
+			Ev.Link(Montage, ClampedStart);
+			Ev.SetTime(ClampedStart);
+			Ev.SetDuration(FMath::Clamp(Duration, 0.04f, FMath::Max(0.05f, AnimLen - ClampedStart)));
+			Ev.NotifyStateClass = StateObj;
+		};
+		auto AddNotifyInstant = [&](UAnimNotify* NotifyObj, float Time)
+		{
+			const float ClampedTime = FMath::Clamp(Time, 0.01f, FMath::Max(0.02f, AnimLen - 0.02f));
+			FAnimNotifyEvent& Ev = Montage->Notifies.AddDefaulted_GetRef();
+			Ev.NotifyName = FName(*NotifyObj->GetClass()->GetName());
+			Ev.Link(Montage, ClampedTime);
+			Ev.SetTime(ClampedTime);
+			Ev.Notify = NotifyObj;
+		};
+
+		if (Spec.bAddWeaponTrace)
+		{
+			UANS_AttackTracking* Tracking = NewObject<UANS_AttackTracking>(Montage);
+			Tracking->TurnSpeedDegPerSec = 540.0f;
+			AddNotifyState(Tracking, 0.01f, FMath::Max(0.08f, Spec.TrackingWindowSec));
+
+			UAN_AttackCommit* Commit = NewObject<UAN_AttackCommit>(Montage);
+			Commit->PerilousType = Spec.PerilousType;
+			AddNotifyInstant(Commit, FMath::Max(0.02f, Spec.CommitSec));
+
+			UANS_WeaponTrace* Trace = NewObject<UANS_WeaponTrace>(Montage);
+			Trace->AttackId = Spec.AttackId;
+			const float TraceStart = FMath::Max(0.03f, Spec.StartupSec - 0.04f);
+			AddNotifyState(Trace, TraceStart, FMath::Clamp(0.28f, 0.16f, FMath::Max(0.16f, AnimLen - TraceStart - 0.04f)));
+		}
+		if (Spec.bAddComboCancel)
+		{
+			UANS_ComboCancelWindow* ComboCancel = NewObject<UANS_ComboCancelWindow>(Montage);
+			const float CancelStart = FMath::Clamp(Spec.StartupSec + 0.14f, 0.22f, AnimLen * 0.72f);
+			AddNotifyState(ComboCancel, CancelStart, FMath::Max(0.18f, AnimLen - CancelStart - 0.03f));
+		}
+		if (Spec.bAddDodgeIFrames)
+		{
+			UANS_IFrameWindow* IFrames = NewObject<UANS_IFrameWindow>(Montage);
+			IFrames->bEnableMikiriWindow = false;
+			AddNotifyState(IFrames, 0.01f, FMath::Min(0.26f, AnimLen * 0.65f));
+		}
+		if (Spec.bAddDeathblowCollapse)
+		{
+			UAN_DeathblowCollapse* Collapse = NewObject<UAN_DeathblowCollapse>(Montage);
+			AddNotifyInstant(Collapse, AnimLen * 0.45f);
+		}
+		Montage->SortNotifies();
+		Montage->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Montage);
+		SavePackageAsset(Montage);
+		return Montage;
+	}
+
+	UAnimSequence* RetargetSingleMannyClip(
+		const FString& DestAssetName,
+		UAnimSequence* SrcMannySeq,
+		USkeletalMesh* MannyMesh,
+		USkeletalMesh* TargetMesh,
+		const FString& TargetTag,
+		const FString& DestFolder)
+	{
+		if (!SrcMannySeq || !MannyMesh || !TargetMesh)
+		{
+			return nullptr;
+		}
+		const FString ExistingPath = DestFolder / DestAssetName + TEXT(".") + DestAssetName;
+		if (UAnimSequence* Existing = LoadOrNull<UAnimSequence>(ExistingPath))
+		{
+			if (Existing->GetSkeleton() == TargetMesh->GetSkeleton())
+			{
+				Existing->bEnableRootMotion = false;
+				Existing->bForceRootLock = true;
+				Existing->PostEditChange();
+				SavePackageAsset(Existing);
+				return Existing;
+			}
+		}
+		UIKRigDefinition* MannyRig = LoadOrNull<UIKRigDefinition>(TEXT("/Game/Ashbound/Mixamo/IK_Manny.IK_Manny"));
+		if (!MannyRig)
+		{
+			return nullptr;
+		}
+		const FString RigName = FString::Printf(TEXT("IK_%s"), *TargetTag);
+		const FString RigPkgPath = TEXT("/Game/Ashbound/Mixamo") / RigName;
+		UPackage* RigPkg = PreparePackage(RigPkgPath);
+		UIKRigDefinition* TargetRig = FindObject<UIKRigDefinition>(RigPkg, *RigName);
+		if (!TargetRig)
+		{
+			TargetRig = NewObject<UIKRigDefinition>(RigPkg, FName(*RigName), RF_Public | RF_Standalone);
+		}
+		if (UIKRigController* Ctrl = UIKRigController::GetController(TargetRig))
+		{
+			Ctrl->SetSkeletalMesh(TargetMesh);
+			Ctrl->ApplyAutoGeneratedRetargetDefinition();
+			FAssetRegistryModule::AssetCreated(TargetRig);
+			SavePackageAsset(TargetRig);
+		}
+
+		const FString RtgName = FString::Printf(TEXT("RTG_Manny_To%s"), *TargetTag);
+		const FString RtgPkgPath = TEXT("/Game/Ashbound/Mixamo") / RtgName;
+		UPackage* RtgPkg = PreparePackage(RtgPkgPath);
+		UIKRetargeter* Retargeter = FindObject<UIKRetargeter>(RtgPkg, *RtgName);
+		if (!Retargeter)
+		{
+			Retargeter = NewObject<UIKRetargeter>(RtgPkg, FName(*RtgName), RF_Public | RF_Standalone);
+		}
+		if (UIKRetargeterController* RtgCtrl = UIKRetargeterController::GetController(Retargeter))
+		{
+			RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Source, MannyRig);
+			RtgCtrl->SetIKRig(ERetargetSourceOrTarget::Target, TargetRig);
+			RtgCtrl->RemoveAllOps();
+			RtgCtrl->AddDefaultOps();
+			RtgCtrl->AutoMapChains(EAutoMapChainType::Fuzzy, true);
+			RtgCtrl->AutoAlignAllBones(ERetargetSourceOrTarget::Target, ERetargetAutoAlignMethod::ChainToChain);
+			for (int32 OpIdx = 0; OpIdx < RtgCtrl->GetNumRetargetOps(); ++OpIdx)
+			{
+				if (UIKRetargetPelvisMotionController* PelvisCtrl = Cast<UIKRetargetPelvisMotionController>(RtgCtrl->GetOpController(OpIdx)))
+				{
+					FIKRetargetPelvisMotionOpSettings PelvisSettings = PelvisCtrl->GetSettings();
+					PelvisSettings.ScaleHorizontal = 0.0;
+					PelvisSettings.AffectIKHorizontal = 0.0;
+					PelvisCtrl->SetSettings(PelvisSettings);
+				}
+			}
+			FAssetRegistryModule::AssetCreated(Retargeter);
+			SavePackageAsset(Retargeter);
+		}
+
+		FIKRetargetBatchOperationInputs Inputs;
+		Inputs.AssetsToRetarget = { FAssetData(SrcMannySeq) };
+		Inputs.SourceMesh = MannyMesh;
+		Inputs.TargetMesh = TargetMesh;
+		Inputs.IKRetargetAsset = Retargeter;
+		Inputs.TargetPath = DestFolder;
+		Inputs.bOverwriteExistingFiles = true;
+		Inputs.bIncludeReferencedAssets = false;
+		const TArray<FIKRetargetBatchAssetResult> Results = UIKRetargetBatchOperation::RunBatchRetargetWithResults(Inputs);
+		for (const FIKRetargetBatchAssetResult& Res : Results)
+		{
+			if (Res.Status == EIKRetargetBatchAssetStatus::Retargeted)
+			{
+				if (UAnimSequence* RetSeq = Cast<UAnimSequence>(Res.RetargetedAsset.GetAsset()))
+				{
+					RetSeq->bEnableRootMotion = false;
+					RetSeq->bForceRootLock = true;
+					RetSeq->PostEditChange();
+					SavePackageAsset(RetSeq);
+					UE_LOG(LogAshboundSetup, Log, TEXT("Retargeted %s -> %s"), *GetNameSafe(SrcMannySeq), *RetSeq->GetPathName());
+					return RetSeq;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	UCombatFeedbackDataAsset* CreateCharacterFeedbackAsset(
+		const FString& AssetName,
+		const UCombatFeedbackDataAsset* BaseFeedback,
+		const TMap<FString, UAnimMontage*>& Overrides)
+	{
+		if (!BaseFeedback)
+		{
+			return nullptr;
+		}
+		const FString PkgPath = TEXT("/Game/Ashbound/Data") / AssetName;
+		UPackage* Pkg = PreparePackage(PkgPath);
+		UCombatFeedbackDataAsset* DA = FindObject<UCombatFeedbackDataAsset>(Pkg, *AssetName);
+		if (!DA)
+		{
+			DA = NewObject<UCombatFeedbackDataAsset>(Pkg, FName(*AssetName), RF_Public | RF_Standalone);
+		}
+		DA->DeflectSparkVFX = BaseFeedback->DeflectSparkVFX;
+		DA->BlockSparkVFX = BaseFeedback->BlockSparkVFX;
+		DA->FleshHitVFX = BaseFeedback->FleshHitVFX;
+		DA->PerilousWarningVFX = BaseFeedback->PerilousWarningVFX;
+		DA->DeathblowVFX = BaseFeedback->DeathblowVFX;
+		DA->FlameVentVFX = BaseFeedback->FlameVentVFX;
+		DA->FirecrackerVFX = BaseFeedback->FirecrackerVFX;
+		DA->ParryGlintVFX = BaseFeedback->ParryGlintVFX;
+		DA->PerilousGlintVFX = BaseFeedback->PerilousGlintVFX;
+		DA->DeflectClangSFX = BaseFeedback->DeflectClangSFX;
+		DA->BlockThudSFX = BaseFeedback->BlockThudSFX;
+		DA->FleshSlashSFX = BaseFeedback->FleshSlashSFX;
+		DA->MikiriStompSFX = BaseFeedback->MikiriStompSFX;
+		DA->PerilousAlertSFX = BaseFeedback->PerilousAlertSFX;
+		DA->DeathblowSFX = BaseFeedback->DeathblowSFX;
+		DA->KatanaWhooshSFX = BaseFeedback->KatanaWhooshSFX;
+		DA->DashStepSFX = BaseFeedback->DashStepSFX;
+		DA->DeflectCameraShake = BaseFeedback->DeflectCameraShake;
+		DA->HeavyHitCameraShake = BaseFeedback->HeavyHitCameraShake;
+
+		DA->DodgeMontage = Overrides.FindRef(TEXT("Dodge"));
+		DA->HealDrinkMontage = Overrides.FindRef(TEXT("HealDrink"));
+		DA->HitReactMontage = Overrides.FindRef(TEXT("HitReact"));
+		DA->DeflectRecoilMontage = Overrides.FindRef(TEXT("DeflectRecoil"));
+		DA->ParrySuccessMontage = Overrides.FindRef(TEXT("ParrySuccess"));
+		DA->PostureBrokenMontage = Overrides.FindRef(TEXT("PostureBroken"));
+		DA->DeathblowAttackerMontage = Overrides.FindRef(TEXT("DeathblowAttacker"));
+		DA->DeathblowVictimCollapseMontage = Overrides.FindRef(TEXT("DeathblowVictim"));
+		DA->DeathMontage = Overrides.FindRef(TEXT("Death"));
+		DA->JumpKickMontage = Overrides.FindRef(TEXT("JumpKick"));
+		DA->ProstheticCastMontage = Overrides.FindRef(TEXT("ProstheticCast"));
+
+		FAssetRegistryModule::AssetCreated(DA);
+		SavePackageAsset(DA);
+		return DA;
+	}
+
 	UCombatFeedbackDataAsset* CreateFeedbackDataAsset(
 		const TMap<FString, USoundWave*>& Sounds,
 		const TMap<FString, UAnimMontage*>& Montages,
@@ -2445,7 +3066,7 @@ namespace
 				BgSlot->SetAlignment(FVector2D(1.0f, 1.0f));
 			}
 		}
-		AddLabel(TEXT("ControlsLegendText"), TEXT("LMB Attack | RMB Parry | Hold RMB+LMB Whirlwind | Q/MMB Lock-On | Shift Dodge | Space Jump | G Art | X Prosthetic | Tab Cycle | R Heal | F Grapple | E Idol"), FVector2D(1.0f, 1.0f), FVector2D(-26, -20), FVector2D(1.0f, 1.0f), FLinearColor(0.96f, 0.95f, 0.92f, 1.0f), 11);
+		AddLabel(TEXT("ControlsLegendText"), TEXT("WASD Move | LMB Light | RMB Heavy/Charge | Shift Dodge Roll | Space Jump | R Flask | Q/MMB Lock-On | E Grace"), FVector2D(1.0f, 1.0f), FVector2D(-26, -20), FVector2D(1.0f, 1.0f), FLinearColor(0.96f, 0.95f, 0.92f, 1.0f), 11);
 
 		// Center Attack Telegraph / Perilous Banner & Deathblow/Death Prompt (separated Y anchors so never overlapping fighters)
 		AddLabel(TEXT("PerilousKanjiBanner"), TEXT("INCOMING ATTACK"), FVector2D(0.5f, 0.21f), FVector2D(0, 0), FVector2D(0.5f, 0.5f), FLinearColor(0.98f, 0.18f, 0.14f, 1.0f), 30);
@@ -2992,7 +3613,7 @@ namespace
 		World->DestroyWorld(false);
 	}
 
-	void UpdateAttackDataCsv(const TMap<FString, UAnimMontage*>& Montages)
+	void UpdateAttackDataCsv(const TMap<FString, UAnimMontage*>& Montages, const TMap<FString, FVector4>& TimingOverrides = {})
 	{
 		const FString CsvPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Data/DT_AttackData.csv"));
 		TArray<FString> Lines;
@@ -3034,12 +3655,18 @@ namespace
 			if (UAnimMontage* M = Montages.FindRef(*MontageKey))
 			{
 				const FString AssetRef = FString::Printf(TEXT("\"%s\""), *M->GetPathName());
-				// Replace column 2 (Montage path placeholder "" with real object path)
 				TArray<FString> Cols;
 				Lines[i].ParseIntoArray(Cols, TEXT(","), false);
-				if (Cols.Num() >= 4)
+				if (Cols.Num() >= 8)
 				{
 					Cols[2] = AssetRef;
+					if (const FVector4* T = TimingOverrides.Find(RowId))
+					{
+						Cols[4] = FString::Printf(TEXT("%.2f"), T->X); // PlayRate
+						Cols[5] = FString::Printf(TEXT("%.3f"), T->Y); // StartupSec
+						Cols[6] = FString::Printf(TEXT("%.3f"), T->Z); // TrackingWindowSec
+						Cols[7] = FString::Printf(TEXT("%.3f"), T->W); // CommitPointSec
+					}
 					Lines[i] = FString::Join(Cols, TEXT(","));
 				}
 			}
@@ -3182,81 +3809,336 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 
 	UWidgetBlueprint* HudWidgetBP = CreateHudWidgetBlueprint();
 
+	// === Optional Paragon: Greystone Player Hero Integration (auto-activates when /Game/ParagonGreystone is installed) ===
+	USkeletalMesh* GreystoneMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Meshes/Greystone.Greystone"));
+	USkeleton* GreystoneSkel = GreystoneMesh ? GreystoneMesh->GetSkeleton() : nullptr;
+	UAnimBlueprint* GreystoneABP = nullptr;
+	UCombatFeedbackDataAsset* GreystoneFeedbackDA = nullptr;
+	TMap<FString, FVector4> CsvTimingOverrides;
+	if (GreystoneMesh && GreystoneSkel)
+	{
+		UE_LOG(LogAshboundSetup, Log, TEXT("Found Paragon: Greystone! Wiring studio-mocap broadsword hero..."));
+		auto LoadGSAnim = [](const TCHAR* Name) -> UAnimSequence*
+		{
+			return LoadOrNull<UAnimSequence>(FString::Printf(TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Animations/%s.%s"), Name, Name));
+		};
+		UBlendSpace* GreystoneBS = CreateParagonLocomotionBlendSpace(
+			TEXT("/Game/Ashbound/Animations/Greystone"),
+			TEXT("BS_Greystone_Locomotion"),
+			GreystoneSkel,
+			GreystoneMesh,
+			LoadGSAnim(TEXT("Idle")),
+			LoadGSAnim(TEXT("Jog_Fwd")),
+			LoadGSAnim(TEXT("Jog_Bwd")),
+			LoadGSAnim(TEXT("Jog_Left")),
+			LoadGSAnim(TEXT("Jog_Right")),
+			LoadGSAnim(TEXT("TravelMode_Fwd")),
+			LoadGSAnim(TEXT("TravelMode_Bwd")),
+			LoadGSAnim(TEXT("TravelMode_Left")),
+			LoadGSAnim(TEXT("TravelMode_Right")));
+		GreystoneABP = CreateParagonAnimBlueprint(
+			TEXT("/Game/Ashbound/Animations/Greystone"),
+			TEXT("ABP_Greystone"),
+			GreystoneSkel,
+			GreystoneMesh,
+			GreystoneBS,
+			LoadGSAnim(TEXT("Jump_Fall")),
+			LoadGSAnim(TEXT("Death")));
+
+		const FString GSMontageDir = TEXT("/Game/Ashbound/Animations/Montages/Greystone");
+		auto BuildGSMontage = [&](const FString& Name, FName Section, FName AttackId, float PlayRate, float Startup, float Track, float Commit, bool bTrace, bool bCombo, bool bIFrames, bool bCollapse, UAnimSequence* Seq) -> UAnimMontage*
+		{
+			FMontageBuildSpec Spec{ Name, Section, AttackId, PlayRate, Startup, Track, Commit, EPerilousType::None, bTrace, bCombo, bIFrames, bCollapse, TEXT(""), TEXT("") };
+			return BuildMontageFromDirectSequence(GSMontageDir, Spec, GreystoneSkel, GreystoneMesh, Seq);
+		};
+
+		// Exact sword_top velocity peaks measured via Saved/analyze_greystone.py
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_1"), TEXT("Combo1"), TEXT("Player_Light_1"), 1.05f, 0.293f, 0.22f, 0.25f, true, true, false, false, LoadGSAnim(TEXT("Attack_A_Med"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_Light_1"), M);
+			CsvTimingOverrides.Add(TEXT("Player_Light_1"), FVector4(1.05f, 0.293f, 0.22f, 0.25f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_2"), TEXT("Combo2"), TEXT("Player_Light_2"), 0.92f, 0.160f, 0.12f, 0.14f, true, true, false, false, LoadGSAnim(TEXT("Attack_B_Fast"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_Light_2"), M);
+			CsvTimingOverrides.Add(TEXT("Player_Light_2"), FVector4(0.92f, 0.160f, 0.12f, 0.14f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_3"), TEXT("Combo3"), TEXT("Player_Light_3"), 0.92f, 0.180f, 0.13f, 0.15f, true, true, false, false, LoadGSAnim(TEXT("Attack_C_Fast"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_Light_3"), M);
+			CsvTimingOverrides.Add(TEXT("Player_Light_3"), FVector4(0.92f, 0.180f, 0.13f, 0.15f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Light_4"), TEXT("Combo4"), TEXT("Player_Light_4"), 1.00f, 0.267f, 0.20f, 0.23f, true, true, false, false, LoadGSAnim(TEXT("Attack_D_Med"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_Light_4"), M);
+			CsvTimingOverrides.Add(TEXT("Player_Light_4"), FVector4(1.00f, 0.267f, 0.20f, 0.23f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_SprintSlash"), TEXT("SprintSlash"), TEXT("Player_SprintSlash"), 1.20f, 0.444f, 0.30f, 0.38f, true, true, false, false, LoadGSAnim(TEXT("Attack_PrimaryA"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_SprintSlash"), M);
+			CsvTimingOverrides.Add(TEXT("Player_SprintSlash"), FVector4(1.20f, 0.444f, 0.30f, 0.38f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Whirlwind"), TEXT("Whirlwind"), TEXT("Player_CombatArt_Whirlwind"), 1.05f, 0.591f, 0.42f, 0.52f, true, false, false, false, LoadGSAnim(TEXT("Ability_E"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_Whirlwind"), M);
+			CsvTimingOverrides.Add(TEXT("Player_CombatArt_Whirlwind"), FVector4(1.05f, 0.591f, 0.42f, 0.52f));
+		}
+		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.25f, 0.684f, 0.48f, 0.60f, true, true, false, false, LoadGSAnim(TEXT("Attack_PrimaryC"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Player_ChargedThrust"), M);
+			CsvTimingOverrides.Add(TEXT("Player_ChargedThrust"), FVector4(1.25f, 0.684f, 0.48f, 0.60f));
+		}
+		UAnimMontage* GSJumpKick = BuildGSMontage(TEXT("AM_GS_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.05f, 0.284f, 0.18f, 0.24f, true, false, false, false, LoadGSAnim(TEXT("Jump_Melee")));
+		if (GSJumpKick)
+		{
+			CreatedMontages.Add(TEXT("AM_Player_JumpKick"), GSJumpKick);
+			CsvTimingOverrides.Add(TEXT("Player_JumpKick"), FVector4(1.05f, 0.284f, 0.18f, 0.24f));
+		}
+
+		UAnimSequence* GSDodgeSeq = RetargetSingleMannyClip(
+			TEXT("MM_Dash"),
+			LoadOrNull<UAnimSequence>(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Dash.MM_Dash")),
+			MannyMesh,
+			GreystoneMesh,
+			TEXT("Greystone"),
+			TEXT("/Game/Ashbound/Animations/Greystone"));
+		if (!GSDodgeSeq)
+		{
+			GSDodgeSeq = LoadGSAnim(TEXT("Jump_Start"));
+		}
+
+		TMap<FString, UAnimMontage*> GSOverrides;
+		GSOverrides.Add(TEXT("Dodge"), BuildGSMontage(TEXT("AM_GS_Dodge"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, false, false, true, false, GSDodgeSeq));
+		GSOverrides.Add(TEXT("HealDrink"), BuildGSMontage(TEXT("AM_GS_HealDrink"), NAME_None, NAME_None, 1.25f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Cast"))));
+		GSOverrides.Add(TEXT("HitReact"), BuildGSMontage(TEXT("AM_GS_HitReact"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("HitReact_Front"))));
+		GSOverrides.Add(TEXT("DeflectRecoil"), BuildGSMontage(TEXT("AM_GS_DeflectRecoil"), NAME_None, NAME_None, 1.20f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Deflect_InPlace"))));
+		GSOverrides.Add(TEXT("ParrySuccess"), BuildGSMontage(TEXT("AM_GS_ParrySuccess"), NAME_None, NAME_None, 1.30f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Deflect_InPlace"))));
+		GSOverrides.Add(TEXT("PostureBroken"), BuildGSMontage(TEXT("AM_GS_PostureBroken"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Stun_Start"))));
+		GSOverrides.Add(TEXT("DeathblowAttacker"), BuildGSMontage(TEXT("AM_GS_Deathblow_Attacker"), NAME_None, TEXT("Player_ChargedThrust"), 1.25f, 0.684f, 0.48f, 0.60f, false, false, false, true, LoadGSAnim(TEXT("Attack_PrimaryC"))));
+		GSOverrides.Add(TEXT("DeathblowVictim"), BuildGSMontage(TEXT("AM_GS_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Death"))));
+		GSOverrides.Add(TEXT("Death"), BuildGSMontage(TEXT("AM_GS_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("Death"))));
+		GSOverrides.Add(TEXT("JumpKick"), GSJumpKick);
+		GSOverrides.Add(TEXT("ProstheticCast"), BuildGSMontage(TEXT("AM_GS_ProstheticCast"), NAME_None, NAME_None, 1.35f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadGSAnim(TEXT("CardCast"))));
+
+		GreystoneFeedbackDA = CreateCharacterFeedbackAsset(TEXT("DA_GreystoneFeedback"), FeedbackDA, GSOverrides);
+		UpdateAttackDataCsv(CreatedMontages, CsvTimingOverrides);
+	}
+
+	// === Optional Paragon: Kwang Courtyard Enemies (auto-activates when /Game/ParagonKwang is installed) ===
+	USkeletalMesh* KwangMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Skins/Tier2/Kwang_Manbun_Zombie/Meshes/KwangFrostwalker.KwangFrostwalker"));
+	if (!KwangMesh)
+	{
+		KwangMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Meshes/KwangAlbino.KwangAlbino"));
+	}
+	USkeleton* KwangSkel = KwangMesh ? KwangMesh->GetSkeleton() : nullptr;
+	UAnimBlueprint* KwangABP = nullptr;
+	UCombatFeedbackDataAsset* KwangFeedbackDA = nullptr;
+	if (KwangMesh && KwangSkel)
+	{
+		UE_LOG(LogAshboundSetup, Log, TEXT("Found Paragon: Kwang (%s)! Wiring armored undead samurai courtyard enemies..."), *KwangMesh->GetName());
+		auto LoadKWAnim = [](const TCHAR* Name) -> UAnimSequence*
+		{
+			return LoadOrNull<UAnimSequence>(FString::Printf(TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Animations/%s.%s"), Name, Name));
+		};
+		UBlendSpace* KwangBS = CreateParagonLocomotionBlendSpace(
+			TEXT("/Game/Ashbound/Animations/Kwang"),
+			TEXT("BS_Kwang_Locomotion"),
+			KwangSkel,
+			KwangMesh,
+			LoadKWAnim(TEXT("Idle")),
+			LoadKWAnim(TEXT("Jog_Fwd")),
+			LoadKWAnim(TEXT("Jog_Bwd")),
+			LoadKWAnim(TEXT("Jog_Left")),
+			LoadKWAnim(TEXT("Jog_Right")),
+			LoadKWAnim(TEXT("Jog_Fwd")),
+			LoadKWAnim(TEXT("Jog_Bwd")),
+			LoadKWAnim(TEXT("Jog_Left")),
+			LoadKWAnim(TEXT("Jog_Right")));
+		KwangABP = CreateParagonAnimBlueprint(
+			TEXT("/Game/Ashbound/Animations/Kwang"),
+			TEXT("ABP_Kwang"),
+			KwangSkel,
+			KwangMesh,
+			KwangBS,
+			LoadKWAnim(TEXT("Jump_TravelMode_Apex")),
+			LoadKWAnim(TEXT("Death_Bwd")));
+
+		const FString KWMontageDir = TEXT("/Game/Ashbound/Animations/Montages/Kwang");
+		auto BuildKWMontage = [&](const FString& Name, FName Section, FName AttackId, float PlayRate, float Startup, float Track, float Commit, bool bTrace, bool bCombo, bool bIFrames, bool bCollapse, UAnimSequence* Seq) -> UAnimMontage*
+		{
+			FMontageBuildSpec Spec{ Name, Section, AttackId, PlayRate, Startup, Track, Commit, EPerilousType::None, bTrace, bCombo, bIFrames, bCollapse, TEXT(""), TEXT("") };
+			return BuildMontageFromDirectSequence(KWMontageDir, Spec, KwangSkel, KwangMesh, Seq);
+		};
+
+		// Exact weapon_r velocity peaks measured via Saved/analyze_kwang_and_map.py
+		if (UAnimMontage* M = BuildKWMontage(TEXT("AM_KW_Slash_1"), TEXT("Slash1"), TEXT("Enemy_Slash_1"), 0.85f, 0.222f, 0.16f, 0.19f, true, false, false, false, LoadKWAnim(TEXT("PrimaryAttack_A_Slow"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Enemy_Slash_1"), M);
+			CsvTimingOverrides.Add(TEXT("Enemy_Slash_1"), FVector4(0.85f, 0.222f, 0.16f, 0.19f));
+		}
+		if (UAnimMontage* M = BuildKWMontage(TEXT("AM_KW_Slash_2"), TEXT("Slash2"), TEXT("Enemy_Slash_2"), 0.85f, 0.204f, 0.15f, 0.18f, true, false, false, false, LoadKWAnim(TEXT("PrimaryAttack_C_Slow"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Enemy_Slash_2"), M);
+			CsvTimingOverrides.Add(TEXT("Enemy_Slash_2"), FVector4(0.85f, 0.204f, 0.15f, 0.18f));
+		}
+
+		TMap<FString, UAnimMontage*> KWOverrides;
+		KWOverrides.Add(TEXT("Dodge"), BuildKWMontage(TEXT("AM_KW_Dodge"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, true, false, LoadKWAnim(TEXT("Jump_Start"))));
+		KWOverrides.Add(TEXT("HealDrink"), BuildKWMontage(TEXT("AM_KW_HealDrink"), NAME_None, NAME_None, 1.10f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Ability_RMB"))));
+		KWOverrides.Add(TEXT("HitReact"), BuildKWMontage(TEXT("AM_KW_HitReact"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Hitreact_Fwd"))));
+		KWOverrides.Add(TEXT("DeflectRecoil"), BuildKWMontage(TEXT("AM_KW_DeflectRecoil"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Hitreact_Bwd"))));
+		KWOverrides.Add(TEXT("ParrySuccess"), BuildKWMontage(TEXT("AM_KW_ParrySuccess"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Hitreact_Left"))));
+		KWOverrides.Add(TEXT("PostureBroken"), BuildKWMontage(TEXT("AM_KW_PostureBroken"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Stun_Start"))));
+		KWOverrides.Add(TEXT("DeathblowAttacker"), BuildKWMontage(TEXT("AM_KW_Deathblow_Attacker"), NAME_None, NAME_None, 1.10f, 0.133f, 0.10f, 0.12f, false, false, false, true, LoadKWAnim(TEXT("Ability_R"))));
+		KWOverrides.Add(TEXT("DeathblowVictim"), BuildKWMontage(TEXT("AM_KW_Deathblow_Victim"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Death_Bwd"))));
+		KWOverrides.Add(TEXT("Death"), BuildKWMontage(TEXT("AM_KW_Death"), NAME_None, NAME_None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Death_Bwd"))));
+		KWOverrides.Add(TEXT("JumpKick"), BuildKWMontage(TEXT("AM_KW_JumpKick"), NAME_None, NAME_None, 1.00f, 0.225f, 0.16f, 0.19f, false, false, false, false, LoadKWAnim(TEXT("PrimaryAttack_Air"))));
+		KWOverrides.Add(TEXT("ProstheticCast"), BuildKWMontage(TEXT("AM_KW_ProstheticCast"), NAME_None, NAME_None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadKWAnim(TEXT("Ability_RMB"))));
+
+		KwangFeedbackDA = CreateCharacterFeedbackAsset(TEXT("DA_KwangFeedback"), FeedbackDA, KWOverrides);
+		UpdateAttackDataCsv(CreatedMontages, CsvTimingOverrides);
+	}
+
 	// Create Blueprints: Player, Dummy, Boss, Controller, GameMode
 	UBlueprint* PlayerBP = CreateSubclassBlueprint(TEXT("/Game/Ashbound/Blueprints/BP_AshboundPlayer"), AAshboundCharacter::StaticClass());
 	if (PlayerBP && PlayerBP->GeneratedClass)
 	{
 		if (AAshboundCharacter* PlayerCDO = Cast<AAshboundCharacter>(PlayerBP->GeneratedClass->GetDefaultObject()))
 		{
-			if (MannyMesh && PlayerCDO->GetMesh())
+			if (GreystoneMesh && GreystoneABP && GreystoneABP->GeneratedClass && PlayerCDO->GetMesh())
 			{
-				PlayerCDO->GetMesh()->SetSkeletalMesh(MannyMesh);
+				PlayerCDO->GetMesh()->SetSkeletalMesh(GreystoneMesh);
+				PlayerCDO->GetMesh()->EmptyOverrideMaterials();
 				PlayerCDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
 				PlayerCDO->GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
-				PlayerCDO->GetMesh()->SetMaterial(0, ShinobiClothMat);
-				PlayerCDO->GetMesh()->SetMaterial(1, ShinobiArmorMat);
-				if (AshboundABP && AshboundABP->GeneratedClass)
+				PlayerCDO->GetMesh()->SetHiddenInGame(false, false);
+				PlayerCDO->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+				PlayerCDO->GetMesh()->SetAnimInstanceClass(GreystoneABP->GeneratedClass);
+
+				// Greystone brings his own sculpted broadsword, shield, cape, hair, armor, and face scan.
+				if (PlayerCDO->GetVisualBodyMesh())
 				{
-					PlayerCDO->GetMesh()->SetAnimInstanceClass(AshboundABP->GeneratedClass);
+					PlayerCDO->GetVisualBodyMesh()->SetSkeletalMesh(nullptr);
+					PlayerCDO->GetVisualBodyMesh()->SetHiddenInGame(true, true);
+					PlayerCDO->GetVisualBodyMesh()->SetVisibility(false, true);
 				}
-				if (Ch24Mesh && Ch24RetargetABP && Ch24RetargetABP->GeneratedClass && PlayerCDO->GetVisualBodyMesh())
+				for (UStaticMeshComponent* LegacyGear : { PlayerCDO->GetKatanaMeshComponent(), PlayerCDO->GetScabbardMeshComponent(), PlayerCDO->GetHeadgearMeshComponent(), PlayerCDO->GetBackGearMeshComponent(), PlayerCDO->GetLeftPauldronComponent(), PlayerCDO->GetRightPauldronComponent() })
 				{
-					PlayerCDO->GetMesh()->SetHiddenInGame(true, false);
-					PlayerCDO->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-					PlayerCDO->GetVisualBodyMesh()->SetSkeletalMesh(Ch24Mesh);
-					PlayerCDO->GetVisualBodyMesh()->SetAnimInstanceClass(Ch24RetargetABP->GeneratedClass);
-					PlayerCDO->GetVisualBodyMesh()->SetRelativeLocation(FVector::ZeroVector);
-					PlayerCDO->GetVisualBodyMesh()->SetRelativeRotation(FRotator::ZeroRotator);
-					PlayerCDO->GetVisualBodyMesh()->SetHiddenInGame(false, false);
-					if (ShinobiHumanMat) PlayerCDO->GetVisualBodyMesh()->SetMaterial(0, ShinobiHumanMat);
+					if (LegacyGear)
+					{
+						LegacyGear->SetStaticMesh(nullptr);
+						LegacyGear->SetHiddenInGame(true, true);
+						LegacyGear->SetVisibility(false, true);
+					}
+				}
+				if (UWeaponTraceComponent* WT = PlayerCDO->GetWeaponTraceComponent())
+				{
+					WT->BaseSocketName = TEXT("FX_Sword_Bottom");
+					WT->TipSocketName = TEXT("FX_Sword_Top");
+					WT->FallbackBladeLength = 120.0f;
+				}
+				if (PlayerCDO->GetCombatStateComponent())
+				{
+					PlayerCDO->GetCombatStateComponent()->FeedbackData = GreystoneFeedbackDA ? GreystoneFeedbackDA : FeedbackDA;
 				}
 			}
-			if (KatanaMesh && PlayerCDO->GetKatanaMeshComponent())
+			else
 			{
-				PlayerCDO->GetKatanaMeshComponent()->SetStaticMesh(KatanaMesh);
-			}
-			if (SayaMesh && PlayerCDO->GetScabbardMeshComponent())
-			{
-				PlayerCDO->GetScabbardMeshComponent()->SetStaticMesh(SayaMesh);
-				PlayerCDO->GetScabbardMeshComponent()->SetRelativeLocation(FVector(2.0f, 10.3f, 14.1f));
-				PlayerCDO->GetScabbardMeshComponent()->SetRelativeRotation(FRotator(-67.34f, -90.24f, 40.0f));
-			}
-			UStaticMesh* BlenderScarf = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ShinobiScarf.SM_ShinobiScarf"));
-			UStaticMesh* BlenderBand = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ShinobiHeadband.SM_ShinobiHeadband"));
-			UMaterial* ScarfRedMatRef = LoadOrNull<UMaterial>(TEXT("/Game/Ashbound/Materials/M_ScarfCrimson.M_ScarfCrimson"));
-			const FRotator HeadGearRot = FRotator(FQuat(FRotator(-82.26f, -111.66f, 99.76f)) * FQuat(FRotator(0.0f, 90.0f, 0.0f)));
-			const FRotator SpineGearRot = FRotator(FQuat(FRotator(-67.31f, -94.99f, 88.00f)) * FQuat(FRotator(0.0f, 90.0f, 0.0f)));
-			if ((BlenderBand || HeadbandMesh) && PlayerCDO->GetHeadgearMeshComponent())
-			{
-				PlayerCDO->GetHeadgearMeshComponent()->SetStaticMesh(BlenderBand ? BlenderBand : HeadbandMesh);
-				PlayerCDO->GetHeadgearMeshComponent()->SetRelativeLocation(FVector(6.9f, -1.5f, -0.1f));
-				PlayerCDO->GetHeadgearMeshComponent()->SetRelativeRotation(BlenderBand ? HeadGearRot : FRotator(-82.26f, -111.66f, 99.76f));
-				if (BlenderBand && ScarfRedMatRef) PlayerCDO->GetHeadgearMeshComponent()->SetMaterial(0, ScarfRedMatRef);
-			}
-			if ((BlenderScarf || ScarfMesh) && PlayerCDO->GetBackGearMeshComponent())
-			{
-				PlayerCDO->GetBackGearMeshComponent()->SetStaticMesh(BlenderScarf ? BlenderScarf : ScarfMesh);
-				PlayerCDO->GetBackGearMeshComponent()->SetRelativeLocation(FVector(19.8f, -2.4f, 0.2f));
-				PlayerCDO->GetBackGearMeshComponent()->SetRelativeRotation(BlenderScarf ? SpineGearRot : FRotator(-67.31f, -94.99f, 88.00f));
-				if (BlenderScarf && ScarfRedMatRef) PlayerCDO->GetBackGearMeshComponent()->SetMaterial(0, ScarfRedMatRef);
-			}
-			if (SodeMesh && PlayerCDO->GetLeftPauldronComponent())
-			{
-				PlayerCDO->GetLeftPauldronComponent()->SetStaticMesh(SodeMesh);
-				PlayerCDO->GetLeftPauldronComponent()->SetRelativeLocation(FVector(-5.6f, 2.9f, -3.5f));
-				PlayerCDO->GetLeftPauldronComponent()->SetRelativeRotation(FRotator(47.13f, -64.01f, -71.26f));
-				PlayerCDO->GetLeftPauldronComponent()->SetRelativeScale3D(FVector(0.92f));
-			}
-			if (SodeMesh && PlayerCDO->GetRightPauldronComponent())
-			{
-				PlayerCDO->GetRightPauldronComponent()->SetStaticMesh(SodeMesh);
-				PlayerCDO->GetRightPauldronComponent()->SetRelativeLocation(FVector(4.9f, 0.5f, 5.3f));
-				PlayerCDO->GetRightPauldronComponent()->SetRelativeRotation(FRotator(77.82f, -25.73f, 140.00f));
-				PlayerCDO->GetRightPauldronComponent()->SetRelativeScale3D(FVector(0.92f));
-			}
-			if (PlayerCDO->GetCombatStateComponent())
-			{
-				PlayerCDO->GetCombatStateComponent()->FeedbackData = FeedbackDA;
+				if (PlayerCDO->GetMesh())
+				{
+					PlayerCDO->GetMesh()->SetHiddenInGame(false, false);
+					PlayerCDO->GetMesh()->SetVisibility(true, false);
+				}
+				if (PlayerCDO->GetVisualBodyMesh())
+				{
+					PlayerCDO->GetVisualBodyMesh()->SetSkeletalMesh(nullptr);
+					PlayerCDO->GetVisualBodyMesh()->SetHiddenInGame(true, true);
+					PlayerCDO->GetVisualBodyMesh()->SetVisibility(false, true);
+				}
+				for (UStaticMeshComponent* LegacyGear : { PlayerCDO->GetKatanaMeshComponent(), PlayerCDO->GetScabbardMeshComponent(), PlayerCDO->GetHeadgearMeshComponent(), PlayerCDO->GetBackGearMeshComponent(), PlayerCDO->GetLeftPauldronComponent(), PlayerCDO->GetRightPauldronComponent() })
+				{
+					if (LegacyGear)
+					{
+						LegacyGear->SetHiddenInGame(false, false);
+						LegacyGear->SetVisibility(true, false);
+					}
+				}
+				if (UWeaponTraceComponent* WT = PlayerCDO->GetWeaponTraceComponent())
+				{
+					WT->BaseSocketName = TEXT("weapon_base");
+					WT->TipSocketName = TEXT("weapon_tip");
+					WT->FallbackBladeLength = 105.0f;
+				}
+				if (MannyMesh && PlayerCDO->GetMesh())
+				{
+					PlayerCDO->GetMesh()->SetSkeletalMesh(MannyMesh);
+					PlayerCDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
+					PlayerCDO->GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+					PlayerCDO->GetMesh()->SetMaterial(0, ShinobiClothMat);
+					PlayerCDO->GetMesh()->SetMaterial(1, ShinobiArmorMat);
+					if (AshboundABP && AshboundABP->GeneratedClass)
+					{
+						PlayerCDO->GetMesh()->SetAnimInstanceClass(AshboundABP->GeneratedClass);
+					}
+					if (Ch24Mesh && Ch24RetargetABP && Ch24RetargetABP->GeneratedClass && PlayerCDO->GetVisualBodyMesh())
+					{
+						PlayerCDO->GetMesh()->SetHiddenInGame(true, false);
+						PlayerCDO->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+						PlayerCDO->GetVisualBodyMesh()->SetSkeletalMesh(Ch24Mesh);
+						PlayerCDO->GetVisualBodyMesh()->SetAnimInstanceClass(Ch24RetargetABP->GeneratedClass);
+						PlayerCDO->GetVisualBodyMesh()->SetRelativeLocation(FVector::ZeroVector);
+						PlayerCDO->GetVisualBodyMesh()->SetRelativeRotation(FRotator::ZeroRotator);
+						PlayerCDO->GetVisualBodyMesh()->SetHiddenInGame(false, false);
+						if (ShinobiHumanMat) PlayerCDO->GetVisualBodyMesh()->SetMaterial(0, ShinobiHumanMat);
+					}
+				}
+				if (KatanaMesh && PlayerCDO->GetKatanaMeshComponent())
+				{
+					PlayerCDO->GetKatanaMeshComponent()->SetStaticMesh(KatanaMesh);
+				}
+				if (SayaMesh && PlayerCDO->GetScabbardMeshComponent())
+				{
+					PlayerCDO->GetScabbardMeshComponent()->SetStaticMesh(SayaMesh);
+					PlayerCDO->GetScabbardMeshComponent()->SetRelativeLocation(FVector(2.0f, 10.3f, 14.1f));
+					PlayerCDO->GetScabbardMeshComponent()->SetRelativeRotation(FRotator(-67.34f, -90.24f, 40.0f));
+				}
+				UStaticMesh* BlenderScarf = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ShinobiScarf.SM_ShinobiScarf"));
+				UStaticMesh* BlenderBand = LoadOrNull<UStaticMesh>(TEXT("/Game/Ashbound/Meshes/Blender/SM_ShinobiHeadband.SM_ShinobiHeadband"));
+				UMaterial* ScarfRedMatRef = LoadOrNull<UMaterial>(TEXT("/Game/Ashbound/Materials/M_ScarfCrimson.M_ScarfCrimson"));
+				const FRotator HeadGearRot = FRotator(FQuat(FRotator(-82.26f, -111.66f, 99.76f)) * FQuat(FRotator(0.0f, 90.0f, 0.0f)));
+				const FRotator SpineGearRot = FRotator(FQuat(FRotator(-67.31f, -94.99f, 88.00f)) * FQuat(FRotator(0.0f, 90.0f, 0.0f)));
+				if ((BlenderBand || HeadbandMesh) && PlayerCDO->GetHeadgearMeshComponent())
+				{
+					PlayerCDO->GetHeadgearMeshComponent()->SetStaticMesh(BlenderBand ? BlenderBand : HeadbandMesh);
+					PlayerCDO->GetHeadgearMeshComponent()->SetRelativeLocation(FVector(6.9f, -1.5f, -0.1f));
+					PlayerCDO->GetHeadgearMeshComponent()->SetRelativeRotation(BlenderBand ? HeadGearRot : FRotator(-82.26f, -111.66f, 99.76f));
+					if (BlenderBand && ScarfRedMatRef) PlayerCDO->GetHeadgearMeshComponent()->SetMaterial(0, ScarfRedMatRef);
+				}
+				if ((BlenderScarf || ScarfMesh) && PlayerCDO->GetBackGearMeshComponent())
+				{
+					PlayerCDO->GetBackGearMeshComponent()->SetStaticMesh(BlenderScarf ? BlenderScarf : ScarfMesh);
+					PlayerCDO->GetBackGearMeshComponent()->SetRelativeLocation(FVector(19.8f, -2.4f, 0.2f));
+					PlayerCDO->GetBackGearMeshComponent()->SetRelativeRotation(BlenderScarf ? SpineGearRot : FRotator(-67.31f, -94.99f, 88.00f));
+					if (BlenderScarf && ScarfRedMatRef) PlayerCDO->GetBackGearMeshComponent()->SetMaterial(0, ScarfRedMatRef);
+				}
+				if (SodeMesh && PlayerCDO->GetLeftPauldronComponent())
+				{
+					PlayerCDO->GetLeftPauldronComponent()->SetStaticMesh(SodeMesh);
+					PlayerCDO->GetLeftPauldronComponent()->SetRelativeLocation(FVector(-5.6f, 2.9f, -3.5f));
+					PlayerCDO->GetLeftPauldronComponent()->SetRelativeRotation(FRotator(47.13f, -64.01f, -71.26f));
+					PlayerCDO->GetLeftPauldronComponent()->SetRelativeScale3D(FVector(0.92f));
+				}
+				if (SodeMesh && PlayerCDO->GetRightPauldronComponent())
+				{
+					PlayerCDO->GetRightPauldronComponent()->SetStaticMesh(SodeMesh);
+					PlayerCDO->GetRightPauldronComponent()->SetRelativeLocation(FVector(4.9f, 0.5f, 5.3f));
+					PlayerCDO->GetRightPauldronComponent()->SetRelativeRotation(FRotator(77.82f, -25.73f, 140.00f));
+					PlayerCDO->GetRightPauldronComponent()->SetRelativeScale3D(FVector(0.92f));
+				}
+				if (PlayerCDO->GetCombatStateComponent())
+				{
+					PlayerCDO->GetCombatStateComponent()->FeedbackData = FeedbackDA;
+				}
 			}
 
 			SetObjectPropertyByName(PlayerCDO, TEXT("MoveAction"), LoadOrNull<UInputAction>(TEXT("/Game/Input/Actions/IA_Move.IA_Move")));
@@ -3386,8 +4268,201 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		return BP;
 	};
 
-	UBlueprint* DummyBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy"), AAshboundEnemy::StaticClass(), MannyMesh, true, SamuraiClothMat, SamuraiArmorMat);
-	UBlueprint* BossBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundBoss"), AAshboundBossCharacter::StaticClass(), QuinnMesh ? QuinnMesh : MannyMesh, false, BossClothMat, BossArmorMat);
+	UBlueprint* DummyBP = CreateSubclassBlueprint(TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy"), AAshboundEnemy::StaticClass());
+	if (KwangMesh && KwangABP && KwangABP->GeneratedClass && DummyBP && DummyBP->GeneratedClass)
+	{
+		if (AAshboundEnemy* DummyCDO = Cast<AAshboundEnemy>(DummyBP->GeneratedClass->GetDefaultObject()))
+		{
+			if (DummyCDO->GetMesh())
+			{
+				DummyCDO->GetMesh()->SetSkeletalMesh(KwangMesh);
+				DummyCDO->GetMesh()->EmptyOverrideMaterials();
+				DummyCDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
+				DummyCDO->GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+				DummyCDO->GetMesh()->SetHiddenInGame(false, false);
+				DummyCDO->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+				DummyCDO->GetMesh()->SetAnimInstanceClass(KwangABP->GeneratedClass);
+			}
+			if (DummyCDO->GetVisualBodyMesh())
+			{
+				DummyCDO->GetVisualBodyMesh()->SetSkeletalMesh(nullptr);
+				DummyCDO->GetVisualBodyMesh()->SetHiddenInGame(true, true);
+				DummyCDO->GetVisualBodyMesh()->SetVisibility(false, true);
+			}
+			for (UStaticMeshComponent* LegacyGear : { DummyCDO->GetKatanaMeshComponent(), DummyCDO->GetScabbardMeshComponent(), DummyCDO->GetHeadgearMeshComponent(), DummyCDO->GetBackGearMeshComponent(), DummyCDO->GetLeftPauldronComponent(), DummyCDO->GetRightPauldronComponent() })
+			{
+				if (LegacyGear)
+				{
+					LegacyGear->SetStaticMesh(nullptr);
+					LegacyGear->SetHiddenInGame(true, true);
+					LegacyGear->SetVisibility(false, true);
+				}
+			}
+			if (UWeaponTraceComponent* WT = DummyCDO->GetWeaponTraceComponent())
+			{
+				WT->BaseSocketName = TEXT("FX_weapon_base");
+				WT->TipSocketName = TEXT("FX_weapon_tip");
+				WT->FallbackBladeLength = 125.0f;
+			}
+			if (DummyCDO->GetCombatStateComponent())
+			{
+				DummyCDO->GetCombatStateComponent()->FeedbackData = KwangFeedbackDA ? KwangFeedbackDA : FeedbackDA;
+			}
+			if (DummyCDO->GetCombatAIComponent())
+			{
+				DummyCDO->GetCombatAIComponent()->bIsFeelGauntletDummy = true;
+			}
+		}
+		FKismetEditorUtilities::CompileBlueprint(DummyBP);
+		SavePackageAsset(DummyBP);
+	}
+	else
+	{
+		DummyBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy"), AAshboundEnemy::StaticClass(), MannyMesh, true, SamuraiClothMat, SamuraiArmorMat);
+	}
+	// === Optional Paragon: Sevarog Reaper Boss (auto-activates when /Game/ParagonSevarog is installed) ===
+	USkeletalMesh* SevarogMesh = LoadOrNull<USkeletalMesh>(TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Meshes/Sevarog.Sevarog"));
+	USkeleton* SevarogSkel = SevarogMesh ? SevarogMesh->GetSkeleton() : nullptr;
+	UAnimBlueprint* SevarogABP = nullptr;
+	UCombatFeedbackDataAsset* SevarogFeedbackDA = nullptr;
+	if (SevarogMesh && SevarogSkel)
+	{
+		UE_LOG(LogAshboundSetup, Log, TEXT("Found Paragon: Sevarog (%s)! Wiring towering Elden Ring reaper boss..."), *SevarogMesh->GetName());
+		auto LoadSEVAnim = [](const TCHAR* Name) -> UAnimSequence*
+		{
+			return LoadOrNull<UAnimSequence>(FString::Printf(TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Animations/%s.%s"), Name, Name));
+		};
+		UBlendSpace* SevarogBS = CreateParagonLocomotionBlendSpace(
+			TEXT("/Game/Ashbound/Animations/Sevarog"),
+			TEXT("BS_Sevarog_Locomotion"),
+			SevarogSkel,
+			SevarogMesh,
+			LoadSEVAnim(TEXT("Idle")),
+			LoadSEVAnim(TEXT("Jog_Fwd")),
+			LoadSEVAnim(TEXT("Jog_Bwd")),
+			LoadSEVAnim(TEXT("Jog_Left")),
+			LoadSEVAnim(TEXT("Jog_Right")),
+			LoadSEVAnim(TEXT("Run_Fwd")),
+			LoadSEVAnim(TEXT("Run_Bwd")),
+			LoadSEVAnim(TEXT("Run_Left")),
+			LoadSEVAnim(TEXT("Run_Right")));
+		SevarogABP = CreateParagonAnimBlueprint(
+			TEXT("/Game/Ashbound/Animations/Sevarog"),
+			TEXT("ABP_Sevarog"),
+			SevarogSkel,
+			SevarogMesh,
+			SevarogBS,
+			LoadSEVAnim(TEXT("Jump_Fall_Loop")),
+			LoadSEVAnim(TEXT("Death_front")));
+
+		const FString SEVMontageDir = TEXT("/Game/Ashbound/Animations/Montages/Sevarog");
+		auto BuildSEVMontage = [&](const FString& Name, FName Section, FName AttackId, EPerilousType Perilous, float PlayRate, float Startup, float Track, float Commit, bool bTrace, bool bCombo, bool bIFrames, bool bCollapse, UAnimSequence* Seq) -> UAnimMontage*
+		{
+			FMontageBuildSpec Spec{ Name, Section, AttackId, PlayRate, Startup, Track, Commit, Perilous, bTrace, bCombo, bIFrames, bCollapse, TEXT(""), TEXT("") };
+			return BuildMontageFromDirectSequence(SEVMontageDir, Spec, SevarogSkel, SevarogMesh, Seq);
+		};
+
+		// Exact root_weapon_end_r velocity peaks measured via Saved/analyze_sevarog.py
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_Combo_1"), TEXT("BossCombo1"), TEXT("Boss_Combo_1"), EPerilousType::None, 0.88f, 0.272f, 0.20f, 0.24f, true, false, false, false, LoadSEVAnim(TEXT("Swing1_Medium"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_Combo_1"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_Combo_1"), FVector4(0.88f, 0.272f, 0.20f, 0.24f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_Combo_2"), TEXT("BossCombo2"), TEXT("Boss_Combo_2"), EPerilousType::None, 0.88f, 0.227f, 0.17f, 0.20f, true, false, false, false, LoadSEVAnim(TEXT("Swing2_Medium"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_Combo_2"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_Combo_2"), FVector4(0.88f, 0.227f, 0.17f, 0.20f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_DelayedStrike"), TEXT("Delayed"), TEXT("Boss_DelayedStrike"), EPerilousType::None, 0.85f, 0.492f, 0.36f, 0.44f, true, false, false, false, LoadSEVAnim(TEXT("Swing3_Slow"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_DelayedStrike"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_DelayedStrike"), FVector4(0.85f, 0.492f, 0.36f, 0.44f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_PerilousThrust"), TEXT("Thrust"), TEXT("Boss_PerilousThrust"), EPerilousType::Thrust, 0.85f, 0.470f, 0.34f, 0.42f, true, false, false, false, LoadSEVAnim(TEXT("Swing1_Slow"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_PerilousThrust"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_PerilousThrust"), FVector4(0.85f, 0.470f, 0.34f, 0.42f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_PerilousSweep"), TEXT("Sweep"), TEXT("Boss_PerilousSweep"), EPerilousType::Sweep, 0.95f, 0.714f, 0.52f, 0.64f, true, false, false, false, LoadSEVAnim(TEXT("Ultimate_Swing_120fps"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_PerilousSweep"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_PerilousSweep"), FVector4(0.95f, 0.714f, 0.52f, 0.64f));
+		}
+
+		TMap<FString, UAnimMontage*> SEVOverrides;
+		SEVOverrides.Add(TEXT("Dodge"), BuildSEVMontage(TEXT("AM_SEV_Dodge"), NAME_None, NAME_None, EPerilousType::None, 1.15f, 0.0f, 0.0f, 0.0f, false, false, true, false, LoadSEVAnim(TEXT("Jump_Start"))));
+		SEVOverrides.Add(TEXT("HitReact"), BuildSEVMontage(TEXT("AM_SEV_HitReact"), NAME_None, NAME_None, EPerilousType::None, 1.25f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadSEVAnim(TEXT("Hitreact_Right"))));
+		SEVOverrides.Add(TEXT("DeflectRecoil"), BuildSEVMontage(TEXT("AM_SEV_DeflectRecoil"), NAME_None, NAME_None, EPerilousType::None, 1.20f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadSEVAnim(TEXT("Hitreact_Right"))));
+		SEVOverrides.Add(TEXT("PostureBroken"), BuildSEVMontage(TEXT("AM_SEV_PostureBroken"), NAME_None, NAME_None, EPerilousType::None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadSEVAnim(TEXT("Stun_Start"))));
+		SEVOverrides.Add(TEXT("DeathblowVictim"), BuildSEVMontage(TEXT("AM_SEV_Deathblow_Victim"), NAME_None, NAME_None, EPerilousType::None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadSEVAnim(TEXT("Death_front"))));
+		SEVOverrides.Add(TEXT("Death"), BuildSEVMontage(TEXT("AM_SEV_Death"), NAME_None, NAME_None, EPerilousType::None, 1.00f, 0.0f, 0.0f, 0.0f, false, false, false, false, LoadSEVAnim(TEXT("Death_front"))));
+		SEVOverrides.Add(TEXT("JumpKick"), BuildSEVMontage(TEXT("AM_SEV_JumpKick"), NAME_None, NAME_None, EPerilousType::None, 1.00f, 0.267f, 0.18f, 0.22f, false, false, false, false, LoadSEVAnim(TEXT("Swing_In_Air"))));
+
+		SevarogFeedbackDA = CreateCharacterFeedbackAsset(TEXT("DA_SevarogFeedback"), FeedbackDA, SEVOverrides);
+		UpdateAttackDataCsv(CreatedMontages, CsvTimingOverrides);
+	}
+
+	UBlueprint* BossBP = CreateSubclassBlueprint(TEXT("/Game/Ashbound/Blueprints/BP_AshboundBoss"), AAshboundBossCharacter::StaticClass());
+	if (SevarogMesh && SevarogABP && SevarogABP->GeneratedClass && BossBP && BossBP->GeneratedClass)
+	{
+		if (AAshboundBossCharacter* BossCDO = Cast<AAshboundBossCharacter>(BossBP->GeneratedClass->GetDefaultObject()))
+		{
+			BossCDO->BossDisplayName = FText::FromString(TEXT("SEVAROG, REAPER OF ASH"));
+			if (BossCDO->GetMesh())
+			{
+				BossCDO->GetMesh()->SetSkeletalMesh(SevarogMesh);
+				BossCDO->GetMesh()->EmptyOverrideMaterials();
+				BossCDO->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -104.0f));
+				BossCDO->GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+				BossCDO->GetMesh()->SetRelativeScale3D(FVector(1.08f));
+				BossCDO->GetMesh()->SetHiddenInGame(false, false);
+				BossCDO->GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+				BossCDO->GetMesh()->SetAnimInstanceClass(SevarogABP->GeneratedClass);
+			}
+			if (BossCDO->GetVisualBodyMesh())
+			{
+				BossCDO->GetVisualBodyMesh()->SetSkeletalMesh(nullptr);
+				BossCDO->GetVisualBodyMesh()->SetHiddenInGame(true, true);
+				BossCDO->GetVisualBodyMesh()->SetVisibility(false, true);
+			}
+			for (UStaticMeshComponent* LegacyGear : { BossCDO->GetKatanaMeshComponent(), BossCDO->GetScabbardMeshComponent(), BossCDO->GetHeadgearMeshComponent(), BossCDO->GetBackGearMeshComponent(), BossCDO->GetLeftPauldronComponent(), BossCDO->GetRightPauldronComponent() })
+			{
+				if (LegacyGear)
+				{
+					LegacyGear->SetStaticMesh(nullptr);
+					LegacyGear->SetHiddenInGame(true, true);
+					LegacyGear->SetVisibility(false, true);
+				}
+			}
+			if (UWeaponTraceComponent* WT = BossCDO->GetWeaponTraceComponent())
+			{
+				WT->BaseSocketName = TEXT("Weapon_02");
+				WT->TipSocketName = TEXT("Weapon_01");
+				WT->FallbackBladeLength = 155.0f;
+				WT->TraceRadius = 42.0f;
+			}
+			if (UPostureComponent* Post = BossCDO->GetPostureComponent())
+			{
+				Post->MaxHealth = 420.0f;
+				Post->MaxPosture = 220.0f;
+				Post->MaxDeathblowNodes = 2;
+			}
+			if (BossCDO->GetCombatStateComponent())
+			{
+				BossCDO->GetCombatStateComponent()->FeedbackData = SevarogFeedbackDA ? SevarogFeedbackDA : FeedbackDA;
+			}
+			if (BossCDO->GetCombatAIComponent())
+			{
+				BossCDO->GetCombatAIComponent()->bIsFeelGauntletDummy = false;
+			}
+		}
+		FKismetEditorUtilities::CompileBlueprint(BossBP);
+		SavePackageAsset(BossBP);
+	}
+	else
+	{
+		BossBP = ConfigureEnemyBP(TEXT("/Game/Ashbound/Blueprints/BP_AshboundBoss"), AAshboundBossCharacter::StaticClass(), QuinnMesh ? QuinnMesh : MannyMesh, false, BossClothMat, BossArmorMat);
+	}
 
 	UBlueprint* ControllerBP = CreateSubclassBlueprint(TEXT("/Game/Ashbound/Blueprints/BP_AshboundPlayerController"), AAshboundPlayerController::StaticClass());
 	if (ControllerBP && ControllerBP->GeneratedClass)

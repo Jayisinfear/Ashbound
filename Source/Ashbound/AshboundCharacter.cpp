@@ -165,12 +165,22 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	if (bDeadOrBroken)
 	{
 		bGuardInputHeld = false;
+		bChargingHeavy = false;
 		if (bIsSprinting)
 		{
 			OnSprintEnd();
 		}
 	}
-	else if (bGuardInputHeld && CombatStateComp)
+	else if (bChargingHeavy && CombatStateComp && !CombatStateComp->bEnableSekiroDeflect && GetWorld())
+	{
+		// Auto-release Charged Heavy (R2) once fully charged after 0.42s!
+		if ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.42)
+		{
+			bChargingHeavy = false;
+			CombatStateComp->TryStartHeavyAttack(/*bCharged=*/true);
+		}
+	}
+	else if (bGuardInputHeld && CombatStateComp && CombatStateComp->bEnableSekiroDeflect)
 	{
 		CombatStateComp->TryResumeHeldGuard();
 	}
@@ -442,15 +452,36 @@ void AAshboundCharacter::OnChargedAttackPressed()
 
 void AAshboundCharacter::OnGuardPressed()
 {
-	bGuardInputHeld = true;
-	if (CombatStateComp)
+	if (!CombatStateComp)
 	{
-		CombatStateComp->TryStartGuard();
+		return;
 	}
+	if (!CombatStateComp->bEnableSekiroDeflect)
+	{
+		// Pure Elden Ring mode: RMB charges Heavy Attack (R2) instead of Sekiro block/parry!
+		if (!CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+		{
+			bChargingHeavy = true;
+			HeavyChargeStartWorldTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		}
+		return;
+	}
+	bGuardInputHeld = true;
+	CombatStateComp->TryStartGuard();
 }
 
 void AAshboundCharacter::OnGuardReleased()
 {
+	if (CombatStateComp && !CombatStateComp->bEnableSekiroDeflect)
+	{
+		if (bChargingHeavy)
+		{
+			const bool bCharged = GetWorld() && ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.36);
+			bChargingHeavy = false;
+			CombatStateComp->TryStartHeavyAttack(bCharged);
+		}
+		return;
+	}
 	bGuardInputHeld = false;
 	if (CombatStateComp)
 	{

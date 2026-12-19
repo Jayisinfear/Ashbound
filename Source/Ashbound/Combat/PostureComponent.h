@@ -35,6 +35,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vitals")
 	float PostureRegenDelaySec = 1.15f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vitals|Stamina")
+	float MaxStamina = 100.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vitals|Stamina")
+	float StaminaRegenPerSec = 36.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vitals|Stamina")
+	float StaminaRegenDelaySec = 0.65f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vitals")
 	int32 MaxDeathblowNodes = 1;
 
@@ -64,6 +73,15 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Vitals")
 	float GetPosture() const { return CurrentPosture; }
+
+	UFUNCTION(BlueprintPure, Category = "Vitals|Stamina")
+	float GetStamina() const { return CurrentStamina; }
+
+	UFUNCTION(BlueprintPure, Category = "Vitals|Stamina")
+	bool HasStamina() const { return CurrentStamina > 0.5f; }
+
+	UFUNCTION(BlueprintCallable, Category = "Vitals|Stamina")
+	bool TryConsumeStamina(float Amount);
 
 	UFUNCTION(BlueprintPure, Category = "Vitals")
 	int32 GetRemainingDeathblowNodes() const { return RemainingDeathblowNodes; }
@@ -113,6 +131,7 @@ public:
 private:
 	float CurrentHealth = 100.0f;
 	float CurrentPosture = 0.0f;
+	float CurrentStamina = 100.0f;
 	int32 RemainingDeathblowNodes = 1;
 	int32 RemainingGourdCharges = 3;
 	int32 RemainingResurrectionNodes = 1;
@@ -122,6 +141,7 @@ private:
 	bool bGuarding = false;
 	bool bBurning = false;
 	double LastPostureHitTime = -10.0;
+	double LastStaminaUseTime = -10.0;
 	double BurnEndWorldTime = 0.0;
 
 	void BroadcastVitals();

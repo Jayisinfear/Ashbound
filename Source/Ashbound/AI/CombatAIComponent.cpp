@@ -98,6 +98,8 @@ void UCombatAIComponent::ResetAI()
 	DecisionIntervalSec = BaseDecisionIntervalSec;
 	NextDecisionTime = 0.0;
 	AIGuardReleaseTime = 0.0;
+	NextOrbitFlipTime = 0.0;
+	OrbitSign = 1.0f;
 	MoveCooldownReadyTimes.Empty();
 	RngStream.Initialize(RandomSeed);
 	TargetPlayer.Reset();
@@ -138,6 +140,11 @@ void UCombatAIComponent::AcquireTarget()
 					return;
 				}
 				bEncounterActivated = true;
+			}
+			if (TargetPlayer.Get() != PlayerPawn)
+			{
+				NextOrbitFlipTime = 0.0;
+				OrbitSign = 1.0f;
 			}
 			TargetPlayer = PlayerPawn;
 			if (CombatStateComp)
@@ -183,6 +190,12 @@ void UCombatAIComponent::OnIncomingDanger(AActor* DangerSource, EPerilousType Pe
 			}
 			CombatStateComp->TryStartDodge(AwayDir);
 		}
+		return;
+	}
+
+	if (!CombatStateComp->bEnableSekiroDeflect)
+	{
+		// Pure Elden Ring mode: bosses & enemies never Sekiro-deflect player attacks; they rely on poise & spacing.
 		return;
 	}
 
@@ -323,6 +336,21 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		else if (AIC && AIC->GetMoveStatus() == EPathFollowingStatus::Moving)
 		{
 			AIC->StopMovement();
+		}
+		// Elden Ring stalking cadence: only circle the player inside combat band (never fight pursuit!).
+		if (Dist <= PreferredCombatDist && Dist >= 120.0f && Now < NextDecisionTime)
+		{
+			if (Now >= NextOrbitFlipTime)
+			{
+				OrbitSign = (RngStream.FRand() < 0.5f) ? -1.0f : 1.0f;
+				NextOrbitFlipTime = Now + static_cast<double>(RngStream.FRandRange(2.4f, 4.2f));
+			}
+			const FVector ToTarget = (TargetPlayer->GetActorLocation() - OwnerPawn->GetActorLocation()).GetSafeNormal2D();
+			if (!ToTarget.IsNearlyZero())
+			{
+				const FVector StrafeDir = FVector::CrossProduct(FVector::UpVector, ToTarget) * OrbitSign;
+				OwnerPawn->AddMovementInput(StrafeDir, bIsFeelGauntletDummy ? 0.35f : 0.45f);
+			}
 		}
 	}
 

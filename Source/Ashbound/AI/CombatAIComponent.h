@@ -86,6 +86,8 @@ private:
 	float BaseDecisionIntervalSec = 0.45f;
 	double NextDecisionTime = 0.0;
 	double AIGuardReleaseTime = 0.0;
+	double NextOrbitFlipTime = 0.0;
+	float OrbitSign = 1.0f;
 
 	TMap<FName, double> MoveCooldownReadyTimes;
 

@@ -346,7 +346,7 @@ void UCombatStateComponent::HandleBufferedInputIfReady()
 		bConsumed = TryStartLightAttack();
 		break;
 	case EBufferedCombatInput::ChargedThrust:
-		bConsumed = TryStartChargedThrust();
+		bConsumed = TryStartHeavyAttack(/*bCharged=*/bEnableSekiroDeflect);
 		break;
 	case EBufferedCombatInput::Guard:
 		bConsumed = TryStartGuard();
@@ -396,10 +396,50 @@ bool UCombatStateComponent::TryStartLightAttack()
 		return false;
 	}
 
+	const bool bIsPlayerPawn = OwnerCharacter && OwnerCharacter->IsPlayerControlled();
+	if (bIsPlayerPawn && PostureComp && !PostureComp->HasStamina())
+	{
+		return false;
+	}
 	const int32 CandidateComboIndex = HasTag(AshboundTags::Action_Attacking) ? ((ComboIndex + 1) % 4) : 0;
 	if (TryStartAttackById(ComboIds[CandidateComboIndex]))
 	{
+		if (bIsPlayerPawn && PostureComp)
+		{
+			PostureComp->TryConsumeStamina(14.0f);
+		}
 		ComboIndex = CandidateComboIndex;
+		return true;
+	}
+	return false;
+}
+
+bool UCombatStateComponent::TryStartHeavyAttack(bool bCharged)
+{
+	if (!CanStartAction() || HasTag(AshboundTags::Action_Healing) || HasTag(AshboundTags::Action_Dodging))
+	{
+		return false;
+	}
+	if (HasTag(AshboundTags::Action_Attacking) && !bComboWindowOpen)
+	{
+		if (InputBufferComp)
+		{
+			InputBufferComp->BufferInput(EBufferedCombatInput::ChargedThrust);
+		}
+		return false;
+	}
+	const bool bIsPlayerPawn = OwnerCharacter && OwnerCharacter->IsPlayerControlled();
+	if (bIsPlayerPawn && PostureComp && !PostureComp->HasStamina())
+	{
+		return false;
+	}
+	const float StaminaCost = bCharged ? 34.0f : 26.0f;
+	if (TryStartAttackById(bCharged ? TEXT("Player_CombatArt_Whirlwind") : TEXT("Player_ChargedThrust")))
+	{
+		if (bIsPlayerPawn && PostureComp)
+		{
+			PostureComp->TryConsumeStamina(StaminaCost);
+		}
 		return true;
 	}
 	return false;
@@ -533,7 +573,17 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 			FVector GlintLoc = Char->GetActorLocation() + Char->GetActorForwardVector() * 55.0f + FVector(0.0f, 0.0f, 35.0f);
 			if (const USkeletalMeshComponent* MeshComp = Char->GetMesh())
 			{
-				if (MeshComp->DoesSocketExist(TEXT("weapon_tip")))
+				const FName TipSock = WeakSelf->WeaponTraceComp ? WeakSelf->WeaponTraceComp->TipSocketName : NAME_None;
+				const FName BaseSock = WeakSelf->WeaponTraceComp ? WeakSelf->WeaponTraceComp->BaseSocketName : NAME_None;
+				if (!TipSock.IsNone() && MeshComp->DoesSocketExist(TipSock))
+				{
+					GlintLoc = MeshComp->GetSocketLocation(TipSock);
+				}
+				else if (!BaseSock.IsNone() && MeshComp->DoesSocketExist(BaseSock))
+				{
+					GlintLoc = MeshComp->GetSocketLocation(BaseSock);
+				}
+				else if (MeshComp->DoesSocketExist(TEXT("weapon_tip")))
 				{
 					GlintLoc = MeshComp->GetSocketLocation(TEXT("weapon_tip"));
 				}
@@ -660,7 +710,7 @@ void UCombatStateComponent::ApplyAttackLunge(float Distance)
 
 bool UCombatStateComponent::TryStartGuard()
 {
-	if (!CanStartAction())
+	if (!bEnableSekiroDeflect || !CanStartAction())
 	{
 		return false;
 	}
@@ -721,7 +771,7 @@ bool UCombatStateComponent::TryStartGuard()
 
 void UCombatStateComponent::TryResumeHeldGuard()
 {
-	if (!CanStartAction() || HasTag(AshboundTags::Action_Guarding) || HasTag(AshboundTags::Action_Attacking) ||
+	if (!bEnableSekiroDeflect || !CanStartAction() || HasTag(AshboundTags::Action_Guarding) || HasTag(AshboundTags::Action_Attacking) ||
 		HasTag(AshboundTags::Action_Dodging) || HasTag(AshboundTags::Action_Healing))
 	{
 		return;
@@ -770,8 +820,17 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 		return false;
 	}
 
+	const bool bIsPlayerPawn = OwnerCharacter && OwnerCharacter->IsPlayerControlled();
+	if (bIsPlayerPawn && PostureComp && !PostureComp->HasStamina())
+	{
+		return false;
+	}
 	const bool bWasHealing = HasTag(AshboundTags::Action_Healing);
 	PrepareActionTransition();
+	if (bIsPlayerPawn && PostureComp)
+	{
+		PostureComp->TryConsumeStamina(20.0f);
+	}
 	bHealAppliedThisDrink = true;
 	ActiveTags.AddTag(AshboundTags::Action_Dodging);
 	AddStatusTag(AshboundTags::Status_IFrames);
@@ -800,8 +859,8 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 			}
 			MoveComp->GroundFriction = 0.4f;
 			MoveComp->BrakingDecelerationWalking = 240.0f;
-			MoveComp->Velocity.X = Dir.X * 940.0f;
-			MoveComp->Velocity.Y = Dir.Y * 940.0f;
+			MoveComp->Velocity.X = Dir.X * 1020.0f;
+			MoveComp->Velocity.Y = Dir.Y * 1020.0f;
 		}
 		if (FeedbackData && FeedbackData->DashStepSFX && GetWorld())
 		{
@@ -1160,6 +1219,7 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 	DefState.bIsDodgingTowardAttacker = bDodgingTowardTarget;
 	DefState.bIsInMikiriWindow = bMikiriWindowActive;
 	DefState.bIsHealing = HasTag(AshboundTags::Action_Healing);
+	DefState.bAllowDeflect = bEnableSekiroDeflect;
 	DefState.HitTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 
 	if (InputBufferComp)

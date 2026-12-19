@@ -82,8 +82,8 @@ namespace AshboundCombat
 			return Out;
 		}
 
-		// 5. Timestamp-driven Deflect (valid for deflectable attacks including Perilous Thrusts).
-		if (Defender.bIsGuarding && Defender.bFacingAttacker && Attack.bDeflectable &&
+		// 5. Timestamp-driven Deflect (only active when bAllowDeflect is enabled; off in pure Elden Ring mode).
+		if (Defender.bAllowDeflect && Defender.bIsGuarding && Defender.bFacingAttacker && Attack.bDeflectable &&
 			FMath::IsFinite(Defender.HitTime) && FMath::IsFinite(Defender.GuardPressedTime))
 		{
 			const double TimeSinceGuard = Defender.HitTime - Defender.GuardPressedTime;
