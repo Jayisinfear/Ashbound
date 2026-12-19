@@ -266,9 +266,9 @@ private:
 	void RestoreDodgeFriction();
 	void RestoreHitstop();
 	void SetActionDeadline(double EndWorldTime);
-	bool PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row);
+	bool PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row, float& OutEffectivePlayRate);
 	void ApplyAttackLunge(float Distance);
-	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer = false);
+	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer = false, FName AttackId = NAME_None);
 	void HandleBufferedInputIfReady();
 
 	void FinishActiveAction(uint64 ExpectedGenToken);

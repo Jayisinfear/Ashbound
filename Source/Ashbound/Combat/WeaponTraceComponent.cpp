@@ -113,6 +113,7 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 					}
 					if (ActiveTrailComp)
 					{
+						ActiveTrailComp->SetRelativeScale3D(bHammer ? FVector(0.55f) : FVector(0.85f));
 						ActiveTrailComp->ActivateSystem(true);
 					}
 				}

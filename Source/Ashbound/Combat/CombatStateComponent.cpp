@@ -411,20 +411,20 @@ void UCombatStateComponent::SetEquippedWeapon(EPlayerWeaponType NewWeapon)
 	switch (NewWeapon)
 	{
 	case EPlayerWeaponType::WarHammer:
-		WeaponDamageMultiplier = 1.55f;
-		WeaponPostureMultiplier = 1.95f;
-		WeaponSpeedMultiplier = 0.76f;
-		WeaponStaminaMultiplier = 1.45f;
+		WeaponDamageMultiplier = 1.20f;
+		WeaponPostureMultiplier = 1.45f;
+		WeaponSpeedMultiplier = 0.86f;
+		WeaponStaminaMultiplier = 1.38f;
 		break;
 	case EPlayerWeaponType::BattleAxe:
-		WeaponDamageMultiplier = 1.28f;
-		WeaponPostureMultiplier = 1.40f;
-		WeaponSpeedMultiplier = 0.88f;
-		WeaponStaminaMultiplier = 1.22f;
+		WeaponDamageMultiplier = 1.05f;
+		WeaponPostureMultiplier = 1.15f;
+		WeaponSpeedMultiplier = 0.90f;
+		WeaponStaminaMultiplier = 1.20f;
 		break;
 	default:
-		WeaponDamageMultiplier = 1.0f;
-		WeaponPostureMultiplier = 1.0f;
+		WeaponDamageMultiplier = 0.85f;
+		WeaponPostureMultiplier = 0.90f;
 		WeaponSpeedMultiplier = 1.0f;
 		WeaponStaminaMultiplier = 1.0f;
 		break;
@@ -594,7 +594,8 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 	ActiveTags.AddTag(AshboundTags::Action_Attacking);
 	ActiveAttackId = AttackId;
 
-	if (!PlayAttackMontageOrFallback(*Row))
+	float EffectivePlayRate = Row->PlayRate;
+	if (!PlayAttackMontageOrFallback(*Row, EffectivePlayRate))
 	{
 		ClearActionTags();
 		ActiveAttackId = NAME_None;
@@ -605,7 +606,7 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		return false;
 	}
 	ApplyAttackLunge(Row->LungeDistance);
-	const float EffectiveStartupSec = FMath::Max(0.12f, Row->StartupSec / FMath::Max(0.1f, Row->PlayRate * WeaponSpeedMultiplier));
+	const float EffectiveStartupSec = FMath::Max(0.12f, Row->StartupSec / FMath::Max(0.1f, EffectivePlayRate * WeaponSpeedMultiplier));
 	if (CurrentTarget.IsValid() && CurrentTarget->GetClass()->ImplementsInterface(UAshboundDangerReceiver::StaticClass()))
 	{
 		IAshboundDangerReceiver::Execute_NotifyIncomingAttack(CurrentTarget.Get(), GetOwner(), AttackId, Row->PerilousType, EffectiveStartupSec);
@@ -670,8 +671,9 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 	return true;
 }
 
-bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row)
+bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row, float& OutEffectivePlayRate)
 {
+	OutEffectivePlayRate = Row.PlayRate;
 	UWorld* World = GetWorld();
 	if (!World)
 	{
@@ -680,38 +682,49 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 
 	const double Now = World->GetTimeSeconds();
 	UAnimMontage* LoadedMontage = Row.Montage.IsNull() ? nullptr : Row.Montage.LoadSynchronous();
-	// Dedicated heavy slam moveset for War Hammer (distinct feel from sword swings!)
+	// Dedicated heavy slam moveset for War Hammer (distinct native Paragon swings; skip sword sections & match play rates!)
+	bool bSwappedHammerMontage = false;
+	float BasePlayRate = Row.PlayRate;
 	if (OwnerCharacter && OwnerCharacter->IsPlayerControlled() && EquippedWeapon == EPlayerWeaponType::WarHammer && FeedbackData)
 	{
 		if ((Row.AttackId == TEXT("Player_Light_1") || Row.AttackId == TEXT("Player_Light_3")) && FeedbackData->HammerLight1Montage)
 		{
 			LoadedMontage = FeedbackData->HammerLight1Montage.Get();
+			BasePlayRate = 1.05f;
+			bSwappedHammerMontage = true;
 		}
 		else if ((Row.AttackId == TEXT("Player_Light_2") || Row.AttackId == TEXT("Player_Light_4")) && FeedbackData->HammerLight2Montage)
 		{
 			LoadedMontage = FeedbackData->HammerLight2Montage.Get();
+			BasePlayRate = 1.18f;
+			bSwappedHammerMontage = true;
 		}
 		else if (Row.AttackId == TEXT("Player_HeavyAttack") && FeedbackData->HammerHeavyMontage)
 		{
 			LoadedMontage = FeedbackData->HammerHeavyMontage.Get();
+			BasePlayRate = 1.22f;
+			bSwappedHammerMontage = true;
 		}
 		else if (Row.AttackId == TEXT("Player_ChargeAttack") && FeedbackData->HammerChargeMontage)
 		{
 			LoadedMontage = FeedbackData->HammerChargeMontage.Get();
+			BasePlayRate = 1.08f;
+			bSwappedHammerMontage = true;
 		}
 	}
+	OutEffectivePlayRate = BasePlayRate;
 
 	if (OwnerCharacter && LoadedMontage)
 	{
 		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
 		{
-			// Single source of truth: Row.PlayRate * WeaponSpeedMultiplier drives playback speed.
-			const float SafePlayRate = FMath::Max(0.1f, Row.PlayRate * WeaponSpeedMultiplier);
+			// Single source of truth: matched BasePlayRate * WeaponSpeedMultiplier drives playback speed.
+			const float SafePlayRate = FMath::Max(0.1f, BasePlayRate * WeaponSpeedMultiplier);
 			ActiveAttackMontage = LoadedMontage;
 			const float Duration = AnimInst->Montage_Play(LoadedMontage, SafePlayRate);
 			if (Duration > 0.0f)
 			{
-				if (!Row.MontageSection.IsNone())
+				if (!bSwappedHammerMontage && !Row.MontageSection.IsNone())
 				{
 					if (LoadedMontage->IsValidSectionName(Row.MontageSection))
 					{
@@ -1247,9 +1260,23 @@ void UCombatStateComponent::ExecutePendingDeathblowCollapse()
 
 	if (FeedbackData)
 	{
-		if (FeedbackData->DeathblowVFX && GetWorld())
+		if (GetWorld())
 		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DeathblowVFX, ImpactPoint);
+			if (FeedbackData->DeathblowVFX)
+			{
+				UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DeathblowVFX, ImpactPoint);
+			}
+			else
+			{
+				if (FeedbackData->FleshHitVFX)
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->FleshHitVFX, ImpactPoint);
+				}
+				if (FeedbackData->HammerSlamImpactFX)
+				{
+					UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->HammerSlamImpactFX, ImpactPoint, FRotator::ZeroRotator, FVector(0.24f), true);
+				}
+			}
 		}
 		if (FeedbackData->DeathblowSFX && GetWorld())
 		{
@@ -1359,8 +1386,8 @@ void UCombatStateComponent::DeliverBladeHitTo(AActor* DefenderActor, const FVect
 	EffectiveRow.BlockedPostureDamage *= WeaponPostureMultiplier;
 	if (EquippedWeapon == EPlayerWeaponType::WarHammer)
 	{
-		EffectiveRow.HitstopDuration += 0.03f;
-		EffectiveRow.HitPushbackImpulse *= 1.35f;
+		EffectiveRow.HitstopDuration += 0.02f;
+		EffectiveRow.HitPushbackImpulse *= 1.25f;
 	}
 
 	UCombatStateComponent* DefenderCombat = DefenderActor->FindComponentByClass<UCombatStateComponent>();
@@ -1531,12 +1558,12 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 			bAttackerUsedHammer = (AttackerState->GetEquippedWeapon() == EPlayerWeaponType::WarHammer);
 		}
 	}
-	SpawnFeedback(Res.Outcome, HitLocation, bAttackerUsedHammer);
+	SpawnFeedback(Res.Outcome, HitLocation, bAttackerUsedHammer, AttackRow.AttackId);
 	OnCombatHitResolved.Broadcast(Res.Outcome, AttackerActor, HitLocation);
 	return Res;
 }
 
-void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer)
+void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer, FName AttackId)
 {
 	if (!GetWorld())
 	{
@@ -1594,7 +1621,16 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	}
 	if (bAttackerUsedHammer && (Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) && FeedbackData->HammerSlamImpactFX)
 	{
-		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->HammerSlamImpactFX, Location, FRotator::ZeroRotator, FVector(0.65f), true);
+		float ImpactScale = 0.16f;
+		if (AttackId == TEXT("Player_ChargeAttack"))
+		{
+			ImpactScale = 0.26f;
+		}
+		else if (AttackId == TEXT("Player_HeavyAttack") || AttackId == TEXT("Player_ChargedThrust") || AttackId == TEXT("Player_CombatArt_Whirlwind"))
+		{
+			ImpactScale = 0.21f;
+		}
+		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->HammerSlamImpactFX, Location, FRotator::ZeroRotator, FVector(ImpactScale), true);
 	}
 	if (Sfx)
 	{

@@ -103,6 +103,17 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 				{
 					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathblowVFX, GetActorLocation() + FVector(0.0f, 0.0f, 30.0f));
 				}
+				else
+				{
+					if (CombatStateComp->FeedbackData->FleshHitVFX)
+					{
+						UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->FleshHitVFX, GetActorLocation() + FVector(0.0f, 0.0f, 30.0f));
+					}
+					if (CombatStateComp->FeedbackData->HammerSlamImpactFX)
+					{
+						UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->HammerSlamImpactFX, GetActorLocation() + FVector(0.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.28f), true);
+					}
+				}
 			}
 		}
 	}
@@ -144,9 +155,16 @@ void AAshboundBossCharacter::Tick(float DeltaSeconds)
 	if (!bBossDeathSettleBurstDone && BossDeathElapsed >= 1.40f)
 	{
 		bBossDeathSettleBurstDone = true;
-		if (CombatStateComp && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->DeathblowVFX && GetWorld())
+		if (CombatStateComp && CombatStateComp->FeedbackData && GetWorld())
 		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathblowVFX, GetActorLocation() - FVector(0.0f, 0.0f, 40.0f));
+			if (CombatStateComp->FeedbackData->DeathblowVFX)
+			{
+				UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathblowVFX, GetActorLocation() - FVector(0.0f, 0.0f, 40.0f));
+			}
+			else if (CombatStateComp->FeedbackData->AshEmbersFX)
+			{
+				UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersFX, GetActorLocation() - FVector(0.0f, 0.0f, 30.0f), FRotator::ZeroRotator, FVector(0.65f), true);
+			}
 		}
 	}
 
@@ -213,13 +231,14 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 			}
 			if (Phase2AuraComp)
 			{
+				Phase2AuraComp->SetRelativeScale3D(FVector(0.68f));
 				Phase2AuraComp->ActivateSystem(true);
 			}
 			if (GetWorld())
 			{
 				if (CombatStateComp->FeedbackData->AshEmbersFX)
 				{
-					UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersFX, GetActorLocation() + FVector(0.0f, 0.0f, 40.0f), FRotator::ZeroRotator, FVector(1.5f), true);
+					UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersFX, GetActorLocation() + FVector(0.0f, 0.0f, 40.0f), FRotator::ZeroRotator, FVector(0.65f), true);
 				}
 				if (CombatStateComp->FeedbackData->BossDeathSFX)
 				{
