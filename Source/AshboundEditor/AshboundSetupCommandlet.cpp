@@ -3896,7 +3896,13 @@ namespace
 			{ TEXT("Boss_Combo_2"), TEXT("AM_Boss_Combo_2") },
 			{ TEXT("Boss_DelayedStrike"), TEXT("AM_Boss_DelayedStrike") },
 			{ TEXT("Boss_PerilousThrust"), TEXT("AM_Boss_PerilousThrust") },
-			{ TEXT("Boss_PerilousSweep"), TEXT("AM_Boss_PerilousSweep") }
+			{ TEXT("Boss_PerilousSweep"), TEXT("AM_Boss_PerilousSweep") },
+			{ TEXT("Boss_FastFlurry_1"), TEXT("AM_Boss_FastFlurry_1") },
+			{ TEXT("Boss_FastFlurry_2"), TEXT("AM_Boss_FastFlurry_2") },
+			{ TEXT("Boss_FastFlurry_3"), TEXT("AM_Boss_FastFlurry_3") },
+			{ TEXT("Boss_RollCatch_Cleaver"), TEXT("AM_Boss_RollCatch_Cleaver") },
+			{ TEXT("Boss_HeavyOverhead"), TEXT("AM_Boss_HeavyOverhead") },
+			{ TEXT("Boss_AerialSlam"), TEXT("AM_Boss_AerialSlam") }
 		};
 
 		for (int32 i = 1; i < Lines.Num(); ++i)
@@ -4654,6 +4660,37 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 		{
 			CreatedMontages.Add(TEXT("AM_Boss_PerilousSweep"), M);
 			CsvTimingOverrides.Add(TEXT("Boss_PerilousSweep"), FVector4(0.95f, 0.714f, 0.52f, 0.64f));
+		}
+		// Extra Elden Ring moveset peaks measured via Saved/analyze_sevarog_extra.py
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_FastFlurry_1"), TEXT("Flurry1"), TEXT("Boss_FastFlurry_1"), EPerilousType::None, 1.05f, 0.300f, 0.21f, 0.26f, true, false, false, false, LoadSEVAnim(TEXT("Swing1_FAST_v2"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_FastFlurry_1"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_FastFlurry_1"), FVector4(1.05f, 0.300f, 0.21f, 0.26f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_FastFlurry_2"), TEXT("Flurry2"), TEXT("Boss_FastFlurry_2"), EPerilousType::None, 1.05f, 0.283f, 0.20f, 0.25f, true, false, false, false, LoadSEVAnim(TEXT("Swing2_FAST_v2"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_FastFlurry_2"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_FastFlurry_2"), FVector4(1.05f, 0.283f, 0.20f, 0.25f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_FastFlurry_3"), TEXT("Flurry3"), TEXT("Boss_FastFlurry_3"), EPerilousType::None, 1.00f, 0.217f, 0.16f, 0.19f, true, false, false, false, LoadSEVAnim(TEXT("Swing3_FAST_v2"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_FastFlurry_3"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_FastFlurry_3"), FVector4(1.00f, 0.217f, 0.16f, 0.19f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_RollCatch_Cleaver"), TEXT("RollCatch"), TEXT("Boss_RollCatch_Cleaver"), EPerilousType::None, 0.72f, 0.450f, 0.33f, 0.40f, true, false, false, false, LoadSEVAnim(TEXT("Swing2_Slow"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_RollCatch_Cleaver"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_RollCatch_Cleaver"), FVector4(0.72f, 0.450f, 0.33f, 0.40f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_HeavyOverhead"), TEXT("Overhead"), TEXT("Boss_HeavyOverhead"), EPerilousType::None, 0.92f, 0.220f, 0.16f, 0.19f, true, false, false, false, LoadSEVAnim(TEXT("Swing3_Medium"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_HeavyOverhead"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_HeavyOverhead"), FVector4(0.92f, 0.220f, 0.16f, 0.19f));
+		}
+		if (UAnimMontage* M = BuildSEVMontage(TEXT("AM_SEV_AerialSlam"), TEXT("AerialSlam"), TEXT("Boss_AerialSlam"), EPerilousType::Sweep, 0.95f, 0.267f, 0.19f, 0.23f, true, false, false, false, LoadSEVAnim(TEXT("Swing_In_Air"))))
+		{
+			CreatedMontages.Add(TEXT("AM_Boss_AerialSlam"), M);
+			CsvTimingOverrides.Add(TEXT("Boss_AerialSlam"), FVector4(0.95f, 0.267f, 0.19f, 0.23f));
 		}
 
 		TMap<FString, UAnimMontage*> SEVOverrides;

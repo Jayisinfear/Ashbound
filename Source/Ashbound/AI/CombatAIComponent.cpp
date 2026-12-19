@@ -94,6 +94,7 @@ void UCombatAIComponent::ResetAI()
 	bWasAttackingLastTick = false;
 	LastStartedAttackId = NAME_None;
 	RemainingComboFollowups = 0;
+	PendingComboQueue.Empty();
 	LastDummyMoveIndex = -1;
 	DecisionIntervalSec = BaseDecisionIntervalSec;
 	NextDecisionTime = 0.0;
@@ -249,6 +250,8 @@ void UCombatAIComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 			CombatStateComp->SetCurrentTarget(nullptr);
 			if (bPlayerDied)
 			{
+				PendingComboQueue.Empty();
+				RemainingComboFollowups = 0;
 				CombatStateComp->StopGuard();
 				CombatStateComp->InterruptCurrentAction();
 				if (const APawn* OwnerPawn = Cast<APawn>(GetOwner()))
@@ -293,9 +296,9 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		return;
 	}
 	const bool bIsAttackingNow = CombatStateComp->HasTag(AshboundTags::Action_Attacking);
-	if (bWasAttackingLastTick && !bIsAttackingNow && RemainingComboFollowups > 0 && !bIsFeelGauntletDummy)
+	if (bWasAttackingLastTick && !bIsAttackingNow && (PendingComboQueue.Num() > 0 || RemainingComboFollowups > 0) && !bIsFeelGauntletDummy)
 	{
-		NextDecisionTime = Now + 0.10;
+		NextDecisionTime = Now + 0.08;
 	}
 	bWasAttackingLastTick = bIsAttackingNow;
 
@@ -402,22 +405,50 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		return;
 	}
 
-	// Boss chained follow-up combos (Phase 1 chains into Boss_Combo_2; Phase 2 adds Perilous finisher).
-	if (RemainingComboFollowups > 0)
+	// Boss chained follow-up combos driven by explicit combo queue (supports multi-timing Elden Ring strings).
+	if (PendingComboQueue.Num() > 0)
 	{
-		if (Dist <= 265.0f)
+		const FName FollowupId = PendingComboQueue[0];
+		const FBossMoveRow* FollowupRow = nullptr;
+		if (MoveDataTable && MoveDataTable->GetRowStruct() == FBossMoveRow::StaticStruct())
 		{
-			const int32 FollowupsAfter = RemainingComboFollowups - 1;
-			const FName FollowupId = (CurrentPhase >= 2 && FollowupsAfter == 0)
-				? (RngStream.FRand() < 0.5f ? FName(TEXT("Boss_PerilousSweep")) : FName(TEXT("Boss_PerilousThrust")))
-				: FName(TEXT("Boss_Combo_2"));
+			for (const TPair<FName, uint8*>& Pair : MoveDataTable->GetRowMap())
+			{
+				const FBossMoveRow* Row = reinterpret_cast<const FBossMoveRow*>(Pair.Value);
+				if (Row && Row->AttackId == FollowupId)
+				{
+					FollowupRow = Row;
+					break;
+				}
+			}
+		}
+
+		// If the queued follow-up also exists as a DT_BossMoves row, validate it and enforce phase, range & cooldown;
+		// combo-only link moves (e.g. Boss_FastFlurry_2) use the close-range chain band (<= 310cm).
+		const bool bRowValid = !FollowupRow || (
+			FMath::IsFinite(FollowupRow->CooldownSec) && FollowupRow->CooldownSec >= 0.0f &&
+			FMath::IsFinite(FollowupRow->MinRange) && FMath::IsFinite(FollowupRow->MaxRange) &&
+			FollowupRow->MinRange <= FollowupRow->MaxRange &&
+			FollowupRow->MinPhase <= FollowupRow->MaxPhase);
+		const bool bPhaseOk = !FollowupRow || (CurrentPhase >= FollowupRow->MinPhase && CurrentPhase <= FollowupRow->MaxPhase);
+		const bool bRangeOk = FollowupRow ? (Dist >= FollowupRow->MinRange && Dist <= FMath::Max(FollowupRow->MaxRange, 310.0f)) : (Dist <= 310.0f);
+		const double* ReadyTime = MoveCooldownReadyTimes.Find(FollowupId);
+		const bool bCooldownReady = (!ReadyTime || Now >= *ReadyTime);
+		if (bRowValid && bPhaseOk && bRangeOk && bCooldownReady)
+		{
 			if (CombatStateComp->TryStartAttackById(FollowupId))
 			{
-				--RemainingComboFollowups;
+				PendingComboQueue.RemoveAt(0);
+				RemainingComboFollowups = PendingComboQueue.Num();
 				LastStartedAttackId = FollowupId;
+				if (FollowupRow)
+				{
+					MoveCooldownReadyTimes.Add(FollowupId, Now + static_cast<double>(FollowupRow->CooldownSec));
+				}
 			}
 			return;
 		}
+		PendingComboQueue.Empty();
 		RemainingComboFollowups = 0;
 	}
 
@@ -427,14 +458,52 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		{
 			LastStartedAttackId = Chosen->AttackId;
 			MoveCooldownReadyTimes.Add(Chosen->AttackId, Now + static_cast<double>(Chosen->CooldownSec));
+			PendingComboQueue.Empty();
 			if (Chosen->AttackId == TEXT("Boss_Combo_1"))
 			{
-				const float ChainChance = (CurrentPhase >= 2) ? 0.80f : 0.55f;
+				const float ChainChance = (CurrentPhase >= 2) ? 0.85f : 0.60f;
 				if (RngStream.FRand() <= ChainChance)
 				{
-					RemainingComboFollowups = (CurrentPhase >= 2) ? 2 : 1;
+					PendingComboQueue.Add(TEXT("Boss_Combo_2"));
+					if (CurrentPhase >= 2)
+					{
+						const float FinisherRoll = RngStream.FRand();
+						if (FinisherRoll < 0.35f)
+						{
+							PendingComboQueue.Add(TEXT("Boss_RollCatch_Cleaver"));
+						}
+						else if (FinisherRoll < 0.68f)
+						{
+							PendingComboQueue.Add(TEXT("Boss_PerilousSweep"));
+						}
+						else
+						{
+							PendingComboQueue.Add(TEXT("Boss_HeavyOverhead"));
+						}
+					}
+					else if (RngStream.FRand() < 0.35f)
+					{
+						PendingComboQueue.Add(TEXT("Boss_HeavyOverhead"));
+					}
 				}
 			}
+			else if (Chosen->AttackId == TEXT("Boss_FastFlurry_1"))
+			{
+				PendingComboQueue.Add(TEXT("Boss_FastFlurry_2"));
+				if (CurrentPhase >= 2 || RngStream.FRand() < 0.60f)
+				{
+					PendingComboQueue.Add(TEXT("Boss_FastFlurry_3"));
+				}
+				if (CurrentPhase >= 2 && RngStream.FRand() < 0.45f)
+				{
+					PendingComboQueue.Add(TEXT("Boss_PerilousThrust"));
+				}
+			}
+			else if (Chosen->AttackId == TEXT("Boss_AerialSlam") && CurrentPhase >= 2 && RngStream.FRand() < 0.65f)
+			{
+				PendingComboQueue.Add(TEXT("Boss_FastFlurry_2"));
+			}
+			RemainingComboFollowups = PendingComboQueue.Num();
 		}
 	}
 }

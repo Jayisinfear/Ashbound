@@ -82,6 +82,7 @@ private:
 	bool bWasAttackingLastTick = false;
 	FName LastStartedAttackId = NAME_None;
 	int32 RemainingComboFollowups = 0;
+	TArray<FName> PendingComboQueue;
 	int32 LastDummyMoveIndex = -1;
 	float BaseDecisionIntervalSec = 0.45f;
 	double NextDecisionTime = 0.0;

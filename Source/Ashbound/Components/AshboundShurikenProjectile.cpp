@@ -2,6 +2,7 @@
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/ProjectileMovementComponent.h"
+#include "GameFramework/Pawn.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
@@ -43,16 +44,38 @@ AAshboundShurikenProjectile::AAshboundShurikenProjectile()
 	ProjectileMove->bRotationFollowsVelocity = true;
 	ProjectileMove->bIsHomingProjectile = false;
 	ProjectileMove->HomingAccelerationMagnitude = 6500.0f;
+}
 
-	CollisionSphere->OnComponentHit.AddDynamic(this, &AAshboundShurikenProjectile::OnSphereHit);
-	CollisionSphere->OnComponentBeginOverlap.AddDynamic(this, &AAshboundShurikenProjectile::OnSphereOverlap);
+void AAshboundShurikenProjectile::BindCollisionDelegates()
+{
+	if (CollisionSphere)
+	{
+		CollisionSphere->OnComponentHit.AddUniqueDynamic(this, &AAshboundShurikenProjectile::OnSphereHit);
+		CollisionSphere->OnComponentBeginOverlap.AddUniqueDynamic(this, &AAshboundShurikenProjectile::OnSphereOverlap);
+	}
+}
+
+void AAshboundShurikenProjectile::PostInitializeComponents()
+{
+	Super::PostInitializeComponents();
+	BindCollisionDelegates();
 }
 
 void AAshboundShurikenProjectile::InitProjectile(AActor* InOwnerActor, AActor* InHomingTarget, float InDamage, float InPostureDamage)
 {
+	BindCollisionDelegates();
 	InstigatorActor = InOwnerActor;
+	if (InOwnerActor)
+	{
+		SetOwner(InOwnerActor);
+		if (APawn* OwnerPawn = Cast<APawn>(InOwnerActor))
+		{
+			SetInstigator(OwnerPawn);
+		}
+	}
 	HealthDamage = InDamage;
 	PostureDamage = InPostureDamage;
+	bInitialized = true;
 
 	if (InOwnerActor && CollisionSphere)
 	{
@@ -62,12 +85,44 @@ void AAshboundShurikenProjectile::InitProjectile(AActor* InOwnerActor, AActor* I
 	{
 		ProjectileMove->bIsHomingProjectile = false;
 		ProjectileMove->HomingTargetComponent = nullptr;
-		if (InHomingTarget && InHomingTarget->GetRootComponent())
+		bool bTargetInOwnerChain = false;
+		for (const AActor* Cur = InOwnerActor; Cur != nullptr; Cur = Cur->GetOwner())
+		{
+			if (Cur == InHomingTarget)
+			{
+				bTargetInOwnerChain = true;
+				break;
+			}
+		}
+		if (InHomingTarget && InHomingTarget != this && !bTargetInOwnerChain && InHomingTarget->GetRootComponent())
 		{
 			ProjectileMove->bIsHomingProjectile = true;
 			ProjectileMove->HomingTargetComponent = InHomingTarget->GetRootComponent();
 		}
 	}
+}
+
+bool AAshboundShurikenProjectile::ShouldIgnoreActor(const AActor* OtherActor) const
+{
+	if (!bInitialized || !OtherActor || OtherActor == this)
+	{
+		return true;
+	}
+	if (OtherActor == GetOwner() || OtherActor == GetInstigator())
+	{
+		return true;
+	}
+	if (const AActor* SourceActor = InstigatorActor.Get())
+	{
+		for (const AActor* Cur = OtherActor; Cur != nullptr; Cur = Cur->GetOwner())
+		{
+			if (Cur == SourceActor)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void AAshboundShurikenProjectile::Tick(float DeltaTime)
@@ -86,7 +141,7 @@ void AAshboundShurikenProjectile::OnSphereHit(
 	FVector NormalImpulse,
 	const FHitResult& Hit)
 {
-	if (!OtherActor || OtherActor == InstigatorActor.Get() || OtherActor == this)
+	if (ShouldIgnoreActor(OtherActor))
 	{
 		return;
 	}
@@ -101,7 +156,7 @@ void AAshboundShurikenProjectile::OnSphereOverlap(
 	bool bFromSweep,
 	const FHitResult& SweepResult)
 {
-	if (!OtherActor || OtherActor == InstigatorActor.Get() || OtherActor == this)
+	if (ShouldIgnoreActor(OtherActor))
 	{
 		return;
 	}

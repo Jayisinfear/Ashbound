@@ -21,6 +21,7 @@ public:
 
 	void InitProjectile(AActor* InOwnerActor, AActor* InHomingTarget, float InDamage = 12.0f, float InPostureDamage = 18.0f);
 
+	virtual void PostInitializeComponents() override;
 	virtual void Tick(float DeltaTime) override;
 
 private:
@@ -36,7 +37,11 @@ private:
 	TWeakObjectPtr<AActor> InstigatorActor;
 	float HealthDamage = 12.0f;
 	float PostureDamage = 18.0f;
+	bool bInitialized = false;
 	bool bHasImpacted = false;
+
+	void BindCollisionDelegates();
+	bool ShouldIgnoreActor(const AActor* OtherActor) const;
 
 	UFUNCTION()
 	void OnSphereHit(

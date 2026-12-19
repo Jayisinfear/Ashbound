@@ -10,6 +10,8 @@
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Components/ProstheticComponent.h"
+#include "Components/AshboundShurikenProjectile.h"
+#include "EngineUtils.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
@@ -218,6 +220,27 @@ bool FAshboundGeneratedAssetsTest::RunTest(const FString& Parameters)
 		}
 		TestNotNull(TEXT("Player_SprintSlash row present"), AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Player_SprintSlash"), TEXT("AssetTest"), false));
 		TestNotNull(TEXT("Player_CombatArt_Whirlwind row present"), AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Player_CombatArt_Whirlwind"), TEXT("AssetTest"), false));
+		for (const TCHAR* BossRowId : {
+			TEXT("Boss_FastFlurry_1"),
+			TEXT("Boss_FastFlurry_2"),
+			TEXT("Boss_FastFlurry_3"),
+			TEXT("Boss_RollCatch_Cleaver"),
+			TEXT("Boss_HeavyOverhead"),
+			TEXT("Boss_AerialSlam") })
+		{
+			const FAttackFrameDataRow* BossRow = AttackTable->FindRow<FAttackFrameDataRow>(BossRowId, TEXT("AssetTest"), false);
+			TestNotNull(FString::Printf(TEXT("%s row present"), BossRowId), BossRow);
+			if (BossRow)
+			{
+				TestNotNull(FString::Printf(TEXT("%s montage loads"), BossRowId), BossRow->Montage.LoadSynchronous());
+			}
+		}
+	}
+	UDataTable* BossMoveTable = AshboundData::LoadCsvTable(GetTransientPackage(), FBossMoveRow::StaticStruct(), TEXT("DT_BossMoves.csv"));
+	TestNotNull(TEXT("DT_BossMoves.csv loads"), BossMoveTable);
+	if (BossMoveTable)
+	{
+		TestTrue(TEXT("Boss has expanded unique move roster (>= 12 rows including enemy slashes)"), BossMoveTable->GetRowMap().Num() >= 12);
 	}
 
 	if (UWorld* ArenaWorld = LoadObject<UWorld>(nullptr, TEXT("/Game/Ashbound/Maps/L_AshboundArena.L_AshboundArena")))
@@ -274,6 +297,8 @@ bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
+	TestWorld->InitializeActorsForPlay(FURL());
+	TestWorld->BeginPlay();
 
 	UClass* PlayerBPClass = LoadClass<AAshboundCharacter>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundPlayer.BP_AshboundPlayer_C"));
 	UClass* DummyBPClass = LoadClass<AAshboundEnemy>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy.BP_AshboundDummy_C"));
@@ -361,12 +386,50 @@ bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("SprintSlash succeeds"), PlayerCombat->TryStartAttackById(TEXT("Player_SprintSlash")));
 		PlayerCombat->InterruptCurrentAction();
 
-		// 5. Prosthetic cycling & brief hit stun.
+		// 5. Prosthetic cycling, shuriken self-damage immunity, enemy damage & brief hit stun.
 		UProstheticComponent* Prosthetic = Char->FindComponentByClass<UProstheticComponent>();
 		TestNotNull(TEXT("Player has ProstheticComponent"), Prosthetic);
 		if (Prosthetic)
 		{
 			TestEqual(TEXT("Initial prosthetic is Shuriken"), Prosthetic->ActiveProsthetic, EProstheticType::LoadedShuriken);
+			Char->GetPostureComponent()->RestoreAll();
+			EnemyPosture->RestoreAll();
+			const float PlayerHPBefore = Char->GetPostureComponent()->GetHealth();
+			const float EnemyHPBefore = EnemyPosture->GetHealth();
+			const float EnemyPostureBefore = EnemyPosture->GetPosture();
+
+			TestTrue(TEXT("Shuriken throw succeeds"), Prosthetic->TryUseActiveProsthetic(Enemy));
+			TestEqual(TEXT("Shuriken never damages owner immediately on spawn"), Char->GetPostureComponent()->GetHealth(), PlayerHPBefore);
+
+			AAshboundShurikenProjectile* SpawnedShuriken = nullptr;
+			for (TActorIterator<AAshboundShurikenProjectile> It(TestWorld); It; ++It)
+			{
+				SpawnedShuriken = *It;
+				break;
+			}
+			TestNotNull(TEXT("Shuriken actor spawned in world"), SpawnedShuriken);
+			if (SpawnedShuriken)
+			{
+				// Move projectile onto owner and trigger overlap explicitly: must never self-damage.
+				SpawnedShuriken->SetActorLocation(Char->GetActorLocation());
+				TestEqual(TEXT("Shuriken ignores owner on direct overlap"), Char->GetPostureComponent()->GetHealth(), PlayerHPBefore);
+				TestTrue(TEXT("Shuriken stays alive when overlapping owner"), IsValid(SpawnedShuriken) && !SpawnedShuriken->IsActorBeingDestroyed());
+
+				// Advance/trigger overlap against enemy capsule via direct OnComponentBeginOverlap broadcast fallback.
+				if (UPrimitiveComponent* ProjSphere = Cast<UPrimitiveComponent>(SpawnedShuriken->GetRootComponent()))
+				{
+					TestTrue(TEXT("Shuriken overlap delegate is bound"), ProjSphere->OnComponentBeginOverlap.IsBound());
+					FHitResult DummyHit;
+					ProjSphere->OnComponentBeginOverlap.Broadcast(ProjSphere, Char, Char->GetCapsuleComponent(), 0, false, DummyHit);
+					TestEqual(TEXT("Owner overlap broadcast deals zero self-damage"), Char->GetPostureComponent()->GetHealth(), PlayerHPBefore);
+
+					ProjSphere->OnComponentBeginOverlap.Broadcast(ProjSphere, Enemy, Enemy->GetCapsuleComponent(), 0, false, DummyHit);
+					TestTrue(TEXT("Enemy overlap deals health damage"), EnemyPosture->GetHealth() < EnemyHPBefore);
+					TestTrue(TEXT("Enemy overlap deals posture damage"), EnemyPosture->GetPosture() > EnemyPostureBefore);
+					TestTrue(TEXT("Enemy overlap destroys shuriken"), !IsValid(SpawnedShuriken) || SpawnedShuriken->IsActorBeingDestroyed());
+				}
+			}
+
 			Prosthetic->CycleProsthetic();
 			TestEqual(TEXT("Cycled prosthetic is Firecracker"), Prosthetic->ActiveProsthetic, EProstheticType::ShinobiFirecracker);
 		}

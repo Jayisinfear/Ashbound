@@ -8,6 +8,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/Pawn.h"
 #include "Components/PointLightComponent.h"
 #include "TimerManager.h"
 
@@ -74,26 +77,53 @@ bool UProstheticComponent::ExecuteShuriken(AActor* TargetActor)
 		return false;
 	}
 
-	const FVector Start = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 55.0f + FVector(0.0f, 0.0f, 30.0f);
-	const FVector TargetAim = TargetActor ? (TargetActor->GetActorLocation() + FVector(0.0f, 0.0f, 20.0f)) : (Start + Owner->GetActorForwardVector() * ShurikenRange);
+	AActor* SafeTarget = (TargetActor && IsValid(TargetActor) && TargetActor != Owner) ? TargetActor : nullptr;
+	const FVector OwnerLoc = Owner->GetActorLocation();
+	const FVector TargetAim = SafeTarget
+		? (SafeTarget->GetActorLocation() + FVector(0.0f, 0.0f, 20.0f))
+		: (OwnerLoc + Owner->GetActorForwardVector() * ShurikenRange + FVector(0.0f, 0.0f, 30.0f));
+	FVector LaunchDir2D = TargetAim - OwnerLoc;
+	LaunchDir2D.Z = 0.0f;
+	if (!LaunchDir2D.Normalize())
+	{
+		LaunchDir2D = Owner->GetActorForwardVector().GetSafeNormal2D();
+		if (LaunchDir2D.IsNearlyZero())
+		{
+			return false;
+		}
+	}
+	float SpawnForwardOffset = FMath::Max(90.0f, Owner->GetSimpleCollisionRadius() + 48.0f);
+	if (const ACharacter* OwnerChar = Cast<ACharacter>(Owner))
+	{
+		if (const UCapsuleComponent* Capsule = OwnerChar->GetCapsuleComponent())
+		{
+			// Projectile sphere radius (14cm) + clearance (34cm) keeps spawn completely outside capsule.
+			SpawnForwardOffset = FMath::Max(SpawnForwardOffset, Capsule->GetScaledCapsuleRadius() + 48.0f);
+		}
+	}
+	const FVector Start = OwnerLoc + LaunchDir2D * SpawnForwardOffset + FVector(0.0f, 0.0f, 30.0f);
 	const FVector ToTarget = TargetAim - Start;
 	if (ToTarget.IsNearlyZero())
 	{
 		return false;
 	}
 	const FRotator LaunchRot = ToTarget.Rotation();
+	const FTransform SpawnTransform(LaunchRot, Start);
 
 	if (UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
 	{
 		OwnerCombat->TryPlayProstheticCastAnimation();
 	}
 
-	FActorSpawnParameters SpawnParams;
-	SpawnParams.Owner = Owner;
-	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	if (AAshboundShurikenProjectile* Proj = GetWorld()->SpawnActor<AAshboundShurikenProjectile>(Start, LaunchRot, SpawnParams))
+	if (AAshboundShurikenProjectile* Proj = GetWorld()->SpawnActorDeferred<AAshboundShurikenProjectile>(
+		AAshboundShurikenProjectile::StaticClass(),
+		SpawnTransform,
+		Owner,
+		Cast<APawn>(Owner),
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn))
 	{
-		Proj->InitProjectile(Owner, TargetActor, 12.0f, 18.0f);
+		Proj->InitProjectile(Owner, SafeTarget, 12.0f, 18.0f);
+		Proj->FinishSpawning(SpawnTransform);
 		return true;
 	}
 	return false;
