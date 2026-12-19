@@ -857,8 +857,8 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 				PreDodgeBrakingDecel = MoveComp->BrakingDecelerationWalking;
 				bDodgeFrictionApplied = true;
 			}
-			MoveComp->GroundFriction = 0.4f;
-			MoveComp->BrakingDecelerationWalking = 240.0f;
+			MoveComp->GroundFriction = 1.15f;
+			MoveComp->BrakingDecelerationWalking = 520.0f;
 			MoveComp->Velocity.X = Dir.X * 1020.0f;
 			MoveComp->Velocity.Y = Dir.Y * 1020.0f;
 		}
@@ -876,8 +876,9 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 		}
 	}
 
+	// Match Elden Ring medium-load roll cadence (~0.433s i-frames + ~0.13s recovery tail before full action cancel).
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-	SetActionDeadline(Now + 0.36);
+	SetActionDeadline(Now + 0.56);
 	return true;
 }
 

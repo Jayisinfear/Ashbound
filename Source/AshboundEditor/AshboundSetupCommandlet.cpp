@@ -1616,9 +1616,9 @@ namespace
 		{
 			UANS_IFrameWindow* IFrames = NewObject<UANS_IFrameWindow>(Montage);
 			IFrames->bEnableMikiriWindow = false;
-			// Scale unscaled notify duration by PlayRate so real-time dodge i-frames stay ~0.32s across playback speeds.
+			// Exact Elden Ring medium-load roll i-frames: ~0.433s (13 frames @ 30 FPS / 26 @ 60 FPS), scaled to unscaled sequence time.
 			const float SafeRate = FMath::Max(0.1f, Spec.PlayRate);
-			AddNotifyState(IFrames, 0.01f, FMath::Min(0.32f * SafeRate, AnimLen * 0.65f));
+			AddNotifyState(IFrames, 0.005f, FMath::Min(0.433f * SafeRate, AnimLen * 0.75f));
 		}
 
 		if (Spec.bAddDeathblowCollapse)
@@ -2667,9 +2667,9 @@ namespace
 		{
 			UANS_IFrameWindow* IFrames = NewObject<UANS_IFrameWindow>(Montage);
 			IFrames->bEnableMikiriWindow = false;
-			// Scale unscaled notify duration by PlayRate so real-time dodge i-frames stay ~0.32s across playback speeds.
+			// Exact Elden Ring medium-load roll i-frames: ~0.433s (13 frames @ 30 FPS / 26 @ 60 FPS), scaled to unscaled sequence time.
 			const float SafeRate = FMath::Max(0.1f, Spec.PlayRate);
-			AddNotifyState(IFrames, 0.01f, FMath::Min(0.32f * SafeRate, AnimLen * 0.65f));
+			AddNotifyState(IFrames, 0.005f, FMath::Min(0.433f * SafeRate, AnimLen * 0.75f));
 		}
 		if (Spec.bAddDeathblowCollapse)
 		{
