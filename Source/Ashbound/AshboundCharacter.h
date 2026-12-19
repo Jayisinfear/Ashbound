@@ -145,6 +145,7 @@ public:
 	AAshboundCharacter();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
@@ -216,11 +217,23 @@ private:
 	bool bChargingHeavy = false;
 	double HeavyChargeStartWorldTime = 0.0;
 	bool bRestoreCameraLagNextTick = false;
+	bool bDeathblowCameraActive = false;
+	bool bDeathblowSlowMoApplied = false;
+	bool bDeathblowImpactPunchDone = false;
+	bool bPreDeathblowCameraLag = true;
+	float PreDeathblowTimeDilation = 1.0f;
+	float DeathblowOrbitStartYaw = 0.0f;
+	float DeathblowBaseArm = 445.0f;
+	float DeathblowBaseFOV = 86.0f;
+	FVector DeathblowBaseOffset = FVector(0.0f, 78.0f, 96.0f);
+	double LastRealTickWallTime = 0.0;
 
 	UFUNCTION()
 	void HandleOwnCombatHitResolved(EResolveHitOutcome Outcome, AActor* Attacker, FVector HitLocation);
 
 	AActor* FindBestLockOnTarget(float ScreenDirBias = 0.0f) const;
+	void UpdateDeathblowCutsceneCamera(float RealDelta);
+	void RestoreDeathblowTimeDilation();
 	void UpdateLockOnCamera(float DeltaSeconds);
 	void UpdateMovementOrientation(float DeltaSeconds);
 	void EnforceMeleeCapsuleSeparation(float DeltaSeconds);

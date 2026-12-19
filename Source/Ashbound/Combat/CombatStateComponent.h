@@ -137,6 +137,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Combat|Actions")
 	void ResetToIdle();
 
+	UFUNCTION(BlueprintPure, Category = "Combat|Actions")
+	bool IsPerformingDeathblow() const;
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Actions")
+	AActor* GetActiveDeathblowVictim() const { return ActiveDeathblowVictim.Get(); }
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Actions")
+	bool HasDeathblowImpactTriggered() const { return bDeathblowImpactTriggered; }
+
+	float GetDeathblowElapsedRealTime() const;
+
 	// --- Hit Delivery & Resolution ---
 	void DeliverBladeHitTo(AActor* DefenderActor, const FVector& HitLocation, FName AttackId);
 	FResolveHitResult ReceiveBladeHit(AActor* AttackerActor, const FAttackFrameDataRow& AttackRow, const FVector& HitLocation);
@@ -165,7 +176,11 @@ private:
 	FGameplayTagContainer ActiveTags;
 	TWeakObjectPtr<AActor> CurrentTarget;
 	TWeakObjectPtr<AActor> PendingDeathblowVictim;
+	TWeakObjectPtr<AActor> ActiveDeathblowVictim;
 	TWeakObjectPtr<UAnimMontage> ActiveAttackMontage;
+	double DeathblowStartWallTime = 0.0;
+	bool bDeathblowImpactTriggered = false;
+	bool bDeathblowIsBackstab = false;
 
 	int32 ComboIndex = 0;
 	FName ActiveAttackId = NAME_None;
@@ -203,6 +218,8 @@ private:
 	uint64 TimedActionGeneration = 0;
 	double ActionEndWorldTime = 0.0;
 	double PostureBreakEndWorldTime = 0.0;
+
+	void ExtendPostureBreakWindow(double MinEndWorldTime);
 
 	bool CanStartAction() const;
 	void ClearActionTags();

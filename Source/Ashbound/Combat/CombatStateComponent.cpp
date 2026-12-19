@@ -85,6 +85,15 @@ void UCombatStateComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 		RestoreHitstop();
 	}
 
+	// Trigger cinematic Deathblow impact, VFX, SFX & victim collapse right at blade contact (~0.52s real-time)
+	if (HasTag(AshboundTags::Action_Deathblow) && !bDeathblowImpactTriggered && PendingDeathblowVictim.IsValid())
+	{
+		if ((FPlatformTime::Seconds() - DeathblowStartWallTime) >= 0.52)
+		{
+			ExecutePendingDeathblowCollapse();
+		}
+	}
+
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 
 	if (HasTag(AshboundTags::Status_PostureBroken) && Now >= PostureBreakEndWorldTime)
@@ -129,6 +138,10 @@ void UCombatStateComponent::PrepareActionTransition(bool bStopMontages)
 	SetActionDeadline(0.0);
 	ClearActionTags();
 	PendingDeathblowVictim.Reset();
+	ActiveDeathblowVictim.Reset();
+	DeathblowStartWallTime = 0.0;
+	bDeathblowImpactTriggered = false;
+	bDeathblowIsBackstab = false;
 	ActiveAttackMontage.Reset();
 	ActiveAttackId = NAME_None;
 	bAttackCommitted = false;
@@ -199,12 +212,16 @@ void UCombatStateComponent::FinishActiveAction(uint64 ExpectedGenToken)
 			PostureComp->TryConsumeGourdCharge();
 		}
 	}
-	if (bWasDeathblow && PendingDeathblowVictim.IsValid())
+	if (bWasDeathblow && !bDeathblowImpactTriggered && PendingDeathblowVictim.IsValid())
 	{
 		ExecutePendingDeathblowCollapse();
 	}
 
 	ClearActionTags();
+	ActiveDeathblowVictim.Reset();
+	DeathblowStartWallTime = 0.0;
+	bDeathblowImpactTriggered = false;
+	bDeathblowIsBackstab = false;
 	bDodgingTowardTarget = false;
 	bMikiriWindowActive = false;
 	bComboWindowOpen = false;
@@ -238,6 +255,10 @@ void UCombatStateComponent::InterruptCurrentAction()
 
 	ClearActionTags();
 	PendingDeathblowVictim.Reset();
+	ActiveDeathblowVictim.Reset();
+	DeathblowStartWallTime = 0.0;
+	bDeathblowImpactTriggered = false;
+	bDeathblowIsBackstab = false;
 	ActiveAttackMontage.Reset();
 	ComboIndex = 0;
 	ActiveAttackId = NAME_None;
@@ -932,6 +953,28 @@ bool UCombatStateComponent::TryStartHeal()
 	return true;
 }
 
+bool UCombatStateComponent::IsPerformingDeathblow() const
+{
+	return HasTag(AshboundTags::Action_Deathblow);
+}
+
+float UCombatStateComponent::GetDeathblowElapsedRealTime() const
+{
+	if (!HasTag(AshboundTags::Action_Deathblow) || DeathblowStartWallTime <= 0.0)
+	{
+		return 0.0f;
+	}
+	return FMath::Max(0.0f, static_cast<float>(FPlatformTime::Seconds() - DeathblowStartWallTime));
+}
+
+void UCombatStateComponent::ExtendPostureBreakWindow(double MinEndWorldTime)
+{
+	if (MinEndWorldTime > PostureBreakEndWorldTime)
+	{
+		PostureBreakEndWorldTime = MinEndWorldTime;
+	}
+}
+
 bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 {
 	if (!Victim || !OwnerCharacter || !CanStartAction())
@@ -976,23 +1019,56 @@ bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 	ActiveTags.AddTag(AshboundTags::Action_Deathblow);
 	AddStatusTag(AshboundTags::Status_Invulnerable);
 	PendingDeathblowVictim = Victim;
+	ActiveDeathblowVictim = Victim;
+	DeathblowStartWallTime = FPlatformTime::Seconds();
+	bDeathblowImpactTriggered = false;
+	bDeathblowIsBackstab = bStealthBackstab;
 
-	// Single-character MotionWarping alignment in front of the posture-broken victim.
+	// Snap both actors cleanly into paired cinematic alignment (works even for non-root-motion Paragon finishers).
 	FVector DirFromVictim = (OwnerCharacter->GetActorLocation() - Victim->GetActorLocation()).GetSafeNormal2D();
 	if (DirFromVictim.IsNearlyZero())
 	{
 		DirFromVictim = Victim->GetActorForwardVector().GetSafeNormal2D();
 	}
-	const FVector WarpLocation = Victim->GetActorLocation() + DirFromVictim * DeathblowWarpOffset;
+	const float PairedOffset = FMath::Max(DeathblowWarpOffset, 108.0f);
+	const FVector WarpLocation = Victim->GetActorLocation() + DirFromVictim * PairedOffset;
 	const FRotator WarpRotation = (-DirFromVictim).Rotation();
+
+	if (!WarpLocation.ContainsNaN())
+	{
+		FHitResult SnapHit;
+		OwnerCharacter->SetActorLocationAndRotation(WarpLocation, WarpRotation, true, &SnapHit, ETeleportType::TeleportPhysics);
+	}
+	if (UCharacterMovementComponent* OwnerMove = OwnerCharacter->GetCharacterMovement())
+	{
+		OwnerMove->StopMovementImmediately();
+	}
+
+	if (UCombatStateComponent* VictimState = Victim->FindComponentByClass<UCombatStateComponent>())
+	{
+		const double VictimNow = Victim->GetWorld() ? Victim->GetWorld()->GetTimeSeconds() : 0.0;
+		VictimState->ExtendPostureBreakWindow(VictimNow + FMath::Max(3.0, static_cast<double>(PostureBrokenDurationSec)));
+		if (!bStealthBackstab)
+		{
+			Victim->SetActorRotation(DirFromVictim.Rotation());
+		}
+		if (ACharacter* VictimChar = Cast<ACharacter>(Victim))
+		{
+			if (UCharacterMovementComponent* VictimMove = VictimChar->GetCharacterMovement())
+			{
+				VictimMove->StopMovementImmediately();
+			}
+			if (VictimState->FeedbackData && VictimState->FeedbackData->PostureBrokenMontage &&
+				VictimChar->GetMesh() && VictimChar->GetMesh()->GetAnimInstance())
+			{
+				VictimChar->GetMesh()->GetAnimInstance()->Montage_Play(VictimState->FeedbackData->PostureBrokenMontage, 1.0f);
+			}
+		}
+	}
 
 	if (UMotionWarpingComponent* Warping = OwnerCharacter->FindComponentByClass<UMotionWarpingComponent>())
 	{
 		Warping->AddOrUpdateWarpTargetFromLocationAndRotation(TEXT("DeathblowTarget"), WarpLocation, WarpRotation);
-	}
-	else
-	{
-		OwnerCharacter->SetActorLocationAndRotation(WarpLocation, WarpRotation);
 	}
 
 	bool bMontageStarted = false;
@@ -1024,35 +1100,54 @@ bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 	}
 
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-	SetActionDeadline(bMontageStarted ? 0.0 : (Now + 0.75));
+	SetActionDeadline(bMontageStarted ? 0.0 : (Now + 1.40));
 	return true;
 }
 
 void UCombatStateComponent::ExecutePendingDeathblowCollapse()
 {
-	AActor* Victim = PendingDeathblowVictim.Get();
-	PendingDeathblowVictim.Reset();
-	if (!Victim || (OwnerCharacter && FVector::Dist(OwnerCharacter->GetActorLocation(), Victim->GetActorLocation()) > DeathblowMaxRange * 1.35f))
+	if (bDeathblowImpactTriggered)
 	{
 		return;
 	}
+	AActor* Victim = PendingDeathblowVictim.Get();
+	if (!Victim || (OwnerCharacter && FVector::Dist(OwnerCharacter->GetActorLocation(), Victim->GetActorLocation()) > DeathblowMaxRange * 1.45f))
+	{
+		bDeathblowImpactTriggered = true;
+		PendingDeathblowVictim.Reset();
+		return;
+	}
+	PendingDeathblowVictim.Reset();
 
 	UPostureComponent* VictimPosture = Victim->FindComponentByClass<UPostureComponent>();
 	if (!VictimPosture || !VictimPosture->IsAlive() || !VictimPosture->IsPostureBroken())
 	{
+		bDeathblowImpactTriggered = true;
 		return;
 	}
+	bDeathblowImpactTriggered = true;
 	VictimPosture->ConsumeDeathblowNode();
-	if (UCombatStateComponent* VictimState = Victim->FindComponentByClass<UCombatStateComponent>())
+	const bool bVictimDied = !VictimPosture->IsAlive();
+
+	const FVector ImpactPoint = OwnerCharacter
+		? (FMath::Lerp(OwnerCharacter->GetActorLocation(), Victim->GetActorLocation(), 0.62f) + FVector(0.0f, 0.0f, 28.0f))
+		: (Victim->GetActorLocation() + FVector(0.0f, 0.0f, 28.0f));
+
+	// Let HandleActorDied own lethal DeathMontage; only play victim collapse montage when victim survives (Phase 1 break).
+	if (!bVictimDied)
 	{
-		VictimState->RemoveStatusTag(AshboundTags::Status_PostureBroken);
-		if (FeedbackData && FeedbackData->DeathblowVictimCollapseMontage)
+		if (UCombatStateComponent* VictimState = Victim->FindComponentByClass<UCombatStateComponent>())
 		{
-			if (const ACharacter* VictimChar = Cast<ACharacter>(Victim))
+			VictimState->RemoveStatusTag(AshboundTags::Status_PostureBroken);
+			const UCombatFeedbackDataAsset* VictimFeedback = VictimState->FeedbackData ? VictimState->FeedbackData.Get() : FeedbackData.Get();
+			if (VictimFeedback && VictimFeedback->DeathblowVictimCollapseMontage)
 			{
-				if (UAnimInstance* AnimInst = VictimChar->GetMesh() ? VictimChar->GetMesh()->GetAnimInstance() : nullptr)
+				if (const ACharacter* VictimChar = Cast<ACharacter>(Victim))
 				{
-					AnimInst->Montage_Play(FeedbackData->DeathblowVictimCollapseMontage, 1.0f);
+					if (UAnimInstance* AnimInst = VictimChar->GetMesh() ? VictimChar->GetMesh()->GetAnimInstance() : nullptr)
+					{
+						AnimInst->Montage_Play(VictimFeedback->DeathblowVictimCollapseMontage, 1.0f);
+					}
 				}
 			}
 		}
@@ -1062,11 +1157,18 @@ void UCombatStateComponent::ExecutePendingDeathblowCollapse()
 	{
 		if (FeedbackData->DeathblowVFX && GetWorld())
 		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DeathblowVFX, Victim->GetActorLocation());
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DeathblowVFX, ImpactPoint);
 		}
 		if (FeedbackData->DeathblowSFX && GetWorld())
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathblowSFX, Victim->GetActorLocation());
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathblowSFX, ImpactPoint);
+		}
+		if (FeedbackData->HeavyHitCameraShake && OwnerCharacter)
+		{
+			if (APlayerController* PC = Cast<APlayerController>(OwnerCharacter->GetController()))
+			{
+				PC->ClientStartCameraShake(FeedbackData->HeavyHitCameraShake, 1.6f);
+			}
 		}
 	}
 }

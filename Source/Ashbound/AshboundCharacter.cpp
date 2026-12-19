@@ -100,12 +100,143 @@ AAshboundCharacter::AAshboundCharacter()
 void AAshboundCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	LastRealTickWallTime = FPlatformTime::Seconds();
 	GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
 	if (CombatStateComp)
 	{
 		CombatStateComp->OnCombatHitResolved.AddUniqueDynamic(this, &AAshboundCharacter::HandleOwnCombatHitResolved);
 	}
 	ValidateInputBindings();
+}
+
+void AAshboundCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	RestoreDeathblowTimeDilation();
+	Super::EndPlay(EndPlayReason);
+}
+
+void AAshboundCharacter::RestoreDeathblowTimeDilation()
+{
+	if (bDeathblowSlowMoApplied)
+	{
+		bDeathblowSlowMoApplied = false;
+		if (GetWorld())
+		{
+			UGameplayStatics::SetGlobalTimeDilation(GetWorld(), PreDeathblowTimeDilation);
+		}
+		PreDeathblowTimeDilation = 1.0f;
+	}
+}
+
+void AAshboundCharacter::UpdateDeathblowCutsceneCamera(float RealDelta)
+{
+	if (!CombatStateComp || !CameraBoom || !FollowCamera)
+	{
+		return;
+	}
+	const bool bInDeathblow = CombatStateComp->IsPerformingDeathblow();
+	if (!bInDeathblow)
+	{
+		if (bDeathblowCameraActive)
+		{
+			bDeathblowCameraActive = false;
+			bDeathblowImpactPunchDone = false;
+			RestoreDeathblowTimeDilation();
+			bRestoreCameraLagNextTick = bPreDeathblowCameraLag;
+		}
+		return;
+	}
+
+	const float T = CombatStateComp->GetDeathblowElapsedRealTime();
+	if (!bDeathblowCameraActive)
+	{
+		bDeathblowCameraActive = true;
+		bDeathblowImpactPunchDone = false;
+		DeathblowBaseArm = CameraBoom->TargetArmLength;
+		DeathblowBaseFOV = FollowCamera->FieldOfView;
+		DeathblowBaseOffset = CameraBoom->SocketOffset;
+		bPreDeathblowCameraLag = CameraBoom->bEnableCameraLag;
+		CameraBoom->bEnableCameraLag = false;
+
+		FVector PairDir = GetActorForwardVector().GetSafeNormal2D();
+		if (const AActor* Victim = CombatStateComp->GetActiveDeathblowVictim())
+		{
+			const FVector ToVictim = (Victim->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+			if (!ToVictim.IsNearlyZero())
+			{
+				PairDir = ToVictim;
+			}
+		}
+		// Start on a heroic 3/4 side profile perpendicular to the attacker->victim clash axis.
+		DeathblowOrbitStartYaw = PairDir.Rotation().Yaw - 78.0f;
+	}
+
+	// Micro slow-motion beat right on blade impact (~0.50s..0.74s real time).
+	if (T >= 0.50f && !bDeathblowImpactPunchDone)
+	{
+		bDeathblowImpactPunchDone = true;
+		ImpactFOVPunch = -10.5f;
+		if (GetWorld())
+		{
+			PreDeathblowTimeDilation = UGameplayStatics::GetGlobalTimeDilation(GetWorld());
+			UGameplayStatics::SetGlobalTimeDilation(GetWorld(), 0.28f);
+			bDeathblowSlowMoApplied = true;
+		}
+	}
+	else if (bDeathblowSlowMoApplied && T >= 0.74f)
+	{
+		RestoreDeathblowTimeDilation();
+	}
+
+	float TargetArm = DeathblowBaseArm;
+	float TargetFOV = DeathblowBaseFOV;
+	float TargetPitch = -4.0f;
+	float OrbitOffsetYaw = 0.0f;
+	FVector TargetSocketOffset(0.0f, 18.0f, 20.0f);
+
+	if (T < 0.50f)
+	{
+		// Phase 1: Dramatic zoom-in & low-angle hero framing pushing around the pair.
+		const float A = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp(T / 0.50f, 0.0f, 1.0f), 2.0f);
+		TargetArm = FMath::Lerp(DeathblowBaseArm, 205.0f, A);
+		TargetFOV = FMath::Lerp(DeathblowBaseFOV, 54.0f, A);
+		TargetPitch = FMath::Lerp(-14.0f, -3.5f, A);
+		OrbitOffsetYaw = FMath::Lerp(0.0f, 52.0f, A);
+		TargetSocketOffset = FMath::Lerp(DeathblowBaseOffset, FVector(0.0f, 14.0f, 18.0f), A);
+	}
+	else if (T < 0.96f)
+	{
+		// Phase 2: Slow-mo impact tight punch followed by sweeping orbital reveal.
+		const float A = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp((T - 0.50f) / 0.46f, 0.0f, 1.0f), 1.8f);
+		const float Punch = (T < 0.64f) ? FMath::Lerp(205.0f, 180.0f, (T - 0.50f) / 0.14f) : FMath::Lerp(180.0f, 245.0f, (T - 0.64f) / 0.32f);
+		TargetArm = Punch;
+		TargetFOV = FMath::Lerp(50.0f, 62.0f, A) + ImpactFOVPunch * 0.45f;
+		TargetPitch = FMath::Lerp(-3.5f, -9.5f, A);
+		OrbitOffsetYaw = FMath::Lerp(52.0f, 140.0f, A);
+		TargetSocketOffset = FVector(0.0f, 16.0f, 24.0f);
+	}
+	else
+	{
+		// Phase 3: Smooth arc out and release cleanly behind attacker.
+		const float A = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp((T - 0.96f) / 0.56f, 0.0f, 1.0f), 2.0f);
+		TargetArm = FMath::Lerp(245.0f, 380.0f, A);
+		TargetFOV = FMath::Lerp(62.0f, 84.0f, A);
+		TargetPitch = FMath::Lerp(-9.5f, -15.0f, A);
+		OrbitOffsetYaw = FMath::Lerp(140.0f, 182.0f, A);
+		TargetSocketOffset = FMath::Lerp(FVector(0.0f, 16.0f, 24.0f), DeathblowBaseOffset, A);
+	}
+
+	const float Alpha = FMath::Clamp(RealDelta * 14.0f, 0.0f, 1.0f);
+	CameraBoom->TargetArmLength = FMath::Lerp(CameraBoom->TargetArmLength, TargetArm, Alpha);
+	CameraBoom->SocketOffset = FMath::Lerp(CameraBoom->SocketOffset, TargetSocketOffset, Alpha);
+	ImpactFOVPunch = FMath::FInterpTo(ImpactFOVPunch, 0.0f, RealDelta, 9.0f);
+	FollowCamera->SetFieldOfView(FMath::Lerp(FollowCamera->FieldOfView, TargetFOV, Alpha));
+
+	if (AController* Ctrl = GetController())
+	{
+		const FRotator DesiredRot(TargetPitch, DeathblowOrbitStartYaw + OrbitOffsetYaw, 0.0f);
+		Ctrl->SetControlRotation(FMath::RInterpTo(Ctrl->GetControlRotation(), DesiredRot, RealDelta, 12.0f));
+	}
 }
 
 void AAshboundCharacter::HandleOwnCombatHitResolved(EResolveHitOutcome Outcome, AActor* Attacker, FVector HitLocation)
@@ -151,6 +282,9 @@ void AAshboundCharacter::ValidateInputBindings() const
 void AAshboundCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	const double NowWall = FPlatformTime::Seconds();
+	const float RealDelta = (LastRealTickWallTime > 0.0) ? FMath::Clamp(static_cast<float>(NowWall - LastRealTickWallTime), 0.001f, 0.05f) : FMath::Clamp(DeltaSeconds, 0.001f, 0.05f);
+	LastRealTickWallTime = NowWall;
 	if (bRestoreCameraLagNextTick && CameraBoom)
 	{
 		CameraBoom->bEnableCameraLag = true;
@@ -184,21 +318,25 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	{
 		CombatStateComp->TryResumeHeldGuard();
 	}
-	UpdateLockOnCamera(DeltaSeconds);
-	UpdateMovementOrientation(DeltaSeconds);
-	EnforceMeleeCapsuleSeparation(DeltaSeconds);
-	if (CameraBoom)
+	UpdateDeathblowCutsceneCamera(RealDelta);
+	if (!bDeathblowCameraActive)
 	{
-		const float TargetArm = LockedTarget.IsValid() ? 445.0f : 400.0f;
-		const FVector TargetOffset = LockedTarget.IsValid() ? FVector(0.0f, 78.0f, 96.0f) : FVector(0.0f, 48.0f, 70.0f);
-		CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 8.0f);
-		CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 8.0f);
-	}
-	if (FollowCamera)
-	{
-		ImpactFOVPunch = FMath::FInterpTo(ImpactFOVPunch, 0.0f, DeltaSeconds, 11.0f);
-		const float TargetFOV = (LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f)) + ImpactFOVPunch;
-		FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 10.0f));
+		UpdateLockOnCamera(DeltaSeconds);
+		UpdateMovementOrientation(DeltaSeconds);
+		EnforceMeleeCapsuleSeparation(DeltaSeconds);
+		if (CameraBoom)
+		{
+			const float TargetArm = LockedTarget.IsValid() ? 445.0f : 400.0f;
+			const FVector TargetOffset = LockedTarget.IsValid() ? FVector(0.0f, 78.0f, 96.0f) : FVector(0.0f, 48.0f, 70.0f);
+			CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 8.0f);
+			CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 8.0f);
+		}
+		if (FollowCamera)
+		{
+			ImpactFOVPunch = FMath::FInterpTo(ImpactFOVPunch, 0.0f, DeltaSeconds, 11.0f);
+			const float TargetFOV = (LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f)) + ImpactFOVPunch;
+			FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 10.0f));
+		}
 	}
 }
 
@@ -311,7 +449,7 @@ void AAshboundCharacter::DoMove(float Right, float Forward)
 	{
 		return;
 	}
-	if (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+	if (bDeathblowCameraActive || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
 		return;
 	}
@@ -327,7 +465,7 @@ void AAshboundCharacter::DoMove(float Right, float Forward)
 
 void AAshboundCharacter::DoLook(float Yaw, float Pitch)
 {
-	if (!GetController())
+	if (!GetController() || bDeathblowCameraActive)
 	{
 		return;
 	}
@@ -340,7 +478,7 @@ void AAshboundCharacter::DoLook(float Yaw, float Pitch)
 
 void AAshboundCharacter::DoJumpStart()
 {
-	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	if (bDeathblowCameraActive || (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))))
 	{
 		return;
 	}

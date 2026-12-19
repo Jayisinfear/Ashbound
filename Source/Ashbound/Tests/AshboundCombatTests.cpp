@@ -438,11 +438,13 @@ bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Enemy enters Status_HitStun"), EnemyCombat->HasTag(AshboundTags::Status_HitStun));
 		EnemyCombat->ResetToIdle();
 
-		// 6. Stealth Backstab Deathblow from behind unalerted enemy.
+		// 6. Stealth Backstab Deathblow from behind unalerted enemy + cinematic state tracking.
 		Enemy->SetActorRotation(FRotator(0.0f, 180.0f, 0.0f));
 		Char->SetActorLocation(FVector(450.0f, 0.0f, 0.0f));
 		TestTrue(TEXT("Stealth backstab TryStartDeathblow succeeds"), PlayerCombat->TryStartDeathblow(Enemy));
 		TestTrue(TEXT("Enemy posture broken on stealth backstab"), EnemyPosture->IsPostureBroken());
+		TestTrue(TEXT("Attacker enters cinematic Deathblow state"), PlayerCombat->IsPerformingDeathblow());
+		TestEqual(TEXT("Active Deathblow victim tracked for camera orbit"), PlayerCombat->GetActiveDeathblowVictim(), static_cast<AActor*>(Enemy));
 	}
 
 	TestWorld->DestroyWorld(false);

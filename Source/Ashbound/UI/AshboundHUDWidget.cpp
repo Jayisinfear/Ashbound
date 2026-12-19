@@ -393,8 +393,10 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	{
 		const AActor* Locked = CachedPlayer->GetLockedTarget();
 		const UPostureComponent* LockedPosture = Locked ? Locked->FindComponentByClass<UPostureComponent>() : nullptr;
+		const UCombatStateComponent* PlayerStateForRet = CachedPlayer->GetCombatStateComponent();
+		const bool bInDeathblowHUD = PlayerStateForRet && PlayerStateForRet->IsPerformingDeathblow();
 		FVector2D ScreenPos = FVector2D::ZeroVector;
-		if (PC && bPlayerAliveHUD && Locked && LockedPosture && LockedPosture->IsAlive() &&
+		if (PC && bPlayerAliveHUD && !bInDeathblowHUD && Locked && LockedPosture && LockedPosture->IsAlive() &&
 			PC->ProjectWorldLocationToScreen(Locked->GetActorLocation() + FVector(0.0f, 0.0f, 34.0f), ScreenPos, true) &&
 			IsInViewport(ScreenPos))
 		{
@@ -450,8 +452,14 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	if (DeathblowPrompt)
 	{
 		const UPostureComponent* PlayerPosture = CachedPlayer->GetPostureComponent();
+		const UCombatStateComponent* PlayerStateDB = CachedPlayer->GetCombatStateComponent();
+		const bool bInDeathblowHUD = PlayerStateDB && PlayerStateDB->IsPerformingDeathblow();
 		const bool bPlayerDead = PlayerPosture && !PlayerPosture->IsAlive();
-		if (bPlayerDead)
+		if (bInDeathblowHUD)
+		{
+			DeathblowPrompt->SetVisibility(ESlateVisibility::Collapsed);
+		}
+		else if (bPlayerDead)
 		{
 			if (PerilousKanjiBanner)
 			{
