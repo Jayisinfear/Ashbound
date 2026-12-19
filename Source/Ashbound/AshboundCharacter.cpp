@@ -22,6 +22,7 @@
 #include "Components/GrappleComponent.h"
 #include "World/SculptorsIdol.h"
 #include "AI/AshboundEnemy.h"
+#include "AI/AshboundBossCharacter.h"
 #include "AshboundPlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
@@ -125,6 +126,7 @@ void AAshboundCharacter::BeginPlay()
 	if (PostureComp)
 	{
 		BaseMaxHealth = PostureComp->MaxHealth;
+		BaseMaxStamina = PostureComp->MaxStamina;
 		BaseStaminaRegen = PostureComp->StaminaRegenPerSec;
 	}
 	if (WarHammerMeshComp)
@@ -404,10 +406,14 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 		EnforceMeleeCapsuleSeparation(DeltaSeconds);
 		if (CameraBoom)
 		{
-			const float TargetArm = LockedTarget.IsValid() ? 445.0f : 400.0f;
-			const FVector TargetOffset = LockedTarget.IsValid() ? FVector(0.0f, 78.0f, 96.0f) : FVector(0.0f, 48.0f, 70.0f);
-			CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 8.0f);
-			CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 8.0f);
+			const bool bLockedBoss = LockedTarget.IsValid() && Cast<AAshboundBossCharacter>(LockedTarget.Get()) != nullptr;
+			const bool bHeavyWindup = bChargingHeavy || (CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Attacking) && GetEquippedWeapon() != EPlayerWeaponType::Sword);
+			const float TargetArm = (bLockedBoss ? 515.0f : (LockedTarget.IsValid() ? 445.0f : 400.0f)) + (bHeavyWindup ? 24.0f : 0.0f);
+			const FVector TargetOffset = bLockedBoss
+				? FVector(0.0f, 82.0f, 118.0f)
+				: (LockedTarget.IsValid() ? FVector(0.0f, 78.0f, 96.0f) : FVector(0.0f, 48.0f, 70.0f));
+			CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 7.5f);
+			CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 7.5f);
 		}
 		if (FollowCamera)
 		{
@@ -566,7 +572,8 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 		{
 			BattleAxeMeshComp->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, TEXT("FX_Sword_Bottom"));
 			BattleAxeMeshComp->SetRelativeLocation(FVector(0.0f, 0.0f, -10.0f));
-			BattleAxeMeshComp->SetRelativeRotation(FRotator(0.0f, 0.0f, 0.0f));
+			// Flip 180 deg around Z haft so the curved cutting crescent faces forward toward the enemy!
+			BattleAxeMeshComp->SetRelativeRotation(FRotator(0.0f, 180.0f, 0.0f));
 		}
 	}
 	if (WeaponTraceComp)
@@ -649,11 +656,15 @@ void AAshboundCharacter::EquipArmor(EPlayerArmorType NewArmor, bool bPlayAudio)
 	{
 		const float OldMax = FMath::Max(1.0f, PostureComp->MaxHealth);
 		const float Pct = FMath::Clamp(PostureComp->GetHealth() / OldMax, 0.0f, 1.0f);
-		PostureComp->MaxHealth = BaseMaxHealth + BonusHP;
-		PostureComp->StaminaRegenPerSec = BaseStaminaRegen * StamRegenMult;
-		if (PostureComp->IsAlive() && Pct > 0.99f && BonusHP > 0.0f)
+		const float VigorBonusHP = (VigorLevel - 1) * 15.0f;
+		const float EndBonusStam = (EnduranceLevel - 1) * 12.0f;
+		const float EndBonusRegen = (EnduranceLevel - 1) * 2.5f;
+		PostureComp->MaxHealth = BaseMaxHealth + VigorBonusHP + BonusHP;
+		PostureComp->MaxStamina = BaseMaxStamina + EndBonusStam;
+		PostureComp->StaminaRegenPerSec = (BaseStaminaRegen + EndBonusRegen) * StamRegenMult;
+		if (PostureComp->IsAlive() && Pct > 0.99f && (BonusHP > 0.0f || VigorBonusHP > 0.0f))
 		{
-			PostureComp->ApplyHealAmount(BonusHP);
+			PostureComp->ApplyHealAmount(PostureComp->MaxHealth - PostureComp->GetHealth());
 		}
 		PostureComp->ClampHealthToMax();
 	}
@@ -667,6 +678,87 @@ void AAshboundCharacter::EquipArmor(EPlayerArmorType NewArmor, bool bPlayAudio)
 			UGameplayStatics::PlaySound2D(GetWorld(), ArmorSFX, 0.78f * CombatStateComp->SFXVolumeScale, 1.18f);
 		}
 	}
+}
+
+void AAshboundCharacter::AddAshRunes(int32 Amount)
+{
+	if (Amount <= 0)
+	{
+		return;
+	}
+	AshRunes += Amount;
+	RecentAshGainAmount = Amount;
+	RecentAshGainEndWorldTime = GetWorld() ? (GetWorld()->GetTimeSeconds() + 3.0) : 0.0;
+	if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetController()))
+	{
+		PC->SavePlayerProgress();
+	}
+}
+
+int32 AAshboundCharacter::GetRecentAshGain(float& OutRemainingAlpha) const
+{
+	OutRemainingAlpha = 0.0f;
+	if (RecentAshGainAmount <= 0 || !GetWorld())
+	{
+		return 0;
+	}
+	const double Left = RecentAshGainEndWorldTime - GetWorld()->GetTimeSeconds();
+	if (Left <= 0.0)
+	{
+		return 0;
+	}
+	OutRemainingAlpha = FMath::Clamp(static_cast<float>(Left / 3.0), 0.0f, 1.0f);
+	return RecentAshGainAmount;
+}
+
+void AAshboundCharacter::ApplyStatLevels(int32 InVigor, int32 InEndurance, int32 InStrength, int32 InAshRunes)
+{
+	VigorLevel = FMath::Clamp(InVigor, 1, 99);
+	EnduranceLevel = FMath::Clamp(InEndurance, 1, 99);
+	StrengthLevel = FMath::Clamp(InStrength, 1, 99);
+	AshRunes = FMath::Max(0, InAshRunes);
+	if (CombatStateComp)
+	{
+		CombatStateComp->SetStrengthMultiplier(1.0f + (StrengthLevel - 1) * 0.05f);
+	}
+	EquipArmor(EquippedArmor, /*bPlayAudio=*/false);
+}
+
+bool AAshboundCharacter::TryLevelUpStat(int32 StatIdx)
+{
+	int32* TargetLevel = nullptr;
+	switch (StatIdx)
+	{
+	case 0: TargetLevel = &VigorLevel; break;
+	case 1: TargetLevel = &EnduranceLevel; break;
+	case 2: TargetLevel = &StrengthLevel; break;
+	default: return false;
+	}
+	if (*TargetLevel >= 99)
+	{
+		return false;
+	}
+	const int32 Cost = GetLevelUpCost();
+	if (AshRunes < Cost)
+	{
+		return false;
+	}
+	*TargetLevel += 1;
+	AshRunes -= Cost;
+	ApplyStatLevels(VigorLevel, EnduranceLevel, StrengthLevel, AshRunes);
+	if (PostureComp && PostureComp->IsAlive())
+	{
+		PostureComp->RestoreAll();
+	}
+	if (GetWorld() && CombatStateComp && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->LevelUpSFX)
+	{
+		UGameplayStatics::PlaySound2D(GetWorld(), CombatStateComp->FeedbackData->LevelUpSFX, 0.90f * CombatStateComp->SFXVolumeScale, 1.0f);
+	}
+	if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetController()))
+	{
+		PC->SavePlayerProgress();
+	}
+	return true;
 }
 
 void AAshboundCharacter::SetInventoryOpen(bool bOpen)
@@ -1311,6 +1403,11 @@ void AAshboundCharacter::UpdateMovementOrientation(float DeltaSeconds)
 	const bool bDodging = CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Dodging);
 	MoveComp->bOrientRotationToMovement = !bStrafeLocked && !bGuarding && !bDodging;
 
+	if (bDodging)
+	{
+		// Keep roll facing aligned with DodgeWorldDir mid-roll so directional rolls look authentic!
+		return;
+	}
 	if (bStrafeLocked)
 	{
 		FVector ToTarget = LockedTarget->GetActorLocation() - GetActorLocation();

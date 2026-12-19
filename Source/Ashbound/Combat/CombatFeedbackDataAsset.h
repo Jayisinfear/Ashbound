@@ -80,6 +80,24 @@ public:
 	TObjectPtr<USoundBase> HammerImpactSFX;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
+	TObjectPtr<USoundBase> AxeWhooshSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
+	TObjectPtr<USoundBase> RollClothSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
+	TObjectPtr<USoundBase> PoiseBreakSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
+	TObjectPtr<USoundBase> EnemyGruntSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
+	TObjectPtr<USoundBase> BossRoarSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
+	TObjectPtr<USoundBase> LevelUpSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
 	TObjectPtr<USoundBase> BossDeathSFX;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio")
@@ -126,6 +144,9 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
 	TObjectPtr<UParticleSystem> AshEmbersFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
+	TObjectPtr<UParticleSystem> DodgeDustFX;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Camera")
 	TSubclassOf<UCameraShakeBase> DeflectCameraShake;
@@ -177,6 +198,18 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Hammer")
 	TObjectPtr<UAnimMontage> HammerChargeMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Axe")
+	TObjectPtr<UAnimMontage> AxeLight1Montage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Axe")
+	TObjectPtr<UAnimMontage> AxeLight2Montage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Axe")
+	TObjectPtr<UAnimMontage> AxeHeavyMontage;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Axe")
+	TObjectPtr<UAnimMontage> AxeChargeMontage;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages|Dodge")
 	TObjectPtr<UAnimMontage> DodgeBackMontage;

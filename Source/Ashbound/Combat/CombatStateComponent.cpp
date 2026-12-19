@@ -20,6 +20,8 @@
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "AshboundCharacter.h"
+#include "AI/AshboundBossCharacter.h"
 #include "Ashbound.h"
 
 UCombatStateComponent::UCombatStateComponent()
@@ -682,49 +684,79 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 
 	const double Now = World->GetTimeSeconds();
 	UAnimMontage* LoadedMontage = Row.Montage.IsNull() ? nullptr : Row.Montage.LoadSynchronous();
-	// Dedicated heavy slam moveset for War Hammer (distinct native Paragon swings; skip sword sections & match play rates!)
-	bool bSwappedHammerMontage = false;
+	// Dedicated native Paragon movesets for War Hammer & Executioner's Axe (skip sword sections & match play rates!)
+	bool bSwappedWeaponMontage = false;
 	float BasePlayRate = Row.PlayRate;
-	if (OwnerCharacter && OwnerCharacter->IsPlayerControlled() && EquippedWeapon == EPlayerWeaponType::WarHammer && FeedbackData)
+	if (OwnerCharacter && OwnerCharacter->IsPlayerControlled() && FeedbackData)
 	{
-		if ((Row.AttackId == TEXT("Player_Light_1") || Row.AttackId == TEXT("Player_Light_3")) && FeedbackData->HammerLight1Montage)
+		if (EquippedWeapon == EPlayerWeaponType::WarHammer)
 		{
-			LoadedMontage = FeedbackData->HammerLight1Montage.Get();
-			BasePlayRate = 1.05f;
-			bSwappedHammerMontage = true;
+			if ((Row.AttackId == TEXT("Player_Light_1") || Row.AttackId == TEXT("Player_Light_3")) && FeedbackData->HammerLight1Montage)
+			{
+				LoadedMontage = FeedbackData->HammerLight1Montage.Get();
+				BasePlayRate = 1.05f;
+				bSwappedWeaponMontage = true;
+			}
+			else if ((Row.AttackId == TEXT("Player_Light_2") || Row.AttackId == TEXT("Player_Light_4")) && FeedbackData->HammerLight2Montage)
+			{
+				LoadedMontage = FeedbackData->HammerLight2Montage.Get();
+				BasePlayRate = 1.18f;
+				bSwappedWeaponMontage = true;
+			}
+			else if (Row.AttackId == TEXT("Player_HeavyAttack") && FeedbackData->HammerHeavyMontage)
+			{
+				LoadedMontage = FeedbackData->HammerHeavyMontage.Get();
+				BasePlayRate = 1.22f;
+				bSwappedWeaponMontage = true;
+			}
+			else if (Row.AttackId == TEXT("Player_ChargeAttack") && FeedbackData->HammerChargeMontage)
+			{
+				LoadedMontage = FeedbackData->HammerChargeMontage.Get();
+				BasePlayRate = 1.08f;
+				bSwappedWeaponMontage = true;
+			}
 		}
-		else if ((Row.AttackId == TEXT("Player_Light_2") || Row.AttackId == TEXT("Player_Light_4")) && FeedbackData->HammerLight2Montage)
+		else if (EquippedWeapon == EPlayerWeaponType::BattleAxe)
 		{
-			LoadedMontage = FeedbackData->HammerLight2Montage.Get();
-			BasePlayRate = 1.18f;
-			bSwappedHammerMontage = true;
-		}
-		else if (Row.AttackId == TEXT("Player_HeavyAttack") && FeedbackData->HammerHeavyMontage)
-		{
-			LoadedMontage = FeedbackData->HammerHeavyMontage.Get();
-			BasePlayRate = 1.22f;
-			bSwappedHammerMontage = true;
-		}
-		else if (Row.AttackId == TEXT("Player_ChargeAttack") && FeedbackData->HammerChargeMontage)
-		{
-			LoadedMontage = FeedbackData->HammerChargeMontage.Get();
-			BasePlayRate = 1.08f;
-			bSwappedHammerMontage = true;
+			if ((Row.AttackId == TEXT("Player_Light_1") || Row.AttackId == TEXT("Player_Light_3")) && FeedbackData->AxeLight1Montage)
+			{
+				LoadedMontage = FeedbackData->AxeLight1Montage.Get();
+				BasePlayRate = 1.08f;
+				bSwappedWeaponMontage = true;
+			}
+			else if ((Row.AttackId == TEXT("Player_Light_2") || Row.AttackId == TEXT("Player_Light_4")) && FeedbackData->AxeLight2Montage)
+			{
+				LoadedMontage = FeedbackData->AxeLight2Montage.Get();
+				BasePlayRate = 1.15f;
+				bSwappedWeaponMontage = true;
+			}
+			else if (Row.AttackId == TEXT("Player_HeavyAttack") && FeedbackData->AxeHeavyMontage)
+			{
+				LoadedMontage = FeedbackData->AxeHeavyMontage.Get();
+				BasePlayRate = 1.10f;
+				bSwappedWeaponMontage = true;
+			}
+			else if (Row.AttackId == TEXT("Player_ChargeAttack") && FeedbackData->AxeChargeMontage)
+			{
+				LoadedMontage = FeedbackData->AxeChargeMontage.Get();
+				BasePlayRate = 1.12f;
+				bSwappedWeaponMontage = true;
+			}
 		}
 	}
-	OutEffectivePlayRate = BasePlayRate;
+	const float SafePlayRate = FMath::Max(0.1f, BasePlayRate * WeaponSpeedMultiplier);
+	OutEffectivePlayRate = SafePlayRate / FMath::Max(0.1f, WeaponSpeedMultiplier);
 
 	if (OwnerCharacter && LoadedMontage)
 	{
 		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
 		{
-			// Single source of truth: matched BasePlayRate * WeaponSpeedMultiplier drives playback speed.
-			const float SafePlayRate = FMath::Max(0.1f, BasePlayRate * WeaponSpeedMultiplier);
+			// Single source of truth: SafePlayRate drives playback speed.
 			ActiveAttackMontage = LoadedMontage;
 			const float Duration = AnimInst->Montage_Play(LoadedMontage, SafePlayRate);
 			if (Duration > 0.0f)
 			{
-				if (!bSwappedHammerMontage && !Row.MontageSection.IsNone())
+				if (!bSwappedWeaponMontage && !Row.MontageSection.IsNone())
 				{
 					if (LoadedMontage->IsValidSectionName(Row.MontageSection))
 					{
@@ -751,7 +783,7 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 
 	// Placeholder fallback when montage is not yet assigned in Editor:
 	// Activates trace after scaled startup for a crisp 0.14s swing window so C++ combat & Feel Gauntlet are testable.
-	const float FallbackStartupSec = FMath::Max(0.02f, Row.StartupSec / FMath::Max(0.1f, Row.PlayRate * WeaponSpeedMultiplier));
+	const float FallbackStartupSec = FMath::Max(0.02f, Row.StartupSec / FMath::Max(0.1f, SafePlayRate));
 	SetActionDeadline(Now + static_cast<double>(FallbackStartupSec + 0.24f));
 	if (WeaponTraceComp)
 	{
@@ -967,21 +999,31 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 			MoveComp->Velocity.X = Dir.X * 1020.0f * ArmorRollSpeedMultiplier;
 			MoveComp->Velocity.Y = Dir.Y * 1020.0f * ArmorRollSpeedMultiplier;
 		}
-		if (FeedbackData && FeedbackData->DashStepSFX && GetWorld())
+		if (FeedbackData && GetWorld())
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DashStepSFX, OwnerCharacter->GetActorLocation(), 0.90f * SFXVolumeScale, FMath::FRandRange(0.92f, 1.08f));
+			USoundBase* RollSFX = FeedbackData->RollClothSFX ? FeedbackData->RollClothSFX.Get() : FeedbackData->DashStepSFX.Get();
+			if (RollSFX)
+			{
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), RollSFX, OwnerCharacter->GetActorLocation(), 0.90f * SFXVolumeScale, FMath::FRandRange(0.92f, 1.08f));
+			}
+			if (FeedbackData->DodgeDustFX)
+			{
+				UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->DodgeDustFX, OwnerCharacter->GetActorLocation() - FVector(0.0f, 0.0f, 84.0f), FRotator::ZeroRotator, FVector(0.32f), true);
+			}
 		}
 		if (FeedbackData && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
 		{
-			// 4-way directional roll animation selection relative to actor facing
+			// True Elden Ring 4-way directional roll selection + face roll direction so side rolls never moonwalk!
 			UAnimMontage* ChosenDodge = FeedbackData->DodgeMontage.Get();
 			const FVector Fwd = OwnerCharacter->GetActorForwardVector().GetSafeNormal2D();
 			const FVector Right = OwnerCharacter->GetActorRightVector().GetSafeNormal2D();
 			const float FwdDot = FVector::DotProduct(Fwd, Dir);
 			const float RightDot = FVector::DotProduct(Right, Dir);
+			bool bBackRollUsed = false;
 			if (FwdDot < -0.55f && FeedbackData->DodgeBackMontage)
 			{
 				ChosenDodge = FeedbackData->DodgeBackMontage.Get();
+				bBackRollUsed = true;
 			}
 			else if (RightDot > 0.55f && FeedbackData->DodgeRightMontage)
 			{
@@ -991,9 +1033,13 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 			{
 				ChosenDodge = FeedbackData->DodgeLeftMontage.Get();
 			}
+			if (!bBackRollUsed && !Dir.IsNearlyZero())
+			{
+				OwnerCharacter->SetActorRotation(FRotator(0.0f, Dir.Rotation().Yaw, 0.0f));
+			}
 			if (ChosenDodge)
 			{
-				OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(ChosenDodge, FMath::Clamp(ArmorRollSpeedMultiplier, 0.82f, 1.25f));
+				OwnerCharacter->GetMesh()->GetAnimInstance()->Montage_Play(ChosenDodge, FMath::Clamp(ArmorRollSpeedMultiplier, 0.85f, 1.28f));
 			}
 		}
 		else if (bWasHealing)
@@ -1381,13 +1427,18 @@ void UCombatStateComponent::DeliverBladeHitTo(AActor* DefenderActor, const FVect
 	const FAttackFrameDataRow* Row = FindAttackRow(AttackId);
 	FAttackFrameDataRow DefaultRow;
 	FAttackFrameDataRow EffectiveRow = Row ? *Row : DefaultRow;
-	EffectiveRow.HealthDamage *= WeaponDamageMultiplier;
+	EffectiveRow.HealthDamage *= (WeaponDamageMultiplier * StrengthDamageMultiplier);
 	EffectiveRow.PostureDamage *= WeaponPostureMultiplier;
 	EffectiveRow.BlockedPostureDamage *= WeaponPostureMultiplier;
 	if (EquippedWeapon == EPlayerWeaponType::WarHammer)
 	{
 		EffectiveRow.HitstopDuration += 0.02f;
 		EffectiveRow.HitPushbackImpulse *= 1.25f;
+	}
+	else if (EquippedWeapon == EPlayerWeaponType::BattleAxe)
+	{
+		EffectiveRow.HitstopDuration += 0.015f;
+		EffectiveRow.HitPushbackImpulse *= 1.12f;
 	}
 
 	UCombatStateComponent* DefenderCombat = DefenderActor->FindComponentByClass<UCombatStateComponent>();
@@ -1551,19 +1602,21 @@ FResolveHitResult UCombatStateComponent::ReceiveBladeHit(
 	}
 
 	bool bAttackerUsedHammer = false;
+	bool bAttackerUsedHeavyWeapon = false;
 	if (AttackerActor)
 	{
 		if (const UCombatStateComponent* AttackerState = AttackerActor->FindComponentByClass<UCombatStateComponent>())
 		{
 			bAttackerUsedHammer = (AttackerState->GetEquippedWeapon() == EPlayerWeaponType::WarHammer);
+			bAttackerUsedHeavyWeapon = bAttackerUsedHammer || (AttackerState->GetEquippedWeapon() == EPlayerWeaponType::BattleAxe);
 		}
 	}
-	SpawnFeedback(Res.Outcome, HitLocation, bAttackerUsedHammer, AttackRow.AttackId);
+	SpawnFeedback(Res.Outcome, HitLocation, bAttackerUsedHammer, AttackRow.AttackId, bAttackerUsedHeavyWeapon);
 	OnCombatHitResolved.Broadcast(Res.Outcome, AttackerActor, HitLocation);
 	return Res;
 }
 
-void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer, FName AttackId)
+void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer, FName AttackId, bool bAttackerUsedHeavyWeapon)
 {
 	if (!GetWorld())
 	{
@@ -1631,6 +1684,23 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 			ImpactScale = 0.21f;
 		}
 		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->HammerSlamImpactFX, Location, FRotator::ZeroRotator, FVector(ImpactScale), true);
+	}
+	// Ground rubble puff on heavy/charge slams for both War Hammer and Battle Axe!
+	if (bAttackerUsedHeavyWeapon && (Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) &&
+		FeedbackData->DodgeDustFX && (AttackId == TEXT("Player_HeavyAttack") || AttackId == TEXT("Player_ChargeAttack")))
+	{
+		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->DodgeDustFX, Location - FVector(0.0f, 0.0f, 55.0f), FRotator::ZeroRotator, FVector(0.45f), true);
+	}
+	// Enemy vocal grunt feedback (throttled so combos never spam audio)
+	if ((Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) &&
+		OwnerCharacter && !OwnerCharacter->IsPlayerControlled() && FeedbackData->EnemyGruntSFX)
+	{
+		const double NowGrunt = GetWorld()->GetTimeSeconds();
+		if ((NowGrunt - LastGruntWorldTime) >= 0.45)
+		{
+			LastGruntWorldTime = NowGrunt;
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->EnemyGruntSFX, Location, 0.72f * SFXVolumeScale, FMath::FRandRange(0.86f, 1.14f));
+		}
 	}
 	if (Sfx)
 	{
@@ -1744,10 +1814,25 @@ void UCombatStateComponent::HandlePostureBroken(AActor* BrokenActor)
 			AnimInst->Montage_Play(FeedbackData->PostureBrokenMontage, 1.0f);
 		}
 	}
+	if (GetWorld() && OwnerCharacter && FeedbackData)
+	{
+		if (FeedbackData->PoiseBreakSFX)
+		{
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PoiseBreakSFX, OwnerCharacter->GetActorLocation(), 1.05f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.05f));
+		}
+		if (FeedbackData->HeavyHitCameraShake)
+		{
+			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+			{
+				PC->ClientStartCameraShake(FeedbackData->HeavyHitCameraShake, 1.55f);
+			}
+		}
+	}
 }
 
 void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 {
+	const bool bWasAlreadyDead = HasTag(AshboundTags::Status_Dead);
 	InterruptCurrentAction();
 	StopGuard();
 	RestoreHitstop();
@@ -1764,6 +1849,16 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 	}
 	AddStatusTag(AshboundTags::Status_Dead);
 	PostureBreakEndWorldTime = 0.0;
+
+	// Award Ash/Runes once to the player on enemy or boss defeat!
+	if (!bWasAlreadyDead && OwnerCharacter && !OwnerCharacter->IsPlayerControlled() && GetWorld())
+	{
+		if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(UGameplayStatics::GetPlayerPawn(GetWorld(), 0)))
+		{
+			const int32 Reward = Cast<AAshboundBossCharacter>(OwnerCharacter) ? 2500 : 250;
+			PlayerChar->AddAshRunes(Reward);
+		}
+	}
 
 	if (OwnerCharacter)
 	{

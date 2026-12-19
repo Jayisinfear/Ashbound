@@ -13,6 +13,8 @@ enum class EAshboundMenuMode : uint8
 	Settings
 };
 
+class AAshboundCharacter;
+
 /**
  * Pure-C++ blurred dark-fantasy menu widget for Title screen, Pause menu, Site of Grace menu,
  * and Settings (Master/SFX/Ambience/Music volume + Low/Medium/High graphics presets).
@@ -25,6 +27,7 @@ class ASHBOUND_API UAshboundMenuWidget : public UUserWidget
 public:
 	void SetMenuMode(EAshboundMenuMode InMode);
 	void SyncSettingsValues(float InMaster, float InSFX, float InAmb, float InMusic, int32 InPreset);
+	void BindPlayerForGrace(AAshboundCharacter* InPlayer) { CachedGracePlayer = InPlayer; }
 
 	DECLARE_DELEGATE(FOnSimpleAction);
 	DECLARE_DELEGATE_FourParams(FOnAudioChanged, float, float, float, float);
@@ -53,6 +56,7 @@ private:
 
 	TSharedPtr<class SWidget> RootWidget;
 	TSharedPtr<class SVerticalBox> ContentBox;
+	TWeakObjectPtr<AAshboundCharacter> CachedGracePlayer;
 
 	void RebuildContentBox();
 	void AddActionButton(const FString& Label, FOnClicked Handler);

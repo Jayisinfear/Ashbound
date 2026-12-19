@@ -1,4 +1,6 @@
 #include "AI/CombatAIComponent.h"
+#include "AI/AshboundEnemy.h"
+#include "AI/AshboundBossCharacter.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
@@ -78,11 +80,16 @@ void UCombatAIComponent::ActivateEncounter(AActor* TargetActor)
 		return;
 	}
 
+	const bool bWasActivated = bEncounterActivated;
 	bEncounterActivated = true;
 	TargetPlayer = TargetActor;
 	if (CombatStateComp)
 	{
 		CombatStateComp->SetCurrentTarget(TargetActor);
+		if (!bWasActivated && Cast<AAshboundBossCharacter>(GetOwner()) && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->BossRoarSFX && GetWorld())
+		{
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossRoarSFX, GetOwner()->GetActorLocation(), 0.95f * CombatStateComp->SFXVolumeScale, 0.92f);
+		}
 	}
 }
 
@@ -352,7 +359,44 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 			if (!ToTarget.IsNearlyZero())
 			{
 				const FVector StrafeDir = FVector::CrossProduct(FVector::UpVector, ToTarget) * OrbitSign;
-				OwnerPawn->AddMovementInput(StrafeDir, bIsFeelGauntletDummy ? 0.35f : 0.45f);
+				OwnerPawn->AddMovementInput(StrafeDir, bIsFeelGauntletDummy ? 0.42f : 0.48f);
+			}
+		}
+		// Allied spacing (anti-bunching): flank instead of stacking on top of neighboring enemies!
+		if (GetWorld())
+		{
+			TArray<AActor*> Allies;
+			UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Allies);
+			FVector Separation = FVector::ZeroVector;
+			const FVector MyLoc = OwnerPawn->GetActorLocation();
+			for (AActor* Ally : Allies)
+			{
+				if (!Ally || Ally == OwnerPawn) continue;
+				const UPostureComponent* AllyPosture = Ally->FindComponentByClass<UPostureComponent>();
+				if (!AllyPosture || !AllyPosture->IsAlive()) continue;
+				const FVector Diff = MyLoc - Ally->GetActorLocation();
+				const float D2 = Diff.Size2D();
+				if (D2 > 1.0f && D2 < 260.0f && FMath::Abs(Diff.Z) < 180.0f)
+				{
+					Separation += FVector(Diff.X, Diff.Y, 0.0f).GetSafeNormal() * ((260.0f - D2) / 260.0f);
+				}
+			}
+			if (!Separation.IsNearlyZero())
+			{
+				OwnerPawn->AddMovementInput(Separation.GetSafeNormal(), 0.65f);
+			}
+		}
+		// Smarter retreat-circle beat when player is actively swinging close by (reward aggressive spacing & punish timing!)
+		if (bIsFeelGauntletDummy && Dist < 195.0f && Now < NextDecisionTime)
+		{
+			if (const UCombatStateComponent* PlayerState = TargetPlayer->FindComponentByClass<UCombatStateComponent>();
+				PlayerState && PlayerState->HasTag(AshboundTags::Action_Attacking))
+			{
+				const FVector Away = (OwnerPawn->GetActorLocation() - TargetPlayer->GetActorLocation()).GetSafeNormal2D();
+				if (!Away.IsNearlyZero())
+				{
+					OwnerPawn->AddMovementInput(Away, 0.45f);
+				}
 			}
 		}
 	}

@@ -1,4 +1,5 @@
 #include "UI/AshboundMenuWidget.h"
+#include "AshboundCharacter.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Layout/SBackgroundBlur.h"
 #include "Widgets/Layout/SBorder.h"
@@ -161,6 +162,73 @@ void UAshboundMenuWidget::RebuildContentBox()
 	}
 	else if (CurrentMode == EAshboundMenuMode::Grace)
 	{
+		if (AAshboundCharacter* P = CachedGracePlayer.Get())
+		{
+			ContentBox->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)
+			[
+				SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0.09f, 0.078f, 0.066f, 0.96f)).Padding(FMargin(12.0f, 8.0f))
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight()
+					[
+						SNew(STextBlock)
+						.Justification(ETextJustify::Center)
+						.Text_Lambda([this]()
+						{
+							const AAshboundCharacter* C = CachedGracePlayer.Get();
+							return C
+								? FText::FromString(FString::Printf(TEXT("LVL %d   |   ASH: %d   |   NEXT COST: %d"), C->GetCharacterLevel(), C->GetAshRunes(), C->GetLevelUpCost()))
+								: FText::GetEmpty();
+						})
+						.Font(AshboundMenuUI::Font(11, true))
+						.ColorAndOpacity(AshboundMenuUI::Gold)
+					]
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 3.0f, 0.0f, 0.0f)
+					[
+						SNew(STextBlock)
+						.Justification(ETextJustify::Center)
+						.Text_Lambda([this]()
+						{
+							const AAshboundCharacter* C = CachedGracePlayer.Get();
+							return C
+								? FText::FromString(FString::Printf(TEXT("VIG %d   |   END %d   |   STR %d"), C->GetVigorLevel(), C->GetEnduranceLevel(), C->GetStrengthLevel()))
+								: FText::GetEmpty();
+						})
+						.Font(AshboundMenuUI::Font(10))
+						.ColorAndOpacity(AshboundMenuUI::Muted)
+					]
+				]
+			];
+			auto AddStatBtn = [this](const FString& Label, int32 StatIdx)
+			{
+				ContentBox->AddSlot().AutoHeight().Padding(0.0f, 3.0f)
+				[
+					SNew(SBox).HeightOverride(34.0f)
+					[
+						SNew(SButton).HAlign(HAlign_Center).VAlign(VAlign_Center)
+						.ButtonColorAndOpacity_Lambda([this]()
+						{
+							const AAshboundCharacter* C = CachedGracePlayer.Get();
+							const bool bCanAfford = C && C->GetAshRunes() >= C->GetLevelUpCost();
+							return FSlateColor(bCanAfford ? FLinearColor(0.24f, 0.32f, 0.16f, 1.0f) : FLinearColor(0.11f, 0.10f, 0.09f, 1.0f));
+						})
+						.OnClicked_Lambda([this, StatIdx]()
+						{
+							if (AAshboundCharacter* C = CachedGracePlayer.Get())
+							{
+								C->TryLevelUpStat(StatIdx);
+							}
+							return FReply::Handled();
+						})
+						[ SNew(STextBlock).Text(FText::FromString(Label)).Font(AshboundMenuUI::Font(10, true)).ColorAndOpacity(AshboundMenuUI::Bone) ]
+					]
+				];
+			};
+			AddStatBtn(TEXT("LEVEL UP VIGOR  (+15 MAX HP)"), 0);
+			AddStatBtn(TEXT("LEVEL UP ENDURANCE  (+12 STAM, +2.5/s REGEN)"), 1);
+			AddStatBtn(TEXT("LEVEL UP STRENGTH  (+5% WEAPON DAMAGE)"), 2);
+			ContentBox->AddSlot().AutoHeight().Padding(0.0f, 8.0f, 0.0f, 6.0f)[ SNew(SSeparator).ColorAndOpacity(AshboundMenuUI::DimGold) ];
+		}
 		AddActionButton(TEXT("REST  (REFILL FLASKS & RESET FOES)"), FOnClicked::CreateLambda([this]() { OnRestAtGrace.ExecuteIfBound(); return FReply::Handled(); }));
 		AddActionButton(TEXT("EQUIPMENT  &  INVENTORY"), FOnClicked::CreateLambda([this]() { OnOpenInventory.ExecuteIfBound(); return FReply::Handled(); }));
 		AddActionButton(TEXT("SAVE GAME"), FOnClicked::CreateLambda([this]() { OnSaveGame.ExecuteIfBound(); return FReply::Handled(); }));

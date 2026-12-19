@@ -109,6 +109,10 @@ protected:
 	bool bSaveLoaded = false;
 	EPlayerWeaponType LoadedWeapon = EPlayerWeaponType::Sword;
 	EPlayerArmorType LoadedArmor = EPlayerArmorType::KnightPlate;
+	int32 LoadedAshRunes = 0;
+	int32 LoadedVigorLevel = 1;
+	int32 LoadedEnduranceLevel = 1;
+	int32 LoadedStrengthLevel = 1;
 
 	float MasterVolume = 1.0f;
 	float SFXVolume = 1.0f;

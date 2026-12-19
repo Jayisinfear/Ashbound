@@ -80,11 +80,13 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 				const bool bAxe = (W == EPlayerWeaponType::BattleAxe);
 				USoundBase* SwingSFX = (bHammer && State->FeedbackData->HammerWhooshSFX)
 					? State->FeedbackData->HammerWhooshSFX.Get()
-					: State->FeedbackData->KatanaWhooshSFX.Get();
+					: ((bAxe && State->FeedbackData->AxeWhooshSFX)
+						? State->FeedbackData->AxeWhooshSFX.Get()
+						: State->FeedbackData->KatanaWhooshSFX.Get());
 				if (SwingSFX)
 				{
 					const float Pitch = bHammer ? FMath::FRandRange(0.90f, 1.00f)
-						: (bAxe ? FMath::FRandRange(0.84f, 0.94f) : FMath::FRandRange(0.94f, 1.08f));
+						: (bAxe ? FMath::FRandRange(0.92f, 1.06f) : FMath::FRandRange(0.94f, 1.08f));
 					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SwingSFX, Owner->GetActorLocation(), 0.92f * State->SFXVolumeScale, Pitch);
 				}
 

@@ -82,6 +82,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Combat|Armor")
 	void SetArmorMultipliers(float InDamageTakenMult, float InPostureTakenMult, float InRollSpeedMult);
 
+	UFUNCTION(BlueprintCallable, Category = "Combat|Stats")
+	void SetStrengthMultiplier(float InStrengthDamageMult) { StrengthDamageMultiplier = FMath::Clamp(InStrengthDamageMult, 0.5f, 3.0f); }
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Stats")
+	float GetStrengthMultiplier() const { return StrengthDamageMultiplier; }
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat|Audio")
 	float SFXVolumeScale = 1.0f;
 
@@ -221,6 +227,8 @@ private:
 	float ArmorDamageTakenMultiplier = 1.0f;
 	float ArmorPostureTakenMultiplier = 1.0f;
 	float ArmorRollSpeedMultiplier = 1.0f;
+	float StrengthDamageMultiplier = 1.0f;
+	double LastGruntWorldTime = -10.0;
 	bool bAttackCommitted = false;
 	bool bComboWindowOpen = false;
 	bool bMikiriWindowActive = false;
@@ -268,7 +276,7 @@ private:
 	void SetActionDeadline(double EndWorldTime);
 	bool PlayAttackMontageOrFallback(const FAttackFrameDataRow& Row, float& OutEffectivePlayRate);
 	void ApplyAttackLunge(float Distance);
-	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer = false, FName AttackId = NAME_None);
+	void SpawnFeedback(EResolveHitOutcome Outcome, const FVector& Location, bool bAttackerUsedHammer = false, FName AttackId = NAME_None, bool bAttackerUsedHeavyWeapon = false);
 	void HandleBufferedInputIfReady();
 
 	void FinishActiveAction(uint64 ExpectedGenToken);

@@ -81,6 +81,39 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<class UBorder> ScreenFadeOverlay;
 
+	UPROPERTY(Transient)
+	TObjectPtr<class UImage> ActiveWeaponIconImg;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> QuickFlaskCountText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> QuickToolNameText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> QuickToolCountText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> AshCounterText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> AshGainPopupText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> CompactHintText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> IconSwordTex;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> IconHammerTex;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UTexture2D> IconAxeTex;
+
+	EPlayerWeaponType LastShownWeapon = EPlayerWeaponType::Sword;
+	bool bWeaponIconDirty = true;
+
 	float PlayerTrailPercent = 1.0f;
 	float TargetTrailPercent = 1.0f;
 	float ScreenFadeAlpha = 0.0f;

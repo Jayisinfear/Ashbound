@@ -240,9 +240,12 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 				{
 					UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersFX, GetActorLocation() + FVector(0.0f, 0.0f, 40.0f), FRotator::ZeroRotator, FVector(0.65f), true);
 				}
-				if (CombatStateComp->FeedbackData->BossDeathSFX)
+				USoundBase* PhaseRoar = CombatStateComp->FeedbackData->BossRoarSFX
+					? CombatStateComp->FeedbackData->BossRoarSFX.Get()
+					: CombatStateComp->FeedbackData->BossDeathSFX.Get();
+				if (PhaseRoar)
 				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossDeathSFX, GetActorLocation(), 0.95f * CombatStateComp->SFXVolumeScale, 1.32f);
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), PhaseRoar, GetActorLocation(), 1.05f * CombatStateComp->SFXVolumeScale, CombatStateComp->FeedbackData->BossRoarSFX ? 1.0f : 1.32f);
 				}
 				if (APlayerController* PC = GetWorld()->GetFirstPlayerController(); PC && CombatStateComp->FeedbackData->HeavyHitCameraShake)
 				{

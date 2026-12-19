@@ -11,8 +11,15 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Border.h"
+#include "Components/Image.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+#include "Components/SizeBox.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
+#include "Engine/Texture2D.h"
 #include "Blueprint/WidgetTree.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "GameFramework/PlayerController.h"
@@ -85,18 +92,139 @@ void UAshboundHUDWidget::NativeConstruct()
 	{
 		TargetDamageTrailBar = SpawnTrailBehind(TargetHealthBar, TEXT("TargetDamageTrailBar"));
 	}
-	if (!ScreenFadeOverlay && WidgetTree)
+	if (WidgetTree)
 	{
 		if (UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(WidgetTree->RootWidget))
 		{
-			ScreenFadeOverlay = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ScreenFadeOverlay"));
-			ScreenFadeOverlay->SetBrushColor(FLinearColor(0.08f, 0.01f, 0.01f, 0.0f));
-			ScreenFadeOverlay->SetVisibility(ESlateVisibility::HitTestInvisible);
-			if (UCanvasPanelSlot* FadeSlot = RootCanvas->AddChildToCanvas(ScreenFadeOverlay))
+			if (!ScreenFadeOverlay)
 			{
-				FadeSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
-				FadeSlot->SetOffsets(FMargin(0.0f));
-				FadeSlot->SetZOrder(5);
+				ScreenFadeOverlay = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ScreenFadeOverlay"));
+				ScreenFadeOverlay->SetBrushColor(FLinearColor(0.08f, 0.01f, 0.01f, 0.0f));
+				ScreenFadeOverlay->SetVisibility(ESlateVisibility::HitTestInvisible);
+				if (UCanvasPanelSlot* FadeSlot = RootCanvas->AddChildToCanvas(ScreenFadeOverlay))
+				{
+					FadeSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+					FadeSlot->SetOffsets(FMargin(0.0f));
+					FadeSlot->SetZOrder(5);
+				}
+			}
+
+			// Hide legacy debug-style bottom text bar & raw text counters — replace with Elden Ring minimal quick-slots!
+			if (ControlsLegendText) { ControlsLegendText->SetVisibility(ESlateVisibility::Collapsed); }
+			if (EmblemCountText) { EmblemCountText->SetVisibility(ESlateVisibility::Collapsed); }
+			if (GourdCountText) { GourdCountText->SetVisibility(ESlateVisibility::Collapsed); }
+
+			if (!IconSwordTex) { IconSwordTex = Cast<UTexture2D>(FSoftObjectPath(TEXT("/Game/Ashbound/UI/Icons/T_Icon_Sword.T_Icon_Sword")).TryLoad()); }
+			if (!IconHammerTex) { IconHammerTex = Cast<UTexture2D>(FSoftObjectPath(TEXT("/Game/Ashbound/UI/Icons/T_Icon_WarHammer.T_Icon_WarHammer")).TryLoad()); }
+			if (!IconAxeTex) { IconAxeTex = Cast<UTexture2D>(FSoftObjectPath(TEXT("/Game/Ashbound/UI/Icons/T_Icon_Axe.T_Icon_Axe")).TryLoad()); }
+
+			if (!ActiveWeaponIconImg)
+			{
+				auto MakeSlotCard = [&](const TCHAR* Name, float Size, UWidget* Inner, FLinearColor BgCol) -> UBorder*
+				{
+					UBorder* Outer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_Frame"), Name));
+					Outer->SetBrushColor(FLinearColor(0.76f, 0.60f, 0.30f, 0.90f));
+					Outer->SetPadding(FMargin(1.5f));
+					UBorder* Card = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_Bg"), Name));
+					Card->SetBrushColor(BgCol);
+					Card->SetPadding(FMargin(4.0f));
+					Card->SetHorizontalAlignment(HAlign_Center);
+					Card->SetVerticalAlignment(VAlign_Center);
+					if (Inner) { Card->SetContent(Inner); }
+					USizeBox* Sizer = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), *FString::Printf(TEXT("%s_Sz"), Name));
+					Sizer->SetWidthOverride(Size);
+					Sizer->SetHeightOverride(Size);
+					Sizer->SetContent(Card);
+					Outer->SetContent(Sizer);
+					return Outer;
+				};
+
+				UHorizontalBox* SlotsRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("ER_QuickSlots"));
+				// 1. Active Weapon Icon Square
+				ActiveWeaponIconImg = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("ER_WeaponIcon"));
+				ActiveWeaponIconImg->SetBrushSize(FVector2D(46.0f, 46.0f));
+				if (IconSwordTex) { ActiveWeaponIconImg->SetBrushFromTexture(IconSwordTex, false); }
+				SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Wpn"), 56.0f, ActiveWeaponIconImg, FLinearColor(0.05f, 0.045f, 0.040f, 0.88f)))->SetPadding(FMargin(0.0f, 0.0f, 8.0f, 0.0f));
+
+				// 2. Crimson Flask Square [R]
+				UVerticalBox* FlaskBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_FlaskBox"));
+				QuickFlaskCountText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_FlaskCount"));
+				QuickFlaskCountText->SetText(FText::FromString(TEXT("3")));
+				QuickFlaskCountText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.90f, 0.72f, 1.0f)));
+				QuickFlaskCountText->SetJustification(ETextJustify::Center);
+				UTextBlock* FlaskLbl = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_FlaskLbl"));
+				FlaskLbl->SetText(FText::FromString(TEXT("FLASK [R]")));
+				FlaskLbl->SetFont(FSlateFontInfo(FlaskLbl->GetFont().FontObject, 8, TEXT("Bold")));
+				FlaskLbl->SetColorAndOpacity(FSlateColor(FLinearColor(0.92f, 0.42f, 0.34f, 0.95f)));
+				FlaskLbl->SetJustification(ETextJustify::Center);
+				FlaskBox->AddChildToVerticalBox(QuickFlaskCountText);
+				FlaskBox->AddChildToVerticalBox(FlaskLbl);
+				SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Flk"), 56.0f, FlaskBox, FLinearColor(0.11f, 0.04f, 0.04f, 0.88f)))->SetPadding(FMargin(0.0f, 0.0f, 8.0f, 0.0f));
+
+				// 3. Tool Slot [F / Tab]
+				UVerticalBox* ToolBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_ToolBox"));
+				QuickToolCountText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_ToolCount"));
+				QuickToolCountText->SetText(FText::FromString(TEXT("15")));
+				QuickToolCountText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.92f, 0.86f, 1.0f)));
+				QuickToolCountText->SetJustification(ETextJustify::Center);
+				QuickToolNameText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_ToolName"));
+				QuickToolNameText->SetText(FText::FromString(TEXT("KUNAI")));
+				QuickToolNameText->SetFont(FSlateFontInfo(QuickToolNameText->GetFont().FontObject, 8, TEXT("Bold")));
+				QuickToolNameText->SetColorAndOpacity(FSlateColor(FLinearColor(0.84f, 0.70f, 0.42f, 0.95f)));
+				QuickToolNameText->SetJustification(ETextJustify::Center);
+				ToolBox->AddChildToVerticalBox(QuickToolCountText);
+				ToolBox->AddChildToVerticalBox(QuickToolNameText);
+				SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Tol"), 56.0f, ToolBox, FLinearColor(0.05f, 0.05f, 0.058f, 0.88f)));
+
+				if (UCanvasPanelSlot* QSlot = RootCanvas->AddChildToCanvas(SlotsRow))
+				{
+					QSlot->SetAnchors(FAnchors(0.0f, 1.0f, 0.0f, 1.0f));
+					QSlot->SetAlignment(FVector2D(0.0f, 1.0f));
+					QSlot->SetPosition(FVector2D(28.0f, -26.0f));
+					QSlot->SetAutoSize(true);
+					QSlot->SetZOrder(2);
+				}
+
+				// Bottom-right Ash/Runes ornate pill + floating gain popup + minimal muted hint
+				UVerticalBox* RightStack = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_RightStack"));
+				AshGainPopupText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_AshPopup"));
+				AshGainPopupText->SetText(FText::GetEmpty());
+				AshGainPopupText->SetFont(FSlateFontInfo(AshGainPopupText->GetFont().FontObject, 11, TEXT("Bold")));
+				AshGainPopupText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.80f, 0.40f, 0.0f)));
+				AshGainPopupText->SetJustification(ETextJustify::Right);
+				RightStack->AddChildToVerticalBox(AshGainPopupText)->SetPadding(FMargin(0.0f, 0.0f, 2.0f, 4.0f));
+
+				UBorder* AshFrame = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_AshFrame"));
+				AshFrame->SetBrushColor(FLinearColor(0.76f, 0.60f, 0.30f, 0.85f));
+				AshFrame->SetPadding(FMargin(1.5f));
+				UBorder* AshBg = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_AshBg"));
+				AshBg->SetBrushColor(FLinearColor(0.045f, 0.040f, 0.038f, 0.90f));
+				AshBg->SetPadding(FMargin(14.0f, 5.0f));
+				AshCounterText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_AshCount"));
+				AshCounterText->SetText(FText::FromString(TEXT("ASH  0")));
+				AshCounterText->SetFont(FSlateFontInfo(AshCounterText->GetFont().FontObject, 12, TEXT("Bold")));
+				AshCounterText->SetColorAndOpacity(FSlateColor(FLinearColor(0.96f, 0.90f, 0.72f, 1.0f)));
+				AshCounterText->SetJustification(ETextJustify::Right);
+				AshBg->SetContent(AshCounterText);
+				AshFrame->SetContent(AshBg);
+				RightStack->AddChildToVerticalBox(AshFrame);
+
+				CompactHintText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_Hint"));
+				CompactHintText->SetText(FText::FromString(TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
+				CompactHintText->SetFont(FSlateFontInfo(CompactHintText->GetFont().FontObject, 9, TEXT("Regular")));
+				CompactHintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.80f, 0.76f, 0.70f, 0.68f)));
+				CompactHintText->SetJustification(ETextJustify::Right);
+				RightStack->AddChildToVerticalBox(CompactHintText)->SetPadding(FMargin(0.0f, 4.0f, 2.0f, 0.0f));
+
+				if (UCanvasPanelSlot* RSlot = RootCanvas->AddChildToCanvas(RightStack))
+				{
+					RSlot->SetAnchors(FAnchors(1.0f, 1.0f, 1.0f, 1.0f));
+					RSlot->SetAlignment(FVector2D(1.0f, 1.0f));
+					RSlot->SetPosition(FVector2D(-28.0f, -24.0f));
+					RSlot->SetAutoSize(true);
+					RSlot->SetZOrder(2);
+				}
+				bWeaponIconDirty = true;
 			}
 		}
 	}
@@ -315,9 +443,12 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		{
 			const bool bDeadFade = !PlayerPosture->IsAlive();
 			const bool bVictoryFade = VictoryBannerText && VictoryBannerText->GetVisibility() != ESlateVisibility::Collapsed;
-			const float TargetAlpha = bDeadFade ? 0.42f : (bVictoryFade ? 0.18f : 0.0f);
-			ScreenFadeAlpha = FMath::FInterpTo(ScreenFadeAlpha, TargetAlpha, InDeltaTime, 2.2f);
-			const FLinearColor Tint = bVictoryFade ? FLinearColor(0.28f, 0.22f, 0.06f, ScreenFadeAlpha) : FLinearColor(0.14f, 0.01f, 0.01f, ScreenFadeAlpha);
+			const float HpRatio = (PlayerPosture->MaxHealth > 0.0f) ? (PlayerPosture->GetHealth() / PlayerPosture->MaxHealth) : 1.0f;
+			const bool bLowHP = !bDeadFade && !bVictoryFade && HpRatio < 0.28f;
+			const float LowHpPulse = bLowHP ? (0.06f + 0.06f * (0.5f + 0.5f * FMath::Sin(static_cast<float>(Now) * 5.2f))) : 0.0f;
+			const float TargetAlpha = bDeadFade ? 0.42f : (bVictoryFade ? 0.18f : LowHpPulse);
+			ScreenFadeAlpha = FMath::FInterpTo(ScreenFadeAlpha, TargetAlpha, InDeltaTime, bLowHP ? 6.0f : 2.2f);
+			const FLinearColor Tint = bVictoryFade ? FLinearColor(0.28f, 0.22f, 0.06f, ScreenFadeAlpha) : FLinearColor(0.26f, 0.015f, 0.015f, ScreenFadeAlpha);
 			ScreenFadeOverlay->SetBrushColor(Tint);
 		}
 		if (PlayerPostureBar && PlayerPosture->MaxPosture > 0.0f)
@@ -339,31 +470,59 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				PlayerPostureBar->SetFillColorAndOpacity(BarCol);
 			}
 		}
+		if (QuickFlaskCountText)
+		{
+			QuickFlaskCountText->SetText(FText::AsNumber(PlayerPosture->GetRemainingGourdCharges()));
+		}
 		if (GourdCountText)
 		{
 			GourdCountText->SetText(FText::AsNumber(PlayerPosture->GetRemainingGourdCharges()));
 		}
 	}
 
+	if (ActiveWeaponIconImg)
+	{
+		const EPlayerWeaponType W = CachedPlayer->GetEquippedWeapon();
+		if (bWeaponIconDirty || W != LastShownWeapon)
+		{
+			LastShownWeapon = W;
+			bWeaponIconDirty = false;
+			UTexture2D* Tex = (W == EPlayerWeaponType::WarHammer) ? IconHammerTex.Get()
+				: ((W == EPlayerWeaponType::BattleAxe) ? IconAxeTex.Get() : IconSwordTex.Get());
+			if (Tex) { ActiveWeaponIconImg->SetBrushFromTexture(Tex, false); }
+		}
+	}
+	if (AshCounterText)
+	{
+		AshCounterText->SetText(FText::FromString(FString::Printf(TEXT("ASH  %d"), CachedPlayer->GetAshRunes())));
+	}
+	if (AshGainPopupText)
+	{
+		float Alpha = 0.0f;
+		const int32 Gain = CachedPlayer->GetRecentAshGain(Alpha);
+		if (Gain > 0)
+		{
+			AshGainPopupText->SetText(FText::FromString(FString::Printf(TEXT("+%d"), Gain)));
+			AshGainPopupText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.80f, 0.40f, Alpha)));
+		}
+		else
+		{
+			AshGainPopupText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.80f, 0.40f, 0.0f)));
+		}
+	}
+
 	if (const UProstheticComponent* Prosthetic = CachedPlayer->FindComponentByClass<UProstheticComponent>())
 	{
-		if (EmblemCountText)
+		const TCHAR* ToolName = TEXT("KUNAI");
+		switch (Prosthetic->ActiveProsthetic)
 		{
-			const TCHAR* ToolName = TEXT("SHURIKEN");
-			switch (Prosthetic->ActiveProsthetic)
-			{
-			case EProstheticType::ShinobiFirecracker:
-				ToolName = TEXT("FIRECRACKER");
-				break;
-			case EProstheticType::FlameVent:
-				ToolName = TEXT("FLAME VENT");
-				break;
-			default:
-				break;
-			}
-			const FString Label = FString::Printf(TEXT("%d  %s [X/Tab]"), Prosthetic->GetRemainingEmblems(), ToolName);
-			EmblemCountText->SetText(FText::FromString(Label));
+		case EProstheticType::ShinobiFirecracker: ToolName = TEXT("CRACKER"); break;
+		case EProstheticType::FlameVent:          ToolName = TEXT("FLAME"); break;
+		default: break;
 		}
+		if (QuickToolCountText) { QuickToolCountText->SetText(FText::AsNumber(Prosthetic->GetRemainingEmblems())); }
+		if (QuickToolNameText) { QuickToolNameText->SetText(FText::FromString(ToolName)); }
+		if (EmblemCountText) { EmblemCountText->SetText(FText::FromString(FString::Printf(TEXT("%d %s"), Prosthetic->GetRemainingEmblems(), ToolName))); }
 	}
 
 	if (ControlsLegendText)
@@ -508,7 +667,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			}
 			const FString ReticleStr = bBroken
 				? (bSekiroDeflect ? TEXT("[DEATHBLOW]") : TEXT("[CRITICAL]"))
-				: (bParryFlash ? TEXT("(PARRY)") : TEXT("(+)"));
+				: (bParryFlash ? TEXT("\u25C8") : TEXT("\u25C6"));
 			const FLinearColor ReticleCol = bBroken
 				? FLinearColor(0.98f, 0.14f, 0.12f, 1.0f)
 				: (bParryFlash ? FLinearColor(1.0f, 0.85f, 0.15f, 1.0f) : FLinearColor(0.98f, 0.98f, 0.98f, 0.95f));

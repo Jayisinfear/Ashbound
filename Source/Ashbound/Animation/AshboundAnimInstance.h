@@ -52,7 +52,29 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Animation|Combat")
 	FGameplayTagContainer ActiveCombatTags;
 
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	bool bEnableFootIK = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	float LeftFootEffectorZ = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	float RightFootEffectorZ = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	float PelvisOffsetZ = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	FRotator LeftFootRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	FRotator RightFootRot = FRotator::ZeroRotator;
+
 private:
+	void CacheOwnerReferences();
+	float BaseMeshRelZ = -96.0f;
+	bool bCapturedBaseMeshZ = false;
+	bool bIsBossOwner = false;
 	UPROPERTY(Transient)
 	TObjectPtr<ACharacter> CachedCharacter;
 

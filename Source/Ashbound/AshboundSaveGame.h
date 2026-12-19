@@ -26,6 +26,18 @@ public:
 	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")
 	bool bBossDefeated = false;
 
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progression")
+	int32 AshRunes = 0;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progression")
+	int32 VigorLevel = 1;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progression")
+	int32 EnduranceLevel = 1;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progression")
+	int32 StrengthLevel = 1;
+
 	UPROPERTY(BlueprintReadWrite, Category = "Save|Audio")
 	float MasterVolume = 1.0f;
 

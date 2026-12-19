@@ -2,6 +2,7 @@
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Engine/PointLight.h"
 #include "UObject/ConstructorHelpers.h"
 #include "AshboundCharacter.h"
 #include "Combat/CombatStateComponent.h"
@@ -13,7 +14,7 @@
 
 ASculptorsIdol::ASculptorsIdol()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
 
 	TriggerSphere = CreateDefaultSubobject<USphereComponent>(TEXT("TriggerSphere"));
 	TriggerSphere->InitSphereRadius(InteractionRadius);
@@ -67,6 +68,51 @@ ASculptorsIdol::ASculptorsIdol()
 	EmberLight->SetSoftSourceRadius(64.0f);
 	EmberLight->SetSpecularScale(0.24f);
 	EmberLight->SetCastShadows(false);
+}
+
+void ASculptorsIdol::BeginPlay()
+{
+	Super::BeginPlay();
+	CachedFlickerLights.Empty();
+	if (EmberLight)
+	{
+		CachedFlickerLights.Add({EmberLight, EmberLight->Intensity, 0.37f, 5.2f});
+	}
+	static TWeakObjectPtr<ASculptorsIdol> WorldLightOwner;
+	if (UWorld* World = GetWorld(); World && (!WorldLightOwner.IsValid() || WorldLightOwner->GetWorld() != World || WorldLightOwner.Get() == this))
+	{
+		WorldLightOwner = this;
+		TArray<AActor*> Lights;
+		UGameplayStatics::GetAllActorsOfClass(World, APointLight::StaticClass(), Lights);
+		int32 Idx = 0;
+		for (AActor* A : Lights)
+		{
+			if (const APointLight* PL = Cast<APointLight>(A))
+			{
+				if (UPointLightComponent* PLC = Cast<UPointLightComponent>(PL->GetLightComponent()))
+				{
+					CachedFlickerLights.Add({PLC, PLC->Intensity, Idx * 1.73f, 3.6f + (Idx % 5) * 0.55f});
+					++Idx;
+				}
+			}
+		}
+	}
+}
+
+void ASculptorsIdol::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	FlickerClock += DeltaSeconds;
+	for (const FFlickerLightEntry& E : CachedFlickerLights)
+	{
+		if (UPointLightComponent* PLC = E.Light.Get())
+		{
+			const float W1 = FMath::Sin(FlickerClock * E.Speed + E.Phase);
+			const float W2 = FMath::Sin(FlickerClock * (E.Speed * 2.31f) + E.Phase * 1.9f);
+			const float Pulse = 1.0f + 0.14f * W1 + 0.06f * W2;
+			PLC->SetIntensity(E.BaseIntensity * Pulse);
+		}
+	}
 }
 
 void ASculptorsIdol::RestAtIdol(AAshboundCharacter* PlayerChar)

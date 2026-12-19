@@ -20,6 +20,9 @@ class ASHBOUND_API ASculptorsIdol : public AActor
 public:
 	ASculptorsIdol();
 
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Idol")
 	float InteractionRadius = 260.0f;
 
@@ -31,6 +34,15 @@ public:
 	FORCEINLINE UStaticMeshComponent* GetIdolFlameMesh() const { return IdolFlameMesh; }
 
 private:
+	struct FFlickerLightEntry
+	{
+		TWeakObjectPtr<UPointLightComponent> Light;
+		float BaseIntensity = 2.0f;
+		float Phase = 0.0f;
+		float Speed = 4.0f;
+	};
+	TArray<FFlickerLightEntry> CachedFlickerLights;
+	float FlickerClock = 0.0f;
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<USphereComponent> TriggerSphere;
 

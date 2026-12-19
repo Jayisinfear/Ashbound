@@ -302,7 +302,7 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 								+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)[ SNew(STextBlock).Text(FText::FromString(TEXT("ARMAMENTS"))).Font(AshboundInvUI::Font(11, true)).ColorAndOpacity(AshboundInvUI::Gold) ]
 								+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)[ MakeWeaponCard(EPlayerWeaponType::Sword, TEXT("Greystone's Blade"), TEXT("Longsword  |  Fast & Balanced"), TEXT("DMG 0.85x | Stance 0.90x | SPD 1.00x | STA 1.00x")) ]
 								+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 8.0f)[ MakeWeaponCard(EPlayerWeaponType::WarHammer, TEXT("Iron War Hammer"), TEXT("Great Hammer  |  Heavy Native Slam Moveset"), TEXT("DMG 1.20x | Stance 1.45x | SPD 0.86x | STA 1.38x")) ]
-								+ SVerticalBox::Slot().AutoHeight()[ MakeWeaponCard(EPlayerWeaponType::BattleAxe, TEXT("Executioner's Axe"), TEXT("Battle Axe  |  High Cleave & Reach"), TEXT("DMG 1.05x | Stance 1.15x | SPD 0.90x | STA 1.20x")) ]
+								+ SVerticalBox::Slot().AutoHeight()[ MakeWeaponCard(EPlayerWeaponType::BattleAxe, TEXT("Executioner's Axe"), TEXT("Battle Axe  |  Unique Native Cleave Moveset"), TEXT("DMG 1.05x | Stance 1.15x | SPD 0.90x | STA 1.20x")) ]
 							]
 							+ SHorizontalBox::Slot().FillWidth(0.46f)
 							[

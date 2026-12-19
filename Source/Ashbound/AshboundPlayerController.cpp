@@ -138,9 +138,14 @@ void AAshboundPlayerController::LoadPlayerSave()
 		bBossDefeatedSaved = Save->bBossDefeated;
 		LoadedWeapon = Save->EquippedWeapon;
 		LoadedArmor = Save->EquippedArmor;
+		LoadedAshRunes = FMath::Max(0, Save->AshRunes);
+		LoadedVigorLevel = FMath::Clamp(Save->VigorLevel, 1, 99);
+		LoadedEnduranceLevel = FMath::Clamp(Save->EnduranceLevel, 1, 99);
+		LoadedStrengthLevel = FMath::Clamp(Save->StrengthLevel, 1, 99);
 		bSaveLoaded = true;
 		if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 		{
+			PlayerChar->ApplyStatLevels(LoadedVigorLevel, LoadedEnduranceLevel, LoadedStrengthLevel, LoadedAshRunes);
 			PlayerChar->EquipArmor(LoadedArmor, /*bPlayAudio=*/false);
 			PlayerChar->EquipWeapon(LoadedWeapon, /*bPlayAudio=*/false);
 		}
@@ -160,14 +165,26 @@ void AAshboundPlayerController::SavePlayerProgress()
 	{
 		Save->EquippedWeapon = PlayerChar->GetEquippedWeapon();
 		Save->EquippedArmor = PlayerChar->GetEquippedArmor();
+		Save->AshRunes = PlayerChar->GetAshRunes();
+		Save->VigorLevel = PlayerChar->GetVigorLevel();
+		Save->EnduranceLevel = PlayerChar->GetEnduranceLevel();
+		Save->StrengthLevel = PlayerChar->GetStrengthLevel();
 		LoadedWeapon = Save->EquippedWeapon;
 		LoadedArmor = Save->EquippedArmor;
+		LoadedAshRunes = Save->AshRunes;
+		LoadedVigorLevel = Save->VigorLevel;
+		LoadedEnduranceLevel = Save->EnduranceLevel;
+		LoadedStrengthLevel = Save->StrengthLevel;
 		bSaveLoaded = true;
 	}
 	else if (bSaveLoaded)
 	{
 		Save->EquippedWeapon = LoadedWeapon;
 		Save->EquippedArmor = LoadedArmor;
+		Save->AshRunes = LoadedAshRunes;
+		Save->VigorLevel = LoadedVigorLevel;
+		Save->EnduranceLevel = LoadedEnduranceLevel;
+		Save->StrengthLevel = LoadedStrengthLevel;
 	}
 	Save->bBossDefeated = bBossDefeatedSaved;
 	Save->MasterVolume = MasterVolume;
@@ -429,6 +446,10 @@ void AAshboundPlayerController::OpenGraceMenu(ASculptorsIdol* Idol)
 		return;
 	}
 	ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset);
+	if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
+	{
+		ActiveMenuWidget->BindPlayerForGrace(PlayerChar);
+	}
 	ActiveMenuWidget->SetMenuMode(EAshboundMenuMode::Grace);
 	if (!ActiveMenuWidget->IsInViewport())
 	{
@@ -516,6 +537,7 @@ void AAshboundPlayerController::OnPossess(APawn* InPawn)
 	{
 		if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(InPawn))
 		{
+			PlayerChar->ApplyStatLevels(LoadedVigorLevel, LoadedEnduranceLevel, LoadedStrengthLevel, LoadedAshRunes);
 			PlayerChar->EquipArmor(LoadedArmor, /*bPlayAudio=*/false);
 			PlayerChar->EquipWeapon(LoadedWeapon, /*bPlayAudio=*/false);
 		}

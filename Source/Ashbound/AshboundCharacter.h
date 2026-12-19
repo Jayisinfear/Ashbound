@@ -199,6 +199,34 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Inventory")
 	bool IsInventoryOpen() const { return bInventoryOpen; }
 
+	UFUNCTION(BlueprintCallable, Category = "Progression")
+	void AddAshRunes(int32 Amount);
+
+	UFUNCTION(BlueprintPure, Category = "Progression")
+	int32 GetAshRunes() const { return AshRunes; }
+
+	UFUNCTION(BlueprintPure, Category = "Progression")
+	int32 GetVigorLevel() const { return VigorLevel; }
+
+	UFUNCTION(BlueprintPure, Category = "Progression")
+	int32 GetEnduranceLevel() const { return EnduranceLevel; }
+
+	UFUNCTION(BlueprintPure, Category = "Progression")
+	int32 GetStrengthLevel() const { return StrengthLevel; }
+
+	UFUNCTION(BlueprintPure, Category = "Progression")
+	int32 GetCharacterLevel() const { return 1 + (VigorLevel - 1) + (EnduranceLevel - 1) + (StrengthLevel - 1); }
+
+	UFUNCTION(BlueprintPure, Category = "Progression")
+	int32 GetLevelUpCost() const { return 200 + (GetCharacterLevel() - 1) * 150; }
+
+	/** StatIdx: 0 = Vigor (+15 HP), 1 = Endurance (+12 Stam, +2.5/s regen), 2 = Strength (+5% DMG). */
+	UFUNCTION(BlueprintCallable, Category = "Progression")
+	bool TryLevelUpStat(int32 StatIdx);
+
+	void ApplyStatLevels(int32 InVigor, int32 InEndurance, int32 InStrength, int32 InAshRunes);
+	int32 GetRecentAshGain(float& OutRemainingAlpha) const;
+
 	FORCEINLINE UStaticMeshComponent* GetBattleAxeMeshComponent() const { return BattleAxeMeshComp; }
 
 	FORCEINLINE USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
@@ -246,7 +274,14 @@ private:
 	bool bInventoryOpen = false;
 	EPlayerArmorType EquippedArmor = EPlayerArmorType::KnightPlate;
 	float BaseMaxHealth = 120.0f;
+	float BaseMaxStamina = 100.0f;
 	float BaseStaminaRegen = 36.0f;
+	int32 AshRunes = 0;
+	int32 VigorLevel = 1;
+	int32 EnduranceLevel = 1;
+	int32 StrengthLevel = 1;
+	int32 RecentAshGainAmount = 0;
+	double RecentAshGainEndWorldTime = 0.0;
 	float FootstepTimer = 0.0f;
 	double HeavyChargeStartWorldTime = 0.0;
 	bool bRestoreCameraLagNextTick = false;
