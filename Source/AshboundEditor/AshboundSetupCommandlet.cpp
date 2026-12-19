@@ -105,8 +105,12 @@
 #include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionAbs.h"
+#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
+#include "Engine/TextureCube.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshDescription.h"
 #include "Misc/FileHelper.h"
@@ -349,6 +353,153 @@ namespace
 			Mat->TwoSided = false;
 		}
 		Mat->bUsedWithSkeletalMesh = true;
+		Mat->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Mat);
+		SavePackageAsset(Mat);
+		return Mat;
+	}
+
+	UMaterial* CreateTexturedWorldStoneMaterial(
+		const FString& DestFolder,
+		const FString& MatName,
+		const FString& PolyhavenSlug,
+		const FLinearColor& AlbedoTint,
+		float TileSizeCm,
+		float RoughMin,
+		float RoughMax,
+		float Metallic,
+		bool bVerticalWalls,
+		const FLinearColor& FallbackBase,
+		float FallbackRough,
+		const FLinearColor& FallbackSecondary)
+	{
+		const FString BasePath = FString::Printf(TEXT("/Game/Ashbound/Imported/Polyhaven/%s/T_%s_"), *PolyhavenSlug, *PolyhavenSlug);
+		UTexture2D* DiffTex = LoadOrNull<UTexture2D>(BasePath + TEXT("Diffuse_1k.T_") + PolyhavenSlug + TEXT("_Diffuse_1k"));
+		UTexture2D* NormTex = LoadOrNull<UTexture2D>(BasePath + TEXT("nor_gl_1k.T_") + PolyhavenSlug + TEXT("_nor_gl_1k"));
+		UTexture2D* RoughTex = LoadOrNull<UTexture2D>(BasePath + TEXT("Rough_1k.T_") + PolyhavenSlug + TEXT("_Rough_1k"));
+		if (!DiffTex || !NormTex || !RoughTex)
+		{
+			UE_LOG(LogAshboundSetup, Warning, TEXT("Polyhaven set %s incomplete for %s; using procedural fallback."), *PolyhavenSlug, *MatName);
+			return CreatePbrMaterial(DestFolder, MatName + TEXT("_Fallback"), FallbackBase, FallbackRough, Metallic, FLinearColor::Black, 1.0f, true, FallbackSecondary, 0.032f, RoughMax);
+		}
+
+		const FString PkgPath = DestFolder / MatName;
+		UPackage* Pkg = PreparePackage(PkgPath);
+		UMaterial* Mat = FindObject<UMaterial>(Pkg, *MatName);
+		if (!Mat)
+		{
+			Mat = NewObject<UMaterial>(Pkg, FName(*MatName), RF_Public | RF_Standalone);
+		}
+		UMaterialEditorOnlyData* EdData = Mat->GetEditorOnlyData();
+		if (!EdData)
+		{
+			return Mat;
+		}
+		EdData->ExpressionCollection.Expressions.Empty();
+		EdData->BaseColor.Expression = nullptr;
+		EdData->Roughness.Expression = nullptr;
+		EdData->Metallic.Expression = nullptr;
+		EdData->Normal.Expression = nullptr;
+		EdData->EmissiveColor.Expression = nullptr;
+		EdData->Opacity.Expression = nullptr;
+
+		auto* WorldPos = NewObject<UMaterialExpressionWorldPosition>(Mat);
+		Mat->GetExpressionCollection().AddExpression(WorldPos);
+
+		auto* ScaleConst = NewObject<UMaterialExpressionConstant>(Mat);
+		ScaleConst->R = (TileSizeCm > 1.0f) ? (1.0f / TileSizeCm) : (1.0f / 260.0f);
+		Mat->GetExpressionCollection().AddExpression(ScaleConst);
+
+		UMaterialExpression* UVSource = nullptr;
+		if (bVerticalWalls)
+		{
+			auto* MaskXZ = NewObject<UMaterialExpressionComponentMask>(Mat);
+			MaskXZ->R = 1; MaskXZ->G = 0; MaskXZ->B = 1; MaskXZ->A = 0;
+			MaskXZ->Input.Connect(0, WorldPos);
+			Mat->GetExpressionCollection().AddExpression(MaskXZ);
+
+			auto* MaskYZ = NewObject<UMaterialExpressionComponentMask>(Mat);
+			MaskYZ->R = 0; MaskYZ->G = 1; MaskYZ->B = 1; MaskYZ->A = 0;
+			MaskYZ->Input.Connect(0, WorldPos);
+			Mat->GetExpressionCollection().AddExpression(MaskYZ);
+
+			auto* NormWS = NewObject<UMaterialExpressionVertexNormalWS>(Mat);
+			Mat->GetExpressionCollection().AddExpression(NormWS);
+
+			auto* MaskNX = NewObject<UMaterialExpressionComponentMask>(Mat);
+			MaskNX->R = 1; MaskNX->G = 0; MaskNX->B = 0; MaskNX->A = 0;
+			MaskNX->Input.Connect(0, NormWS);
+			Mat->GetExpressionCollection().AddExpression(MaskNX);
+
+			auto* AbsNX = NewObject<UMaterialExpressionAbs>(Mat);
+			AbsNX->Input.Connect(0, MaskNX);
+			Mat->GetExpressionCollection().AddExpression(AbsNX);
+
+			auto* WallUVLerp = NewObject<UMaterialExpressionLinearInterpolate>(Mat);
+			WallUVLerp->A.Connect(0, MaskXZ);
+			WallUVLerp->B.Connect(0, MaskYZ);
+			WallUVLerp->Alpha.Connect(0, AbsNX);
+			Mat->GetExpressionCollection().AddExpression(WallUVLerp);
+			UVSource = WallUVLerp;
+		}
+		else
+		{
+			auto* MaskXY = NewObject<UMaterialExpressionComponentMask>(Mat);
+			MaskXY->R = 1; MaskXY->G = 1; MaskXY->B = 0; MaskXY->A = 0;
+			MaskXY->Input.Connect(0, WorldPos);
+			Mat->GetExpressionCollection().AddExpression(MaskXY);
+			UVSource = MaskXY;
+		}
+
+		auto* ScaledUV = NewObject<UMaterialExpressionMultiply>(Mat);
+		ScaledUV->A.Connect(0, UVSource);
+		ScaledUV->B.Connect(0, ScaleConst);
+		Mat->GetExpressionCollection().AddExpression(ScaledUV);
+
+		auto* DiffSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+		DiffSample->Texture = DiffTex;
+		DiffSample->SamplerType = SAMPLERTYPE_Color;
+		DiffSample->Coordinates.Connect(0, ScaledUV);
+		Mat->GetExpressionCollection().AddExpression(DiffSample);
+
+		auto* TintExpr = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+		TintExpr->Constant = AlbedoTint;
+		Mat->GetExpressionCollection().AddExpression(TintExpr);
+
+		auto* TintedColor = NewObject<UMaterialExpressionMultiply>(Mat);
+		TintedColor->A.Connect(0, DiffSample);
+		TintedColor->B.Connect(0, TintExpr);
+		Mat->GetExpressionCollection().AddExpression(TintedColor);
+		EdData->BaseColor.Connect(0, TintedColor);
+
+		auto* NormSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+		NormSample->Texture = NormTex;
+		NormSample->SamplerType = SAMPLERTYPE_Normal;
+		NormSample->Coordinates.Connect(0, ScaledUV);
+		Mat->GetExpressionCollection().AddExpression(NormSample);
+		EdData->Normal.Connect(0, NormSample);
+
+		auto* RoughSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+		RoughSample->Texture = RoughTex;
+		RoughSample->SamplerType = SAMPLERTYPE_LinearGrayscale;
+		RoughSample->Coordinates.Connect(0, ScaledUV);
+		Mat->GetExpressionCollection().AddExpression(RoughSample);
+
+		auto* RoughLerp = NewObject<UMaterialExpressionLinearInterpolate>(Mat);
+		RoughLerp->ConstA = RoughMin;
+		RoughLerp->ConstB = RoughMax;
+		RoughLerp->Alpha.Connect(0, RoughSample);
+		Mat->GetExpressionCollection().AddExpression(RoughLerp);
+		EdData->Roughness.Connect(0, RoughLerp);
+
+		auto* MetExpr = NewObject<UMaterialExpressionConstant>(Mat);
+		MetExpr->R = Metallic;
+		Mat->GetExpressionCollection().AddExpression(MetExpr);
+		EdData->Metallic.Connect(0, MetExpr);
+
+		Mat->BlendMode = BLEND_Opaque;
+		Mat->SetShadingModel(MSM_DefaultLit);
+		Mat->TwoSided = false;
 		Mat->PostEditChange();
 		FAssetRegistryModule::AssetCreated(Mat);
 		SavePackageAsset(Mat);
@@ -3384,10 +3535,10 @@ namespace
 			ChamferCubeMesh = CubeMesh;
 		}
 
-		UMaterial* FloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StoneFloor"), FLinearColor(0.035f, 0.040f, 0.055f), 0.36f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.075f, 0.082f, 0.098f), 0.028f, 0.72f);
-		UMaterial* PathStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StonePath"), FLinearColor(0.075f, 0.078f, 0.088f), 0.38f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.135f, 0.132f, 0.140f), 0.042f, 0.70f);
-		UMaterial* BossFloorMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossSanctumFloor"), FLinearColor(0.025f, 0.028f, 0.040f), 0.28f, 0.14f, FLinearColor::Black, 1.0f, true, FLinearColor(0.060f, 0.065f, 0.082f), 0.032f, 0.58f);
-		UMaterial* WallMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleWall"), FLinearColor(0.12f, 0.115f, 0.11f), 0.76f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.065f, 0.072f, 0.068f), 0.045f, 0.94f);
+		UMaterial* FloorMat = CreateTexturedWorldStoneMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StoneFloor"), TEXT("mossy_cobblestone"), FLinearColor(0.32f, 0.35f, 0.42f), 260.0f, 0.28f, 0.78f, 0.06f, false, FLinearColor(0.035f, 0.040f, 0.055f), 0.36f, FLinearColor(0.075f, 0.082f, 0.098f));
+		UMaterial* PathStoneMat = CreateTexturedWorldStoneMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_StonePath"), TEXT("cobblestone_floor_04"), FLinearColor(0.46f, 0.45f, 0.48f), 220.0f, 0.30f, 0.74f, 0.08f, false, FLinearColor(0.075f, 0.078f, 0.088f), 0.38f, FLinearColor(0.135f, 0.132f, 0.140f));
+		UMaterial* BossFloorMat = CreateTexturedWorldStoneMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossSanctumFloor"), TEXT("medieval_blocks_03"), FLinearColor(0.24f, 0.26f, 0.34f), 280.0f, 0.22f, 0.62f, 0.12f, false, FLinearColor(0.025f, 0.028f, 0.040f), 0.28f, FLinearColor(0.060f, 0.065f, 0.082f));
+		UMaterial* WallMat = CreateTexturedWorldStoneMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_TempleWall"), TEXT("dark_brick_wall"), FLinearColor(0.50f, 0.46f, 0.44f), 240.0f, 0.62f, 0.94f, 0.04f, true, FLinearColor(0.12f, 0.115f, 0.11f), 0.76f, FLinearColor(0.065f, 0.072f, 0.068f));
 		UMaterial* DarkTimberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_DarkTimber"), FLinearColor(0.055f, 0.035f, 0.025f), 0.70f, 0.04f, FLinearColor::Black, 1.0f, true, FLinearColor(0.10f, 0.065f, 0.042f), 0.055f, 0.90f);
 		UMaterial* RoofSlateMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_RoofSlate"), FLinearColor(0.025f, 0.030f, 0.045f), 0.52f, 0.10f, FLinearColor::Black, 1.0f, true, FLinearColor(0.055f, 0.062f, 0.085f), 0.04f, 0.78f);
 		UMaterial* ToriiMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_ToriiCrimson"), FLinearColor(0.38f, 0.03f, 0.022f), 0.36f, 0.08f, FLinearColor::Black, 1.0f, true, FLinearColor(0.20f, 0.02f, 0.015f), 0.04f, 0.58f);
@@ -3396,7 +3547,7 @@ namespace
 		UMaterial* PineFoliageMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_PineFoliage"), FLinearColor(0.012f, 0.028f, 0.018f), 0.86f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.025f, 0.048f, 0.028f), 0.08f, 0.96f);
 		UMaterial* MapleFoliageMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_MapleFoliage"), FLinearColor(0.14f, 0.015f, 0.012f), 0.84f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.30f, 0.042f, 0.015f), 0.09f, 0.96f);
 		UMaterial* MountainMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_MountainRidge"), FLinearColor(0.018f, 0.022f, 0.042f), 0.92f, 0.0f, FLinearColor::Black, 1.0f, true, FLinearColor(0.042f, 0.044f, 0.072f), 0.005f, 0.98f);
-		UMaterial* IdolStoneMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolStone"), FLinearColor(0.09f, 0.095f, 0.11f), 0.56f, 0.12f, FLinearColor::Black, 1.0f, true, FLinearColor(0.15f, 0.155f, 0.175f), 0.06f, 0.82f);
+		UMaterial* IdolStoneMat = CreateTexturedWorldStoneMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolStone"), TEXT("stone_wall_04"), FLinearColor(0.42f, 0.43f, 0.50f), 140.0f, 0.44f, 0.84f, 0.10f, true, FLinearColor(0.09f, 0.095f, 0.11f), 0.56f, FLinearColor(0.15f, 0.155f, 0.175f));
 		UMaterial* IdolEmberMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_IdolEmber"), FLinearColor(1.0f, 0.48f, 0.10f), 0.2f, 0.0f, FLinearColor(4.5f, 1.5f, 0.22f));
 		UMaterial* LanternGlowMat = CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_LanternGlow"), FLinearColor(1.0f, 0.60f, 0.20f), 0.2f, 0.0f, FLinearColor(3.4f, 1.45f, 0.28f));
 		CreatePbrMaterial(TEXT("/Game/Ashbound/Materials"), TEXT("M_BossFogWall"), FLinearColor(0.55f, 0.62f, 0.72f), 0.3f, 0.0f, FLinearColor(0.32f, 0.42f, 0.60f), 0.48f);
@@ -3434,8 +3585,14 @@ namespace
 		}
 		if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 1200), FRotator::ZeroRotator))
 		{
-			Sky->GetLightComponent()->SetIntensity(1.85f);
-			Sky->GetLightComponent()->SetLightColor(FColor(102, 136, 232));
+			if (UTextureCube* NightHDRI = LoadOrNull<UTextureCube>(TEXT("/Game/Ashbound/Imported/Polyhaven/HDRI/TC_Kloppenheim_2k.TC_Kloppenheim_2k")))
+			{
+				Sky->GetLightComponent()->SourceType = ESkyLightSourceType::SLS_SpecifiedCubemap;
+				Sky->GetLightComponent()->SetCubemap(NightHDRI);
+			}
+			Sky->GetLightComponent()->SetIntensity(1.65f);
+			Sky->GetLightComponent()->SetLightColor(FColor(122, 152, 232));
+			Sky->GetLightComponent()->RecaptureSky();
 		}
 		World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
 		if (AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 240), FRotator::ZeroRotator))
@@ -4138,20 +4295,48 @@ int32 UAshboundSetupCommandlet::Main(const FString& Params)
 			CreatedMontages.Add(TEXT("AM_Player_Light_4"), M);
 			CsvTimingOverrides.Add(TEXT("Player_Light_4"), FVector4(1.00f, 0.267f, 0.20f, 0.23f));
 		}
-		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_SprintSlash"), TEXT("SprintSlash"), TEXT("Player_SprintSlash"), 1.20f, 0.444f, 0.30f, 0.38f, true, true, false, false, LoadGSAnim(TEXT("Attack_PrimaryA"))))
+		UAnimSequence* MixamoSlideAttack = LoadOrNull<UAnimSequence>(TEXT("/Game/Ashbound/Animations/Greystone/Mixamo/GS_AS_MX_GS_SlideAttack.GS_AS_MX_GS_SlideAttack"));
+		UAnimSequence* MixamoHighSpin = LoadOrNull<UAnimSequence>(TEXT("/Game/Ashbound/Animations/Greystone/Mixamo/GS_AS_MX_GS_HighSpinAttack.GS_AS_MX_GS_HighSpinAttack"));
+		UAnimSequence* MixamoJumpAttack = LoadOrNull<UAnimSequence>(TEXT("/Game/Ashbound/Animations/Greystone/Mixamo/GS_AS_MX_GS_JumpAttack.GS_AS_MX_GS_JumpAttack"));
+
+		if (UAnimMontage* M = BuildGSMontage(
+			TEXT("AM_GS_SprintSlash"), TEXT("SprintSlash"), TEXT("Player_SprintSlash"),
+			MixamoSlideAttack ? 1.55f : 1.20f,
+			MixamoSlideAttack ? 1.400f : 0.444f,
+			MixamoSlideAttack ? 0.90f : 0.30f,
+			MixamoSlideAttack ? 1.15f : 0.38f,
+			true, true, false, false,
+			MixamoSlideAttack ? MixamoSlideAttack : LoadGSAnim(TEXT("Attack_PrimaryA"))))
 		{
 			CreatedMontages.Add(TEXT("AM_Player_SprintSlash"), M);
-			CsvTimingOverrides.Add(TEXT("Player_SprintSlash"), FVector4(1.20f, 0.444f, 0.30f, 0.38f));
+			CsvTimingOverrides.Add(TEXT("Player_SprintSlash"),
+				MixamoSlideAttack ? FVector4(1.55f, 1.400f, 0.90f, 1.15f) : FVector4(1.20f, 0.444f, 0.30f, 0.38f));
 		}
-		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_Whirlwind"), TEXT("Whirlwind"), TEXT("Player_CombatArt_Whirlwind"), 1.05f, 0.591f, 0.42f, 0.52f, true, false, false, false, LoadGSAnim(TEXT("Ability_E"))))
+		if (UAnimMontage* M = BuildGSMontage(
+			TEXT("AM_GS_Whirlwind"), TEXT("Whirlwind"), TEXT("Player_CombatArt_Whirlwind"),
+			MixamoHighSpin ? 1.15f : 1.05f,
+			MixamoHighSpin ? 0.422f : 0.591f,
+			MixamoHighSpin ? 0.30f : 0.42f,
+			MixamoHighSpin ? 0.36f : 0.52f,
+			true, false, false, false,
+			MixamoHighSpin ? MixamoHighSpin : LoadGSAnim(TEXT("Ability_E"))))
 		{
 			CreatedMontages.Add(TEXT("AM_Player_Whirlwind"), M);
-			CsvTimingOverrides.Add(TEXT("Player_CombatArt_Whirlwind"), FVector4(1.05f, 0.591f, 0.42f, 0.52f));
+			CsvTimingOverrides.Add(TEXT("Player_CombatArt_Whirlwind"),
+				MixamoHighSpin ? FVector4(1.15f, 0.422f, 0.30f, 0.36f) : FVector4(1.05f, 0.591f, 0.42f, 0.52f));
 		}
-		if (UAnimMontage* M = BuildGSMontage(TEXT("AM_GS_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"), 1.25f, 0.684f, 0.48f, 0.60f, true, true, false, false, LoadGSAnim(TEXT("Attack_PrimaryC"))))
+		if (UAnimMontage* M = BuildGSMontage(
+			TEXT("AM_GS_ChargedThrust"), TEXT("Thrust"), TEXT("Player_ChargedThrust"),
+			MixamoJumpAttack ? 1.45f : 1.25f,
+			MixamoJumpAttack ? 1.184f : 0.684f,
+			MixamoJumpAttack ? 0.78f : 0.48f,
+			MixamoJumpAttack ? 0.98f : 0.60f,
+			true, true, false, false,
+			MixamoJumpAttack ? MixamoJumpAttack : LoadGSAnim(TEXT("Attack_PrimaryC"))))
 		{
 			CreatedMontages.Add(TEXT("AM_Player_ChargedThrust"), M);
-			CsvTimingOverrides.Add(TEXT("Player_ChargedThrust"), FVector4(1.25f, 0.684f, 0.48f, 0.60f));
+			CsvTimingOverrides.Add(TEXT("Player_ChargedThrust"),
+				MixamoJumpAttack ? FVector4(1.45f, 1.184f, 0.78f, 0.98f) : FVector4(1.25f, 0.684f, 0.48f, 0.60f));
 		}
 		UAnimMontage* GSJumpKick = BuildGSMontage(TEXT("AM_GS_JumpKick"), TEXT("JumpKick"), TEXT("Player_JumpKick"), 1.05f, 0.284f, 0.18f, 0.24f, true, false, false, false, LoadGSAnim(TEXT("Jump_Melee")));
 		if (GSJumpKick)

@@ -3,9 +3,9 @@ Player_Light_1,Player_Light_1,"/Game/Ashbound/Animations/Montages/Greystone/AM_G
 Player_Light_2,Player_Light_2,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Light_2.AM_GS_Light_2",Combo2,0.92,0.160,0.120,0.140,130,20,18,0,24,30,260,185,0.052,None,True,True,True,False
 Player_Light_3,Player_Light_3,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Light_3.AM_GS_Light_3",Combo3,0.92,0.180,0.130,0.150,145,24,22,0,26,34,290,210,0.058,None,True,True,True,False
 Player_Light_4,Player_Light_4,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Light_4.AM_GS_Light_4",Combo4,1.00,0.267,0.200,0.230,165,32,30,0,34,38,360,260,0.072,None,True,True,True,False
-Player_SprintSlash,Player_SprintSlash,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_SprintSlash.AM_GS_SprintSlash",SprintSlash,1.20,0.444,0.300,0.380,270,26,24,4,28,34,300,240,0.062,None,True,True,True,False
-Player_CombatArt_Whirlwind,Player_CombatArt_Whirlwind,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Whirlwind.AM_GS_Whirlwind",Whirlwind,1.05,0.591,0.420,0.520,190,36,44,10,48,30,380,320,0.078,None,True,True,True,True
-Player_ChargedThrust,Player_ChargedThrust,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_ChargedThrust.AM_GS_ChargedThrust",Thrust,1.25,0.684,0.480,0.600,225,42,36,8,40,42,400,320,0.078,None,True,True,True,False
+Player_SprintSlash,Player_SprintSlash,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_SprintSlash.AM_GS_SprintSlash",SprintSlash,1.55,1.400,0.900,1.150,270,26,24,4,28,34,300,240,0.062,None,True,True,True,False
+Player_CombatArt_Whirlwind,Player_CombatArt_Whirlwind,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Whirlwind.AM_GS_Whirlwind",Whirlwind,1.15,0.422,0.300,0.360,190,36,44,10,48,30,380,320,0.078,None,True,True,True,True
+Player_ChargedThrust,Player_ChargedThrust,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_ChargedThrust.AM_GS_ChargedThrust",Thrust,1.45,1.184,0.780,0.980,225,42,36,8,40,42,400,320,0.078,None,True,True,True,False
 Player_JumpKick,Player_JumpKick,"/Game/Ashbound/Animations/Montages/Greystone/AM_GS_JumpKick.AM_GS_JumpKick",JumpKick,1.05,0.284,0.180,0.240,95,14,55,0,30,30,250,240,0.072,None,True,True,True,False
 Enemy_Slash_1,Enemy_Slash_1,"/Game/Ashbound/Animations/Montages/Kwang/AM_KW_Slash_1.AM_KW_Slash_1",Slash1,0.85,0.222,0.160,0.190,115,22,18,0,24,38,310,230,0.060,None,True,True,True,False
 Enemy_Slash_2,Enemy_Slash_2,"/Game/Ashbound/Animations/Montages/Kwang/AM_KW_Slash_2.AM_KW_Slash_2",Slash2,0.85,0.204,0.150,0.180,125,24,20,0,26,40,330,240,0.060,None,True,True,True,False
