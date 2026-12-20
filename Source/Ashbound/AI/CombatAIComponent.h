@@ -55,6 +55,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "AI|State")
 	int32 GetCurrentPhase() const { return CurrentPhase; }
 
+	UFUNCTION(BlueprintPure, Category = "AI|State")
+	bool HasEncounterStarted() const { return bEncounterActivated; }
+
 	UFUNCTION(BlueprintCallable, Category = "AI|State")
 	void SetPhase(int32 NewPhase) { CurrentPhase = FMath::Max(1, NewPhase); }
 

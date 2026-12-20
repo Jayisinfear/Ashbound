@@ -1,4 +1,5 @@
 #include "World/SculptorsIdol.h"
+#include "World/AshboundWorldSubsystem.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
@@ -70,16 +71,24 @@ ASculptorsIdol::ASculptorsIdol()
 	EmberLight->SetCastShadows(false);
 }
 
+namespace
+{
+	TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<ASculptorsIdol>> GWorldLightOwners;
+}
+
 void ASculptorsIdol::BeginPlay()
 {
 	Super::BeginPlay();
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->RegisterIdol(this);
+	}
 	CachedFlickerLights.Empty();
 	if (EmberLight)
 	{
 		CachedFlickerLights.Add({EmberLight, EmberLight->Intensity, 0.37f, 5.2f});
 	}
-	static TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<ASculptorsIdol>> WorldLightOwners;
-	for (auto It = WorldLightOwners.CreateIterator(); It; ++It)
+	for (auto It = GWorldLightOwners.CreateIterator(); It; ++It)
 	{
 		if (!It.Key().IsValid() || !It.Value().IsValid() || It.Value()->IsActorBeingDestroyed())
 		{
@@ -88,7 +97,7 @@ void ASculptorsIdol::BeginPlay()
 	}
 	if (UWorld* World = GetWorld())
 	{
-		TWeakObjectPtr<ASculptorsIdol>& WorldOwner = WorldLightOwners.FindOrAdd(World);
+		TWeakObjectPtr<ASculptorsIdol>& WorldOwner = GWorldLightOwners.FindOrAdd(World);
 		ASculptorsIdol* ExistingOwner = WorldOwner.Get();
 		if (!ExistingOwner || ExistingOwner->IsActorBeingDestroyed())
 		{
@@ -114,6 +123,30 @@ void ASculptorsIdol::BeginPlay()
 			}
 		}
 	}
+}
+
+void ASculptorsIdol::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// Restore original point-light intensities and release world flicker ownership cleanly.
+	for (const FFlickerLightEntry& E : CachedFlickerLights)
+	{
+		if (UPointLightComponent* PLC = E.Light.Get())
+		{
+			PLC->SetIntensity(E.BaseIntensity);
+		}
+	}
+	if (UWorld* World = GetWorld())
+	{
+		if (TWeakObjectPtr<ASculptorsIdol>* Found = GWorldLightOwners.Find(World); Found && Found->Get() == this)
+		{
+			GWorldLightOwners.Remove(World);
+		}
+	}
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->UnregisterIdol(this);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void ASculptorsIdol::Tick(float DeltaSeconds)

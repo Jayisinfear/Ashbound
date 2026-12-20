@@ -6,6 +6,7 @@
 #include "GrappleComponent.generated.h"
 
 class AGrapplePoint;
+class ACharacter;
 
 /**
  * Phase 6 Stretch Component: Scans visible AGrapplePoint actors and zips the shinobi across an arc.

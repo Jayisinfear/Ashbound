@@ -5,6 +5,9 @@
 #include "AshboundCharacter.h"
 #include "AshboundSaveGame.h"
 #include "World/SculptorsIdol.h"
+#include "World/BossArenaGate.h"
+#include "World/AshboundWorldSubsystem.h"
+#include "AI/AshboundBossCharacter.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Components/AudioComponent.h"
@@ -49,6 +52,8 @@ void AAshboundPlayerController::BeginPlay()
 				ActiveMenuWidget->OnPlayOrResume.BindUObject(this, &AAshboundPlayerController::CloseMenu);
 				ActiveMenuWidget->OnOpenInventory.BindUObject(this, &AAshboundPlayerController::HandleMenuOpenInventory);
 				ActiveMenuWidget->OnRestAtGrace.BindUObject(this, &AAshboundPlayerController::HandleMenuRestAtGrace);
+				ActiveMenuWidget->OnRematchBoss.BindUObject(this, &AAshboundPlayerController::RematchBoss);
+				ActiveMenuWidget->OnNewGame.BindUObject(this, &AAshboundPlayerController::StartNewGame);
 				ActiveMenuWidget->OnSaveGame.BindUObject(this, &AAshboundPlayerController::SavePlayerProgress);
 				ActiveMenuWidget->OnQuitGame.BindUObject(this, &AAshboundPlayerController::HandleMenuQuit);
 				ActiveMenuWidget->OnAudioChanged.BindUObject(this, &AAshboundPlayerController::ApplyAudioSettings);
@@ -58,6 +63,7 @@ void AAshboundPlayerController::BeginPlay()
 		if (ActiveMenuWidget)
 		{
 			ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset);
+			ActiveMenuWidget->SetBossDefeatedFlag(bBossDefeatedSaved);
 			ActiveMenuWidget->SetMenuMode(EAshboundMenuMode::Title);
 			ActiveMenuWidget->AddToViewport(30);
 			ActiveMenuWidget->SetVisibility(ESlateVisibility::Visible);
@@ -87,6 +93,13 @@ void AAshboundPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason
 	{
 		GetWorld()->GetTimerManager().ClearTimer(CrowAmbTimerHandle);
 	}
+	if (AmbWindComp) { AmbWindComp->Stop(); AmbWindComp->DestroyComponent(); AmbWindComp = nullptr; }
+	if (AmbFireComp) { AmbFireComp->Stop(); AmbFireComp->DestroyComponent(); AmbFireComp = nullptr; }
+	if (BossMusicBaseComp) { BossMusicBaseComp->Stop(); BossMusicBaseComp->DestroyComponent(); BossMusicBaseComp = nullptr; }
+	if (BossMusicPercComp) { BossMusicPercComp->Stop(); BossMusicPercComp->DestroyComponent(); BossMusicPercComp = nullptr; }
+	if (ActiveMenuWidget) { ActiveMenuWidget->RemoveFromParent(); }
+	if (ActiveInventoryWidget) { ActiveInventoryWidget->RemoveFromParent(); }
+	SetPause(false);
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -136,13 +149,16 @@ void AAshboundPlayerController::LoadPlayerSave()
 		MusicVolume = FMath::Clamp(Save->MusicVolume, 0.0f, 1.0f);
 		GraphicsPreset = FMath::Clamp(Save->GraphicsPreset, 0, 2);
 		bBossDefeatedSaved = Save->bBossDefeated;
-		LoadedWeapon = Save->EquippedWeapon;
-		LoadedArmor = Save->EquippedArmor;
+		const uint8 RawWeapon = static_cast<uint8>(Save->EquippedWeapon);
+		const uint8 RawArmor = static_cast<uint8>(Save->EquippedArmor);
+		LoadedWeapon = (RawWeapon <= static_cast<uint8>(EPlayerWeaponType::BattleAxe)) ? Save->EquippedWeapon : EPlayerWeaponType::Sword;
+		LoadedArmor = (RawArmor <= static_cast<uint8>(EPlayerArmorType::WhiteTiger)) ? Save->EquippedArmor : EPlayerArmorType::KnightPlate;
 		LoadedAshRunes = FMath::Max(0, Save->AshRunes);
 		LoadedVigorLevel = FMath::Clamp(Save->VigorLevel, 1, 99);
 		LoadedEnduranceLevel = FMath::Clamp(Save->EnduranceLevel, 1, 99);
 		LoadedStrengthLevel = FMath::Clamp(Save->StrengthLevel, 1, 99);
 		bSaveLoaded = true;
+		bSuppressSave = true;
 		if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 		{
 			PlayerChar->ApplyStatLevels(LoadedVigorLevel, LoadedEnduranceLevel, LoadedStrengthLevel, LoadedAshRunes);
@@ -151,11 +167,16 @@ void AAshboundPlayerController::LoadPlayerSave()
 		}
 		ApplyAudioSettings(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume);
 		ApplyGraphicsPreset(GraphicsPreset);
+		bSuppressSave = false;
 	}
 }
 
 void AAshboundPlayerController::SavePlayerProgress()
 {
+	if (bSuppressSave)
+	{
+		return;
+	}
 	UAshboundSaveGame* Save = Cast<UAshboundSaveGame>(UGameplayStatics::CreateSaveGameObject(UAshboundSaveGame::StaticClass()));
 	if (!Save)
 	{
@@ -169,8 +190,10 @@ void AAshboundPlayerController::SavePlayerProgress()
 		Save->VigorLevel = PlayerChar->GetVigorLevel();
 		Save->EnduranceLevel = PlayerChar->GetEnduranceLevel();
 		Save->StrengthLevel = PlayerChar->GetStrengthLevel();
-		LoadedWeapon = Save->EquippedWeapon;
-		LoadedArmor = Save->EquippedArmor;
+		const uint8 RawWeapon = static_cast<uint8>(Save->EquippedWeapon);
+		const uint8 RawArmor = static_cast<uint8>(Save->EquippedArmor);
+		LoadedWeapon = (RawWeapon <= static_cast<uint8>(EPlayerWeaponType::BattleAxe)) ? Save->EquippedWeapon : EPlayerWeaponType::Sword;
+		LoadedArmor = (RawArmor <= static_cast<uint8>(EPlayerArmorType::WhiteTiger)) ? Save->EquippedArmor : EPlayerArmorType::KnightPlate;
 		LoadedAshRunes = Save->AshRunes;
 		LoadedVigorLevel = Save->VigorLevel;
 		LoadedEnduranceLevel = Save->EnduranceLevel;
@@ -186,19 +209,89 @@ void AAshboundPlayerController::SavePlayerProgress()
 		Save->EnduranceLevel = LoadedEnduranceLevel;
 		Save->StrengthLevel = LoadedStrengthLevel;
 	}
+	const uint8 RawWeapon = static_cast<uint8>(Save->EquippedWeapon);
+	const uint8 RawArmor = static_cast<uint8>(Save->EquippedArmor);
+	Save->EquippedWeapon = (RawWeapon <= static_cast<uint8>(EPlayerWeaponType::BattleAxe)) ? Save->EquippedWeapon : EPlayerWeaponType::Sword;
+	Save->EquippedArmor = (RawArmor <= static_cast<uint8>(EPlayerArmorType::WhiteTiger)) ? Save->EquippedArmor : EPlayerArmorType::KnightPlate;
+	LoadedWeapon = Save->EquippedWeapon;
+	LoadedArmor = Save->EquippedArmor;
 	Save->bBossDefeated = bBossDefeatedSaved;
 	Save->MasterVolume = MasterVolume;
 	Save->SFXVolume = SFXVolume;
 	Save->AmbienceVolume = AmbienceVolume;
 	Save->MusicVolume = MusicVolume;
 	Save->GraphicsPreset = GraphicsPreset;
-	UGameplayStatics::SaveGameToSlot(Save, UAshboundSaveGame::DefaultSlotName, UAshboundSaveGame::DefaultUserIndex);
+	if (!UGameplayStatics::SaveGameToSlot(Save, UAshboundSaveGame::DefaultSlotName, UAshboundSaveGame::DefaultUserIndex))
+	{
+		UE_LOG(LogAshbound, Warning, TEXT("[Ashbound] SaveGameToSlot failed for slot '%s'"), UAshboundSaveGame::DefaultSlotName);
+	}
 }
 
 void AAshboundPlayerController::MarkBossDefeatedAndSave()
 {
 	bBossDefeatedSaved = true;
+	if (ActiveMenuWidget)
+	{
+		ActiveMenuWidget->SetBossDefeatedFlag(true);
+	}
 	SavePlayerProgress();
+}
+
+void AAshboundPlayerController::RematchBoss()
+{
+	bBossDefeatedSaved = false;
+	if (ActiveMenuWidget)
+	{
+		ActiveMenuWidget->SetBossDefeatedFlag(false);
+	}
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		if (ABossArenaGate* Gate = Reg->GetArenaGate())
+		{
+			IResettableCombatActor::Execute_ResetCombatActor(Gate);
+			if (AAshboundBossCharacter* Boss = Gate->LinkedBoss.Get())
+			{
+				IResettableCombatActor::Execute_ResetCombatActor(Boss);
+			}
+		}
+	}
+	StopBossMusic();
+	SavePlayerProgress();
+	CloseMenu();
+}
+
+void AAshboundPlayerController::StartNewGame()
+{
+	bBossDefeatedSaved = false;
+	LoadedWeapon = EPlayerWeaponType::Sword;
+	LoadedArmor = EPlayerArmorType::KnightPlate;
+	LoadedAshRunes = 0;
+	LoadedVigorLevel = 1;
+	LoadedEnduranceLevel = 1;
+	LoadedStrengthLevel = 1;
+	bSaveLoaded = true;
+	if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
+	{
+		PlayerChar->ApplyStatLevels(1, 1, 1, 0);
+		PlayerChar->EquipArmor(EPlayerArmorType::KnightPlate, false);
+		PlayerChar->EquipWeapon(EPlayerWeaponType::Sword, false);
+		if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+		{
+			TArray<ASculptorsIdol*> Idols;
+			Reg->GetRegisteredIdols(Idols);
+			if (Idols.Num() > 0 && IsValid(Idols[0]))
+			{
+				Idols[0]->RestAtIdol(PlayerChar);
+			}
+		}
+	}
+	if (ActiveMenuWidget)
+	{
+		ActiveMenuWidget->SetBossDefeatedFlag(false);
+	}
+	StopBossMusic();
+	SavePlayerProgress();
+	CloseMenu();
 }
 
 void AAshboundPlayerController::ApplyAudioSettings(float InMaster, float InSFX, float InAmb, float InMusic)
@@ -241,10 +334,10 @@ void AAshboundPlayerController::ApplyGraphicsPreset(int32 PresetIndex)
 	if (UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr)
 	{
 		Settings->SetShadowQuality(Q);
-		Settings->SetGlobalIlluminationQuality(FMath::Min(Q + 1, 2));
-		Settings->SetReflectionQuality(FMath::Min(Q + 1, 2));
+		Settings->SetGlobalIlluminationQuality(Q);
+		Settings->SetReflectionQuality(Q);
 		Settings->SetVisualEffectQuality(Q);
-		Settings->SetPostProcessingQuality(FMath::Min(Q + 1, 2));
+		Settings->SetPostProcessingQuality(Q);
 		Settings->ApplyNonResolutionSettings();
 		Settings->SaveSettings();
 	}
@@ -267,15 +360,15 @@ void AAshboundPlayerController::StartAmbientAudio()
 	}
 	if (FB->AmbWindLoopSFX && !AmbWindComp)
 	{
-		AmbWindComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbWindLoopSFX, 0.32f * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, true, false);
+		AmbWindComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbWindLoopSFX, 0.32f * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, false, false);
 		if (AmbWindComp) { AmbWindComp->bIsUISound = true; AmbWindComp->FadeIn(1.5f, 0.32f * MasterVolume * AmbienceVolume); }
 	}
 	if (FB->AmbFireLoopSFX && !AmbFireComp)
 	{
-		AmbFireComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbFireLoopSFX, 0.24f * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, true, false);
+		AmbFireComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbFireLoopSFX, 0.24f * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, false, false);
 		if (AmbFireComp) { AmbFireComp->bIsUISound = true; AmbFireComp->FadeIn(1.5f, 0.24f * MasterVolume * AmbienceVolume); }
 	}
-	if (FB->AmbCrowsSFX)
+	if (FB->AmbCrowsSFX && !GetWorld()->GetTimerManager().IsTimerActive(CrowAmbTimerHandle))
 	{
 		GetWorld()->GetTimerManager().SetTimer(CrowAmbTimerHandle, this, &AAshboundPlayerController::PlayRandomCrowCall, 18.0f, true, 9.0f);
 	}
@@ -317,12 +410,12 @@ void AAshboundPlayerController::StartBossMusic()
 	}
 	if (FB->BossMusicLoopSFX)
 	{
-		BossMusicBaseComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicLoopSFX, 0.42f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, true, false);
+		BossMusicBaseComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicLoopSFX, 0.42f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
 		if (BossMusicBaseComp) { BossMusicBaseComp->bIsUISound = true; BossMusicBaseComp->FadeIn(1.2f, 0.42f * MasterVolume * MusicVolume); }
 	}
 	if (FB->BossMusicPercSFX)
 	{
-		BossMusicPercComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicPercSFX, 0.38f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, true, false);
+		BossMusicPercComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicPercSFX, 0.38f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
 		if (BossMusicPercComp) { BossMusicPercComp->bIsUISound = true; BossMusicPercComp->FadeIn(1.8f, 0.38f * MasterVolume * MusicVolume); }
 	}
 }
@@ -371,6 +464,11 @@ void AAshboundPlayerController::ApplyUIMode(UUserWidget* FocusWidget, bool bShow
 void AAshboundPlayerController::ToggleInventory()
 {
 	if (!IsLocalPlayerController())
+	{
+		return;
+	}
+	// Never bypass Title screen by pressing I.
+	if (bMenuVisible && ActiveMenuWidget && ActiveMenuWidget->GetCurrentMode() == EAshboundMenuMode::Title)
 	{
 		return;
 	}
@@ -446,6 +544,7 @@ void AAshboundPlayerController::OpenGraceMenu(ASculptorsIdol* Idol)
 		return;
 	}
 	ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset);
+	ActiveMenuWidget->SetBossDefeatedFlag(bBossDefeatedSaved);
 	if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 	{
 		ActiveMenuWidget->BindPlayerForGrace(PlayerChar);
@@ -473,6 +572,7 @@ void AAshboundPlayerController::OpenPauseMenu()
 		return;
 	}
 	ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset);
+	ActiveMenuWidget->SetBossDefeatedFlag(bBossDefeatedSaved);
 	ActiveMenuWidget->SetMenuMode(EAshboundMenuMode::Pause);
 	if (!ActiveMenuWidget->IsInViewport())
 	{
@@ -480,6 +580,7 @@ void AAshboundPlayerController::OpenPauseMenu()
 	}
 	ActiveMenuWidget->SetVisibility(ESlateVisibility::Visible);
 	bMenuVisible = true;
+	SetPause(true);
 	UpdatePlayerInputBlock();
 	ApplyUIMode(ActiveMenuWidget, true);
 	PlayUIToggleSound(true);
@@ -492,6 +593,7 @@ void AAshboundPlayerController::CloseMenu()
 		return;
 	}
 	bMenuVisible = false;
+	SetPause(false);
 	if (ActiveMenuWidget)
 	{
 		ActiveMenuWidget->SetVisibility(ESlateVisibility::Collapsed);
@@ -542,6 +644,10 @@ void AAshboundPlayerController::OnPossess(APawn* InPawn)
 			PlayerChar->EquipWeapon(LoadedWeapon, /*bPlayAudio=*/false);
 		}
 	}
+	if (IsLocalPlayerController())
+	{
+		StartAmbientAudio();
+	}
 }
 
 void AAshboundPlayerController::OnUnPossess()
@@ -557,8 +663,18 @@ void AAshboundPlayerController::HandleEscapePressed()
 	{
 		CloseInventory();
 	}
-	else if (bMenuVisible)
+	else if (bMenuVisible && ActiveMenuWidget)
 	{
+		// Keep Title screen open on Escape; return from Settings to previous menu instead of closing straight out.
+		if (ActiveMenuWidget->GetCurrentMode() == EAshboundMenuMode::Title)
+		{
+			return;
+		}
+		if (ActiveMenuWidget->GetCurrentMode() == EAshboundMenuMode::Settings)
+		{
+			ActiveMenuWidget->ReturnFromSettings();
+			return;
+		}
 		CloseMenu();
 	}
 	else

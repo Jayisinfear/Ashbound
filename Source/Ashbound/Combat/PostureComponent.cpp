@@ -1,5 +1,8 @@
 #include "Combat/PostureComponent.h"
 #include "Combat/AshboundCombatTypes.h"
+#include "Combat/CombatStateComponent.h"
+#include "Combat/CombatFeedbackDataAsset.h"
+#include "NiagaraFunctionLibrary.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/World.h"
 
@@ -25,16 +28,39 @@ void UPostureComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-	if (bBurning && GetWorld())
+	if (bBurning && !bIsDead && GetWorld())
 	{
 		if (BurnEndWorldTime <= 0.0)
 		{
 			BurnEndWorldTime = Now + 4.5;
+			NextBurnTickWorldTime = Now + 0.65;
 		}
 		else if (Now >= BurnEndWorldTime)
 		{
 			bBurning = false;
 			BurnEndWorldTime = 0.0;
+			NextBurnTickWorldTime = 0.0;
+		}
+		else if (Now >= NextBurnTickWorldTime)
+		{
+			NextBurnTickWorldTime = Now + 0.65;
+			ApplyHealthDamage(6.0f);
+			if (AActor* Owner = GetOwner())
+			{
+				if (const UCombatStateComponent* State = Owner->FindComponentByClass<UCombatStateComponent>())
+				{
+					if (State->FeedbackData)
+					{
+						UNiagaraSystem* BurnFX = State->FeedbackData->AshEmbersVFX
+							? State->FeedbackData->AshEmbersVFX.Get()
+							: State->FeedbackData->FlameVentVFX.Get();
+						if (BurnFX)
+						{
+							UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), BurnFX, Owner->GetActorLocation() + FVector(0.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.45f));
+						}
+					}
+				}
+			}
 		}
 	}
 	if (!FMath::IsFinite(CurrentStamina))
@@ -77,23 +103,32 @@ void UPostureComponent::ApplyHealthDamage(float Amount)
 	}
 
 	CurrentHealth = FMath::Max(0.0f, CurrentHealth - Amount);
+	LastDamageTakenAmount = Amount;
 	if (CurrentHealth <= 0.0f)
 	{
 		// Health reaching 0 consumes one Deathblow node if multiple nodes remain.
+		bBurning = false;
+		bGuarding = false;
+		BurnEndWorldTime = 0.0;
+		NextBurnTickWorldTime = 0.0;
 		if (RemainingDeathblowNodes > 1)
 		{
 			RemainingDeathblowNodes -= 1;
 			CurrentHealth = MaxHealth;
 			CurrentPosture = 0.0f;
 			bIsPostureBroken = false;
+			BroadcastVitals();
 			OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
+			return;
 		}
 		else
 		{
 			RemainingDeathblowNodes = 0;
 			bIsDead = true;
+			BroadcastVitals();
 			OnDeathblowNodesChanged.Broadcast(0, MaxDeathblowNodes);
 			OnActorDied.Broadcast(GetOwner());
+			return;
 		}
 	}
 	BroadcastVitals();
@@ -110,6 +145,10 @@ bool UPostureComponent::ApplyPostureDamage(float Amount, bool bAllowPostureBreak
 
 	if (!bAllowPostureBreak)
 	{
+		if (bIsPostureBroken)
+		{
+			return false;
+		}
 		CurrentPosture = FMath::Min(FMath::Max(0.0f, MaxPosture - 1.0f), CurrentPosture + Amount);
 		BroadcastVitals();
 		return false;
@@ -131,6 +170,10 @@ bool UPostureComponent::ApplyPostureDamage(float Amount, bool bAllowPostureBreak
 
 void UPostureComponent::ClearPostureBreak()
 {
+	if (bIsDead)
+	{
+		return;
+	}
 	bIsPostureBroken = false;
 	CurrentPosture = 0.0f;
 	BroadcastVitals();
@@ -145,21 +188,25 @@ bool UPostureComponent::ConsumeDeathblowNode()
 
 	RemainingDeathblowNodes = FMath::Max(0, RemainingDeathblowNodes - 1);
 	bIsPostureBroken = false;
+	bBurning = false;
+	bGuarding = false;
+	BurnEndWorldTime = 0.0;
+	NextBurnTickWorldTime = 0.0;
 	CurrentPosture = 0.0f;
-	OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
-
 	if (RemainingDeathblowNodes <= 0)
 	{
 		CurrentHealth = 0.0f;
 		bIsDead = true;
+		BroadcastVitals();
+		OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
 		OnActorDied.Broadcast(GetOwner());
 	}
 	else
 	{
 		CurrentHealth = MaxHealth;
+		BroadcastVitals();
+		OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
 	}
-
-	BroadcastVitals();
 	return true;
 }
 
@@ -200,17 +247,32 @@ bool UPostureComponent::TryConsumeResurrection()
 	RemainingResurrectionNodes -= 1;
 	bIsDead = false;
 	bIsPostureBroken = false;
+	bBurning = false;
+	bGuarding = false;
+	BurnEndWorldTime = 0.0;
+	NextBurnTickWorldTime = 0.0;
 	CurrentHealth = MaxHealth * 0.5f;
 	CurrentPosture = 0.0f;
 	RemainingDeathblowNodes = FMath::Max(1, MaxDeathblowNodes);
 	BroadcastVitals();
+	OnDeathblowNodesChanged.Broadcast(RemainingDeathblowNodes, MaxDeathblowNodes);
 	return true;
 }
 
 void UPostureComponent::SetBurningState(bool bInBurning)
 {
 	bBurning = bInBurning;
-	BurnEndWorldTime = (bInBurning && GetWorld()) ? (GetWorld()->GetTimeSeconds() + 4.5) : 0.0;
+	if (bInBurning && GetWorld())
+	{
+		const double Now = GetWorld()->GetTimeSeconds();
+		BurnEndWorldTime = Now + 4.5;
+		NextBurnTickWorldTime = Now + 0.65;
+	}
+	else
+	{
+		BurnEndWorldTime = 0.0;
+		NextBurnTickWorldTime = 0.0;
+	}
 }
 
 bool UPostureComponent::TryConsumeStamina(float Amount)
@@ -238,6 +300,14 @@ void UPostureComponent::ClampHealthToMax()
 	}
 }
 
+void UPostureComponent::ClampStaminaToMax()
+{
+	if (CurrentStamina > MaxStamina)
+	{
+		CurrentStamina = MaxStamina;
+	}
+}
+
 void UPostureComponent::RestoreAll()
 {
 	MaxHealth = FMath::IsFinite(MaxHealth) ? FMath::Max(1.0f, MaxHealth) : 1.0f;
@@ -254,6 +324,8 @@ void UPostureComponent::RestoreAll()
 	bGuarding = false;
 	bBurning = false;
 	BurnEndWorldTime = 0.0;
+	NextBurnTickWorldTime = 0.0;
+	LastDamageTakenAmount = 0.0f;
 	CurrentHealth = MaxHealth;
 	CurrentPosture = 0.0f;
 	CurrentStamina = MaxStamina;

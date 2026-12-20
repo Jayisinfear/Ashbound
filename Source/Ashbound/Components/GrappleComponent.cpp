@@ -1,5 +1,6 @@
 #include "Components/GrappleComponent.h"
 #include "World/GrapplePoint.h"
+#include "World/AshboundWorldSubsystem.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/AshboundGameplayTags.h"
 #include "GameFramework/Character.h"
@@ -20,8 +21,15 @@ AGrapplePoint* UGrappleComponent::FindBestGrapplePoint() const
 		return nullptr;
 	}
 
-	TArray<AActor*> Points;
-	UGameplayStatics::GetAllActorsOfClass(GetWorld(), AGrapplePoint::StaticClass(), Points);
+	TArray<AGrapplePoint*> Points;
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->GetRegisteredGrapplePoints(Points);
+	}
+	if (Points.Num() == 0)
+	{
+		return nullptr;
+	}
 
 	AGrapplePoint* Best = nullptr;
 	float BestScore = -1.0f;
@@ -35,16 +43,15 @@ AGrapplePoint* UGrappleComponent::FindBestGrapplePoint() const
 		}
 	}
 
-	for (AActor* Actor : Points)
+	for (AGrapplePoint* Pt : Points)
 	{
-		AGrapplePoint* Pt = Cast<AGrapplePoint>(Actor);
 		if (!Pt)
 		{
 			continue;
 		}
 		const FVector ToPt = Pt->GetActorLocation() - Origin;
 		const float Dist = ToPt.Size();
-		if (Dist > FMath::Min(MaxGrappleRange, 1450.0f) || Dist < 180.0f)
+		if (Dist > MaxGrappleRange || Dist < 180.0f)
 		{
 			continue;
 		}
@@ -71,16 +78,21 @@ void UGrappleComponent::EndGrapple(ACharacter* Char)
 	ActiveTarget.Reset();
 	if (Char)
 	{
-		if (UCharacterMovementComponent* Move = Char->GetCharacterMovement())
-		{
-			const EMovementMode RestoreMode = (PreviousMovementMode != MOVE_None && PreviousMovementMode != MOVE_Flying)
-				? PreviousMovementMode
-				: MOVE_Walking;
-			Move->SetMovementMode(RestoreMode);
-		}
+		bool bIsDead = false;
 		if (UCombatStateComponent* State = Char->FindComponentByClass<UCombatStateComponent>())
 		{
+			bIsDead = State->HasTag(AshboundTags::Status_Dead);
 			State->RemoveStatusTag(AshboundTags::Action_Grappling);
+		}
+		if (!bIsDead)
+		{
+			if (UCharacterMovementComponent* Move = Char->GetCharacterMovement())
+			{
+				const EMovementMode RestoreMode = (PreviousMovementMode != MOVE_None && PreviousMovementMode != MOVE_Flying)
+					? PreviousMovementMode
+					: MOVE_Walking;
+				Move->SetMovementMode(RestoreMode);
+			}
 		}
 	}
 }
@@ -93,6 +105,13 @@ bool UGrappleComponent::TryStartGrapple()
 	if (!Char || !Target || !Move || bIsGrappling)
 	{
 		return false;
+	}
+	if (const UCombatStateComponent* State = Char->FindComponentByClass<UCombatStateComponent>())
+	{
+		if (State->HasTag(AshboundTags::Status_Dead) || State->HasTag(AshboundTags::Status_PostureBroken))
+		{
+			return false;
+		}
 	}
 
 	bIsGrappling = true;
@@ -132,6 +151,18 @@ void UGrappleComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 		EndGrapple(Char);
 		return;
 	}
+	if (const UCombatStateComponent* State = Char->FindComponentByClass<UCombatStateComponent>())
+	{
+		if (State->HasTag(AshboundTags::Status_Dead) || State->HasTag(AshboundTags::Status_PostureBroken))
+		{
+			EndGrapple(Char);
+			return;
+		}
+	}
+	if (!FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f)
+	{
+		return;
+	}
 
 	GrappleElapsed += DeltaTime;
 	const float Alpha = FMath::Clamp(GrappleElapsed / FMath::Max(0.1f, GrappleDurationSec), 0.0f, 1.0f);
@@ -143,6 +174,7 @@ void UGrappleComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAct
 	Char->SetActorLocation(Pos, true, &SweepHit);
 	if (SweepHit.IsValidBlockingHit())
 	{
+		PreviousMovementMode = MOVE_Falling;
 		EndGrapple(Char);
 		return;
 	}

@@ -125,6 +125,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Vitals")
 	void ClampHealthToMax();
 
+	UFUNCTION(BlueprintCallable, Category = "Vitals|Stamina")
+	void ClampStaminaToMax();
+
+	UFUNCTION(BlueprintPure, Category = "Vitals")
+	bool IsBurning() const { return bBurning; }
+
+	UFUNCTION(BlueprintPure, Category = "Vitals")
+	float GetLastDamageTaken() const { return LastDamageTakenAmount; }
+
 	UFUNCTION(BlueprintCallable, Category = "Vitals")
 	void SetGuardingState(bool bInGuarding) { bGuarding = bInGuarding; }
 
@@ -135,6 +144,7 @@ private:
 	float CurrentHealth = 100.0f;
 	float CurrentPosture = 0.0f;
 	float CurrentStamina = 100.0f;
+	float LastDamageTakenAmount = 0.0f;
 	int32 RemainingDeathblowNodes = 1;
 	int32 RemainingGourdCharges = 3;
 	int32 RemainingResurrectionNodes = 1;
@@ -146,6 +156,7 @@ private:
 	double LastPostureHitTime = -10.0;
 	double LastStaminaUseTime = -10.0;
 	double BurnEndWorldTime = 0.0;
+	double NextBurnTickWorldTime = 0.0;
 
 	void BroadcastVitals();
 };

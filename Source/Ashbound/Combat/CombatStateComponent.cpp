@@ -22,6 +22,7 @@
 #include "Engine/Engine.h"
 #include "AshboundCharacter.h"
 #include "AI/AshboundBossCharacter.h"
+#include "AI/CombatAIComponent.h"
 #include "Ashbound.h"
 
 UCombatStateComponent::UCombatStateComponent()
@@ -1315,8 +1316,10 @@ bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 		const FVector VictimToAttacker = (OwnerCharacter->GetActorLocation() - Victim->GetActorLocation()).GetSafeNormal2D();
 		const float BehindDot = FVector::DotProduct(Victim->GetActorForwardVector().GetSafeNormal2D(), VictimToAttacker);
 		const bool bVictimBusy = VictimState && (VictimState->HasTag(AshboundTags::Action_Attacking) || VictimState->HasTag(AshboundTags::Action_Guarding));
-		const bool bVictimIsBoss = (Cast<AAshboundBossCharacter>(Victim) != nullptr);
-		const bool bVictimAlerted = VictimState && (VictimState->GetCurrentTarget() != nullptr);
+		const AAshboundBossCharacter* VictimBoss = Cast<AAshboundBossCharacter>(Victim);
+		const bool bVictimIsBoss = (VictimBoss != nullptr);
+		const bool bVictimAlerted = (VictimBoss && VictimBoss->GetCombatAIComponent() && VictimBoss->GetCombatAIComponent()->HasEncounterStarted())
+			|| (VictimState && VictimState->GetCurrentTarget() != nullptr);
 		if (BehindDot <= -0.35f && !bVictimBusy && !(bVictimIsBoss && bVictimAlerted))
 		{
 			bStealthBackstab = true;

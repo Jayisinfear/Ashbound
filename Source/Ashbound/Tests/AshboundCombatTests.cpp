@@ -11,6 +11,9 @@
 #include "Combat/PostureComponent.h"
 #include "Components/ProstheticComponent.h"
 #include "Components/AshboundShurikenProjectile.h"
+#include "World/AshboundWorldSubsystem.h"
+#include "World/SculptorsIdol.h"
+#include "AshboundSaveGame.h"
 #include "EngineUtils.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
@@ -54,7 +57,10 @@ bool FAshboundResolveHitTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Deflect zero health dmg"), DeflectRes.DefenderHealthDamage, 0.0f);
 	TestFalse(TEXT("Deflect never posture-breaks defender"), DeflectRes.bBreakDefenderPosture);
 	TestEqual(TEXT("Deflect damages attacker posture"), DeflectRes.AttackerPostureDamage, 40.0f);
-	TestEqual(TEXT("Deflect causes zero defender posture damage"), DeflectRes.DefenderPostureDamage, 0.0f);
+	TestEqual(TEXT("Deflect clamps defender posture gain at 99/100"), DeflectRes.DefenderPostureDamage, 0.0f);
+
+	const FResolveHitResult LowPostureDeflect = ResolveHit(Slash, Deflecting, 0.0f, 100.0f);
+	TestEqual(TEXT("Deflect adds 0.35x blocked posture when below cap"), LowPostureDeflect.DefenderPostureDamage, 10.5f);
 
 	FDefenderCombatState EldenNoDeflect = Deflecting;
 	EldenNoDeflect.bAllowDeflect = false;
@@ -464,9 +470,152 @@ bool FAshboundRuntimeFlowsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Enemy posture broken on stealth backstab"), EnemyPosture->IsPostureBroken());
 		TestTrue(TEXT("Attacker enters cinematic Deathblow state"), PlayerCombat->IsPerformingDeathblow());
 		TestEqual(TEXT("Active Deathblow victim tracked for camera orbit"), PlayerCombat->GetActiveDeathblowVictim(), static_cast<AActor*>(Enemy));
+		PlayerCombat->InterruptCurrentAction();
+
+		// 7. Faction hostility & Shuriken i-frame/invulnerability protection.
+		AAshboundEnemy* SecondEnemy = DummyBPClass ? TestWorld->SpawnActor<AAshboundEnemy>(DummyBPClass, FVector(500.0f, 200.0f, 0.0f), FRotator::ZeroRotator, SpawnParams) : nullptr;
+		TestTrue(TEXT("Player and enemy are hostile"), UCombatStateComponent::AreActorsHostile(Char, Enemy));
+		if (SecondEnemy)
+		{
+			TestFalse(TEXT("Enemies are not hostile to each other"), UCombatStateComponent::AreActorsHostile(Enemy, SecondEnemy));
+		}
+		EnemyPosture->RestoreAll();
+		const float InvulnHPBefore = EnemyPosture->GetHealth();
+		EnemyCombat->AddStatusTag(AshboundTags::Status_Invulnerable);
+		FAttackFrameDataRow TestShurikenRow;
+		TestShurikenRow.HealthDamage = 25.0f;
+		TestShurikenRow.PostureDamage = 25.0f;
+		const FResolveHitResult InvulnRes = EnemyCombat->ReceiveBladeHit(Char, TestShurikenRow, Enemy->GetActorLocation());
+		TestEqual(TEXT("Invulnerable target ignores hit"), InvulnRes.Outcome, EResolveHitOutcome::Ignored);
+		TestEqual(TEXT("Invulnerable target takes zero damage"), EnemyPosture->GetHealth(), InvulnHPBefore);
+		EnemyCombat->RemoveStatusTag(AshboundTags::Status_Invulnerable);
+
+		EnemyCombat->AddStatusTag(AshboundTags::Status_IFrames);
+		const FResolveHitResult IFrameRes = EnemyCombat->ReceiveBladeHit(Char, TestShurikenRow, Enemy->GetActorLocation());
+		TestEqual(TEXT("I-frame target dodges hit"), IFrameRes.Outcome, EResolveHitOutcome::Dodged);
+		TestEqual(TEXT("I-frame target takes zero damage"), EnemyPosture->GetHealth(), InvulnHPBefore);
+		EnemyCombat->RemoveStatusTag(AshboundTags::Status_IFrames);
+
+		// 8. World registry tracks enemies & idols without world scans.
+		if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(TestWorld))
+		{
+			TArray<AAshboundEnemy*> RegEnemies;
+			Reg->GetRegisteredEnemies(RegEnemies);
+			TestTrue(TEXT("World subsystem registers spawned enemy"), RegEnemies.Contains(Enemy));
+			if (ASculptorsIdol* Idol = TestWorld->SpawnActor<ASculptorsIdol>(ASculptorsIdol::StaticClass(), FVector(-200.0f, 0.0f, 0.0f), FRotator::ZeroRotator, SpawnParams))
+			{
+				Idol->DispatchBeginPlay();
+				TArray<ASculptorsIdol*> RegIdols;
+				Reg->GetRegisteredIdols(RegIdols);
+				TestTrue(TEXT("World subsystem registers idol"), RegIdols.Contains(Idol));
+			}
+		}
+
+		// 9. Burning state clears cleanly on RestoreAll, Death, and Resurrection.
+		EnemyPosture->SetBurningState(true);
+		TestTrue(TEXT("Burning state active"), EnemyPosture->IsBurning());
+		EnemyPosture->RestoreAll();
+		TestFalse(TEXT("RestoreAll clears Burning"), EnemyPosture->IsBurning());
+		EnemyPosture->SetBurningState(true);
+		EnemyPosture->ApplyHealthDamage(EnemyPosture->MaxHealth * 2.0f);
+		TestFalse(TEXT("Death clears Burning"), EnemyPosture->IsBurning());
+		if (EnemyPosture->TryConsumeResurrection())
+		{
+			TestFalse(TEXT("Resurrection keeps Burning cleared"), EnemyPosture->IsBurning());
+		}
+
+		// 10. Weapon stamina clamp & SaveGame field round-trip sanity.
+		Char->GetPostureComponent()->MaxStamina = 150.0f;
+		Char->GetPostureComponent()->RestoreAll();
+		Char->GetPostureComponent()->MaxStamina = 100.0f;
+		Char->GetPostureComponent()->ClampStaminaToMax();
+		TestEqual(TEXT("ClampStaminaToMax clamps cleanly"), Char->GetPostureComponent()->GetStamina(), 100.0f);
+
+		UAshboundSaveGame* SaveObj = NewObject<UAshboundSaveGame>();
+		SaveObj->EquippedWeapon = EPlayerWeaponType::BattleAxe;
+		SaveObj->EquippedArmor = EPlayerArmorType::Dragonlord;
+		SaveObj->AshRunes = 1750;
+		SaveObj->VigorLevel = 4;
+		SaveObj->bBossDefeated = true;
+		TestEqual(TEXT("SaveGame preserves weapon"), SaveObj->EquippedWeapon, EPlayerWeaponType::BattleAxe);
+		TestEqual(TEXT("SaveGame preserves armor"), SaveObj->EquippedArmor, EPlayerArmorType::Dragonlord);
+		TestEqual(TEXT("SaveGame preserves ash"), SaveObj->AshRunes, 1750);
+		TestTrue(TEXT("SaveGame preserves boss flag"), SaveObj->bBossDefeated);
 	}
 
 	TestWorld->DestroyWorld(false);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAshboundUpgradesIntegrityTest,
+	"Ashbound.Combat.UpgradesIntegrity",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAshboundUpgradesIntegrityTest::RunTest(const FString& Parameters)
+{
+	// 1. Split CSV tables contain strictly skeleton-compatible rows.
+	UDataTable* SevTable = AshboundData::LoadCsvTable(GetTransientPackage(), FBossMoveRow::StaticStruct(), TEXT("DT_BossMoves_Sevarog.csv"));
+	TestNotNull(TEXT("DT_BossMoves_Sevarog.csv loads"), SevTable);
+	if (SevTable)
+	{
+		for (const TPair<FName, uint8*>& Pair : SevTable->GetRowMap())
+		{
+			TestFalse(TEXT("Sevarog table contains no Enemy_* rows"), Pair.Key.ToString().StartsWith(TEXT("Enemy_")));
+		}
+	}
+	UDataTable* KwangTable = AshboundData::LoadCsvTable(GetTransientPackage(), FBossMoveRow::StaticStruct(), TEXT("DT_EnemyMoves_Kwang.csv"));
+	TestNotNull(TEXT("DT_EnemyMoves_Kwang.csv loads"), KwangTable);
+	if (KwangTable)
+	{
+		for (const TPair<FName, uint8*>& Pair : KwangTable->GetRowMap())
+		{
+			TestFalse(TEXT("Kwang table contains no Boss_* rows"), Pair.Key.ToString().StartsWith(TEXT("Boss_")));
+		}
+	}
+	// 2. Boss_AerialSlam is no longer tagged as Sweep.
+	UDataTable* AttackTable = AshboundData::LoadCsvTable(GetTransientPackage(), FAttackFrameDataRow::StaticStruct(), TEXT("DT_AttackData.csv"));
+	TestNotNull(TEXT("DT_AttackData.csv loads for upgrade checks"), AttackTable);
+	if (AttackTable)
+	{
+		const FAttackFrameDataRow* Aerial = AttackTable->FindRow<FAttackFrameDataRow>(TEXT("Boss_AerialSlam"), TEXT("UpgradeTest"), false);
+		TestNotNull(TEXT("Boss_AerialSlam present"), Aerial);
+		if (Aerial)
+		{
+			TestEqual(TEXT("Boss_AerialSlam PerilousType is None"), Aerial->PerilousType, EPerilousType::None);
+		}
+	}
+	// 3. War Hammer & Battle Axe carry dedicated static mesh sockets.
+	UStaticMesh* Hammer = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Ashbound/Meshes/SM_AshboundWarHammer.SM_AshboundWarHammer"));
+	TestNotNull(TEXT("SM_AshboundWarHammer loads"), Hammer);
+	if (Hammer)
+	{
+		TestNotNull(TEXT("Hammer weapon_base socket"), Hammer->FindSocket(TEXT("weapon_base")));
+		TestNotNull(TEXT("Hammer weapon_tip socket"), Hammer->FindSocket(TEXT("weapon_tip")));
+	}
+	UStaticMesh* Axe = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Ashbound/Meshes/SM_AshboundBattleAxe.SM_AshboundBattleAxe"));
+	TestNotNull(TEXT("SM_AshboundBattleAxe loads"), Axe);
+	if (Axe)
+	{
+		TestNotNull(TEXT("Axe weapon_base socket"), Axe->FindSocket(TEXT("weapon_base")));
+		TestNotNull(TEXT("Axe weapon_tip socket"), Axe->FindSocket(TEXT("weapon_tip")));
+	}
+	// 4. Pure Niagara VFX & v3 SFX wired on DA_GreystoneFeedback.
+	UCombatFeedbackDataAsset* FB = LoadObject<UCombatFeedbackDataAsset>(nullptr, TEXT("/Game/Ashbound/Data/DA_GreystoneFeedback.DA_GreystoneFeedback"));
+	TestNotNull(TEXT("DA_GreystoneFeedback loads"), FB);
+	if (FB)
+	{
+		TestNotNull(TEXT("SwordTrailVFX wired"), FB->SwordTrailVFX.Get());
+		TestNotNull(TEXT("HammerTrailVFX wired"), FB->HammerTrailVFX.Get());
+		TestNotNull(TEXT("HammerSlamImpactVFX wired"), FB->HammerSlamImpactVFX.Get());
+		TestNotNull(TEXT("BossPhase2AuraVFX wired"), FB->BossPhase2AuraVFX.Get());
+		TestNotNull(TEXT("WallClankSparkVFX wired"), FB->WallClankSparkVFX.Get());
+		TestNotNull(TEXT("DodgeDustVFX wired"), FB->DodgeDustVFX.Get());
+		TestNotNull(TEXT("AmbientAshVFX wired"), FB->AmbientAshVFX.Get());
+		TestNotNull(TEXT("FootstepStoneSFX wired"), FB->FootstepStoneSFX.Get());
+		TestNotNull(TEXT("WallClankSFX wired"), FB->WallClankSFX.Get());
+		TestNotNull(TEXT("BossFeintGlintSFX wired"), FB->BossFeintGlintSFX.Get());
+	}
 	return !HasAnyErrors();
 }
 

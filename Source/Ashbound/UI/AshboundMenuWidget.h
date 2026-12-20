@@ -26,7 +26,10 @@ class ASHBOUND_API UAshboundMenuWidget : public UUserWidget
 
 public:
 	void SetMenuMode(EAshboundMenuMode InMode);
+	EAshboundMenuMode GetCurrentMode() const { return CurrentMode; }
+	void ReturnFromSettings() { SetMenuMode(ReturnModeFromSettings); }
 	void SyncSettingsValues(float InMaster, float InSFX, float InAmb, float InMusic, int32 InPreset);
+	void SetBossDefeatedFlag(bool bDefeated);
 	void BindPlayerForGrace(AAshboundCharacter* InPlayer) { CachedGracePlayer = InPlayer; }
 
 	DECLARE_DELEGATE(FOnSimpleAction);
@@ -36,6 +39,8 @@ public:
 	FOnSimpleAction OnPlayOrResume;
 	FOnSimpleAction OnOpenInventory;
 	FOnSimpleAction OnRestAtGrace;
+	FOnSimpleAction OnRematchBoss;
+	FOnSimpleAction OnNewGame;
 	FOnSimpleAction OnSaveGame;
 	FOnSimpleAction OnQuitGame;
 	FOnAudioChanged OnAudioChanged;
@@ -53,6 +58,7 @@ private:
 	float AmbVol = 0.70f;
 	float MusicVol = 0.65f;
 	int32 GfxPreset = 1;
+	bool bBossDefeated = false;
 
 	TSharedPtr<class SWidget> RootWidget;
 	TSharedPtr<class SVerticalBox> ContentBox;
@@ -60,6 +66,8 @@ private:
 
 	void RebuildContentBox();
 	void AddActionButton(const FString& Label, FOnClicked Handler);
-	void AddVolumeRow(const FString& Label, float* ValuePtr);
+	void AddVolumeRow(const FString& Label, int32 ChannelIdx);
+	float GetVolumeByChannel(int32 ChannelIdx) const;
+	void AdjustVolumeByChannel(int32 ChannelIdx, float Delta);
 	void EmitAudio();
 };

@@ -15,7 +15,7 @@
 
 namespace AshboundInvUI
 {
-	static const FLinearColor DimOverlay(0.01f, 0.012f, 0.018f, 0.80f);
+	static const FLinearColor DimOverlay(0.01f, 0.012f, 0.018f, 0.84f);
 	static const FLinearColor PanelBg(0.045f, 0.042f, 0.040f, 0.98f);
 	static const FLinearColor CardBg(0.085f, 0.078f, 0.070f, 0.98f);
 	static const FLinearColor Gold(0.86f, 0.69f, 0.36f, 1.0f);
@@ -54,38 +54,44 @@ namespace AshboundInvUI
 
 void UAshboundInventoryWidget::EnsureIconsLoaded()
 {
+	if (!SwordBrush.IsValid()) { SwordBrush = MakeShared<FSlateBrush>(); }
+	if (!HammerBrush.IsValid()) { HammerBrush = MakeShared<FSlateBrush>(); }
+	if (!AxeBrush.IsValid()) { AxeBrush = MakeShared<FSlateBrush>(); }
+	if (!ArmorBrush.IsValid()) { ArmorBrush = MakeShared<FSlateBrush>(); }
 	if (bIconsLoaded)
 	{
 		return;
 	}
-	bIconsLoaded = true;
-	auto LoadIcon = [this](const TCHAR* Path, FSlateBrush& OutBrush)
+	bool bAllLoaded = true;
+	auto LoadIcon = [this, &bAllLoaded](const TCHAR* Path, TSharedPtr<FSlateBrush>& OutBrush)
 	{
 		if (UTexture2D* Tex = Cast<UTexture2D>(FSoftObjectPath(Path).TryLoad()))
 		{
-			LoadedIconTextures.Add(Tex);
-			OutBrush.SetResourceObject(Tex);
-			OutBrush.ImageSize = FVector2D(56.0f, 56.0f);
-			OutBrush.DrawAs = ESlateBrushDrawType::Image;
+			LoadedIconTextures.AddUnique(Tex);
+			OutBrush->SetResourceObject(Tex);
+			OutBrush->ImageSize = FVector2D(56.0f, 56.0f);
+			OutBrush->DrawAs = ESlateBrushDrawType::Image;
 		}
 		else
 		{
-			OutBrush.DrawAs = ESlateBrushDrawType::NoDrawType;
+			OutBrush->DrawAs = ESlateBrushDrawType::NoDrawType;
+			bAllLoaded = false;
 		}
 	};
 	LoadIcon(TEXT("/Game/Ashbound/UI/Icons/T_Icon_Sword.T_Icon_Sword"), SwordBrush);
 	LoadIcon(TEXT("/Game/Ashbound/UI/Icons/T_Icon_WarHammer.T_Icon_WarHammer"), HammerBrush);
 	LoadIcon(TEXT("/Game/Ashbound/UI/Icons/T_Icon_Axe.T_Icon_Axe"), AxeBrush);
 	LoadIcon(TEXT("/Game/Ashbound/UI/Icons/T_Icon_Armor.T_Icon_Armor"), ArmorBrush);
+	bIconsLoaded = true;
 }
 
 const FSlateBrush* UAshboundInventoryWidget::GetBrushForWeapon(EPlayerWeaponType W) const
 {
 	switch (W)
 	{
-	case EPlayerWeaponType::WarHammer: return &HammerBrush;
-	case EPlayerWeaponType::BattleAxe: return &AxeBrush;
-	default: return &SwordBrush;
+	case EPlayerWeaponType::WarHammer: return HammerBrush.Get();
+	case EPlayerWeaponType::BattleAxe: return AxeBrush.Get();
+	default: return SwordBrush.Get();
 	}
 }
 
@@ -96,6 +102,11 @@ void UAshboundInventoryWidget::RefreshFromCharacter(AAshboundCharacter* PlayerCh
 	{
 		CachedWeapon = PlayerChar->GetEquippedWeapon();
 		CachedArmor = PlayerChar->GetEquippedArmor();
+	}
+	else
+	{
+		CachedWeapon = EPlayerWeaponType::Sword;
+		CachedArmor = EPlayerArmorType::KnightPlate;
 	}
 }
 
@@ -111,15 +122,22 @@ EPlayerArmorType UAshboundInventoryWidget::GetDisplayedArmor() const
 
 TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 {
+	SetIsFocusable(true);
 	EnsureIconsLoaded();
 	const FSlateBrush* SolidWhite = FCoreStyle::Get().GetBrush("WhiteBrush");
+	TWeakObjectPtr<UAshboundInventoryWidget> WeakSelf(this);
 
-	const auto MakeWeaponCard = [this, SolidWhite](EPlayerWeaponType W, const FString& Name, const FString& Role, const FString& Stats) -> TSharedRef<SWidget>
+	const auto MakeWeaponCard = [WeakSelf, SolidWhite](EPlayerWeaponType W, const FString& Name, const FString& Role, const FString& Stats) -> TSharedRef<SWidget>
 	{
+		const FSlateBrush* IconBrush = WeakSelf.IsValid() ? WeakSelf->GetBrushForWeapon(W) : nullptr;
 		return SNew(SBorder)
 			.BorderImage(SolidWhite)
 			.Padding(FMargin(1.5f))
-			.BorderBackgroundColor_Lambda([this, W]() { return FSlateColor(GetDisplayedWeapon() == W ? AshboundInvUI::Gold : AshboundInvUI::DimGold); })
+			.BorderBackgroundColor_Lambda([WeakSelf, W]()
+			{
+				const bool bEq = WeakSelf.IsValid() && WeakSelf->GetDisplayedWeapon() == W;
+				return FSlateColor(bEq ? AshboundInvUI::Gold : AshboundInvUI::DimGold);
+			})
 			[
 				SNew(SBorder)
 				.BorderImage(SolidWhite)
@@ -133,7 +151,7 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 						[
 							SNew(SBorder).BorderImage(SolidWhite).BorderBackgroundColor(FLinearColor(0.03f, 0.028f, 0.026f, 1.0f)).HAlign(HAlign_Center).VAlign(VAlign_Center)
 							[
-								SNew(SImage).Image(GetBrushForWeapon(W))
+								SNew(SImage).Image(IconBrush)
 							]
 						]
 					]
@@ -150,11 +168,15 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 						[
 							SNew(SButton)
 							.HAlign(HAlign_Center).VAlign(VAlign_Center)
-							.ButtonColorAndOpacity_Lambda([this, W]() { return FSlateColor(GetDisplayedWeapon() == W ? AshboundInvUI::BtnActive : AshboundInvUI::BtnEquip); })
-							.OnClicked_Lambda([this, W]() { return HandleEquipWeapon(W); })
+							.ButtonColorAndOpacity_Lambda([WeakSelf, W]()
+							{
+								const bool bEq = WeakSelf.IsValid() && WeakSelf->GetDisplayedWeapon() == W;
+								return FSlateColor(bEq ? AshboundInvUI::BtnActive : AshboundInvUI::BtnEquip);
+							})
+							.OnClicked_Lambda([WeakSelf, W]() { return WeakSelf.IsValid() ? WeakSelf->HandleEquipWeapon(W) : FReply::Handled(); })
 							[
 								SNew(STextBlock)
-								.Text_Lambda([this, W]() { return FText::FromString(GetDisplayedWeapon() == W ? TEXT("EQUIPPED") : TEXT("EQUIP")); })
+								.Text_Lambda([WeakSelf, W]() { return FText::FromString((WeakSelf.IsValid() && WeakSelf->GetDisplayedWeapon() == W) ? TEXT("EQUIPPED") : TEXT("EQUIP")); })
 								.Font(AshboundInvUI::Font(9, true))
 								.ColorAndOpacity(AshboundInvUI::Bone)
 							]
@@ -164,12 +186,17 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 			];
 	};
 
-	const auto MakeArmorCard = [this, SolidWhite](EPlayerArmorType A, const FString& Name, const FString& Stats) -> TSharedRef<SWidget>
+	const auto MakeArmorCard = [WeakSelf, SolidWhite](EPlayerArmorType A, const FString& Name, const FString& Stats) -> TSharedRef<SWidget>
 	{
+		const FSlateBrush* ArmorIconPtr = WeakSelf.IsValid() ? WeakSelf->ArmorBrush.Get() : nullptr;
 		return SNew(SBorder)
 			.BorderImage(SolidWhite)
 			.Padding(FMargin(1.5f))
-			.BorderBackgroundColor_Lambda([this, A]() { return FSlateColor(GetDisplayedArmor() == A ? AshboundInvUI::Gold : AshboundInvUI::DimGold); })
+			.BorderBackgroundColor_Lambda([WeakSelf, A]()
+			{
+				const bool bEq = WeakSelf.IsValid() && WeakSelf->GetDisplayedArmor() == A;
+				return FSlateColor(bEq ? AshboundInvUI::Gold : AshboundInvUI::DimGold);
+			})
 			[
 				SNew(SBorder)
 				.BorderImage(SolidWhite)
@@ -181,7 +208,7 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 					[
 						SNew(SBox).WidthOverride(38.0f).HeightOverride(38.0f)
 						[
-							SNew(SImage).Image(&ArmorBrush)
+							SNew(SImage).Image(ArmorIconPtr)
 						]
 					]
 					+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
@@ -196,11 +223,15 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 						[
 							SNew(SButton)
 							.HAlign(HAlign_Center).VAlign(VAlign_Center)
-							.ButtonColorAndOpacity_Lambda([this, A]() { return FSlateColor(GetDisplayedArmor() == A ? AshboundInvUI::BtnActive : AshboundInvUI::BtnEquip); })
-							.OnClicked_Lambda([this, A]() { return HandleEquipArmor(A); })
+							.ButtonColorAndOpacity_Lambda([WeakSelf, A]()
+							{
+								const bool bEq = WeakSelf.IsValid() && WeakSelf->GetDisplayedArmor() == A;
+								return FSlateColor(bEq ? AshboundInvUI::BtnActive : AshboundInvUI::BtnEquip);
+							})
+							.OnClicked_Lambda([WeakSelf, A]() { return WeakSelf.IsValid() ? WeakSelf->HandleEquipArmor(A) : FReply::Handled(); })
 							[
 								SNew(STextBlock)
-								.Text_Lambda([this, A]() { return FText::FromString(GetDisplayedArmor() == A ? TEXT("WORN") : TEXT("WEAR")); })
+								.Text_Lambda([WeakSelf, A]() { return FText::FromString((WeakSelf.IsValid() && WeakSelf->GetDisplayedArmor() == A) ? TEXT("WORN") : TEXT("WEAR")); })
 								.Font(AshboundInvUI::Font(9, true))
 								.ColorAndOpacity(AshboundInvUI::Bone)
 							]
@@ -215,7 +246,7 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 		+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)
 		[
 			SNew(SBackgroundBlur)
-			.BlurStrength(12.0f)
+			.BlurStrength(14.0f)
 			[
 				SNew(SBorder)
 				.BorderImage(SolidWhite)
@@ -239,15 +270,33 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 					[
 						SNew(SVerticalBox)
 						// Header
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 12.0f)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 10.0f)
 						[
 							SNew(SHorizontalBox)
 							+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
 							[
-								SNew(STextBlock)
-								.Text(FText::FromString(TEXT("EQUIPMENT  &  INVENTORY")))
-								.Font(AshboundInvUI::Font(20, true))
-								.ColorAndOpacity(AshboundInvUI::Gold)
+								SNew(SVerticalBox)
+								+ SVerticalBox::Slot().AutoHeight()
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString(TEXT("EQUIPMENT  &  INVENTORY")))
+									.Font(AshboundInvUI::Font(20, true))
+									.ColorAndOpacity(AshboundInvUI::Gold)
+								]
+								+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 2.0f, 0.0f, 0.0f)
+								[
+									SNew(STextBlock)
+									.Text_Lambda([WeakSelf]()
+									{
+										const UAshboundInventoryWidget* Self = WeakSelf.Get();
+										const AAshboundCharacter* P = Self ? Self->CachedPlayer.Get() : nullptr;
+										if (!P) return FText::GetEmpty();
+										return FText::FromString(FString::Printf(TEXT("LVL %d   |   ASH %d   |   VIG %d   |   END %d   |   STR %d  (+%d%% DMG)"),
+											P->GetCharacterLevel(), P->GetAshRunes(), P->GetVigorLevel(), P->GetEnduranceLevel(), P->GetStrengthLevel(), (P->GetStrengthLevel() - 1) * 5));
+									})
+									.Font(AshboundInvUI::Font(10, true))
+									.ColorAndOpacity(AshboundInvUI::Muted)
+								]
 							]
 							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 							[
@@ -277,8 +326,8 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 								[
 									SNew(SVerticalBox)
 									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text(FText::FromString(TEXT("ACTIVE WEAPON"))).Font(AshboundInvUI::Font(9, true)).ColorAndOpacity(AshboundInvUI::Gold) ]
-									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([this]() { return GetActiveWeaponTitle(); }).Font(AshboundInvUI::Font(13, true)).ColorAndOpacity(AshboundInvUI::Bone) ]
-									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([this]() { return GetActiveWeaponStats(); }).Font(AshboundInvUI::Font(9)).ColorAndOpacity(AshboundInvUI::Muted) ]
+									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([WeakSelf]() { return WeakSelf.IsValid() ? WeakSelf->GetActiveWeaponTitle() : FText::GetEmpty(); }).Font(AshboundInvUI::Font(13, true)).ColorAndOpacity(AshboundInvUI::Bone) ]
+									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([WeakSelf]() { return WeakSelf.IsValid() ? WeakSelf->GetActiveWeaponStats() : FText::GetEmpty(); }).Font(AshboundInvUI::Font(9)).ColorAndOpacity(AshboundInvUI::Muted) ]
 								]
 							]
 							+ SHorizontalBox::Slot().FillWidth(0.5f).Padding(10.0f, 0.0f, 0.0f, 0.0f)
@@ -287,8 +336,8 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 								[
 									SNew(SVerticalBox)
 									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text(FText::FromString(TEXT("ACTIVE ARMOR"))).Font(AshboundInvUI::Font(9, true)).ColorAndOpacity(AshboundInvUI::Gold) ]
-									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([this]() { return GetActiveArmorTitle(); }).Font(AshboundInvUI::Font(13, true)).ColorAndOpacity(AshboundInvUI::Bone) ]
-									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([this]() { return GetActiveArmorStats(); }).Font(AshboundInvUI::Font(9)).ColorAndOpacity(AshboundInvUI::Muted) ]
+									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([WeakSelf]() { return WeakSelf.IsValid() ? WeakSelf->GetActiveArmorTitle() : FText::GetEmpty(); }).Font(AshboundInvUI::Font(13, true)).ColorAndOpacity(AshboundInvUI::Bone) ]
+									+ SVerticalBox::Slot().AutoHeight()[ SNew(STextBlock).Text_Lambda([WeakSelf]() { return WeakSelf.IsValid() ? WeakSelf->GetActiveArmorStats() : FText::GetEmpty(); }).Font(AshboundInvUI::Font(9)).ColorAndOpacity(AshboundInvUI::Muted) ]
 								]
 							]
 						]
@@ -377,11 +426,12 @@ FText UAshboundInventoryWidget::GetActiveWeaponTitle() const
 
 FText UAshboundInventoryWidget::GetActiveWeaponStats() const
 {
+	const float StrMult = CachedPlayer.IsValid() ? (1.0f + (CachedPlayer->GetStrengthLevel() - 1) * 0.05f) : 1.0f;
 	switch (GetDisplayedWeapon())
 	{
-	case EPlayerWeaponType::WarHammer: return FText::FromString(TEXT("DMG 1.20x | Stance 1.45x | SPD 0.86x | STA 1.38x | Heavy Slam"));
-	case EPlayerWeaponType::BattleAxe: return FText::FromString(TEXT("DMG 1.05x | Stance 1.15x | SPD 0.90x | STA 1.20x | Cleave"));
-	default: return FText::FromString(TEXT("DMG 0.85x | Stance 0.90x | SPD 1.00x | STA 1.00x | Balanced"));
+	case EPlayerWeaponType::WarHammer: return FText::FromString(FString::Printf(TEXT("Effective DMG %.2fx | Stance 1.45x | SPD 0.86x | STA 1.38x"), 1.20f * StrMult));
+	case EPlayerWeaponType::BattleAxe: return FText::FromString(FString::Printf(TEXT("Effective DMG %.2fx | Stance 1.15x | SPD 0.90x | STA 1.20x"), 1.05f * StrMult));
+	default: return FText::FromString(FString::Printf(TEXT("Effective DMG %.2fx | Stance 0.90x | SPD 1.00x | STA 1.00x"), 0.85f * StrMult));
 	}
 }
 

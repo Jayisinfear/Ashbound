@@ -1,6 +1,7 @@
 #include "AI/AshboundEnemy.h"
 #include "AI/AshboundAIController.h"
 #include "AI/CombatAIComponent.h"
+#include "World/AshboundWorldSubsystem.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/WeaponTraceComponent.h"
@@ -67,6 +68,19 @@ void AAshboundEnemy::BeginPlay()
 	Super::BeginPlay();
 	InitialSpawnTransform = GetActorTransform();
 	bHasCapturedSpawnTransform = true;
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->RegisterEnemy(this);
+	}
+}
+
+void AAshboundEnemy::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->UnregisterEnemy(this);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void AAshboundEnemy::NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType)

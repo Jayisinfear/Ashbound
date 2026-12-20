@@ -96,9 +96,15 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UWidget> TargetClusterRoot;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetNameText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetPipsText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetDamageText;
 	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateTargetHPTrailBar;
 	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateTargetHPBar;
 	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateTargetPostureBar;
+
+	// Pooled world-space mini HP/stance bars for damaged non-locked enemies
+	UPROPERTY(Transient) TArray<TObjectPtr<UWidget>> MiniBarRoots;
+	UPROPERTY(Transient) TArray<TObjectPtr<UProgressBar>> MiniBarHP;
+	UPROPERTY(Transient) TArray<TObjectPtr<UProgressBar>> MiniBarPosture;
 
 	UPROPERTY(Transient) TObjectPtr<UWidget> QuickSlotsRoot;
 	UPROPERTY(Transient) TObjectPtr<UImage> ActiveWeaponIconImg;
@@ -129,6 +135,9 @@ private:
 	float PlayerTrailPercent = 1.0f;
 	float PlayerStamTrailPercent = 1.0f;
 	float TargetTrailPercent = 1.0f;
+	float LastTargetHealth = -1.0f;
+	float ComboDamageTally = 0.0f;
+	double ComboDamageFadeEndTime = 0.0;
 	float ScreenFadeAlpha = 0.0f;
 	double PerilousHideWorldTime = 0.0;
 	double ParryCueStartWorldTime = 0.0;

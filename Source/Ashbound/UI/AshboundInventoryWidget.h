@@ -41,10 +41,10 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UTexture2D>> LoadedIconTextures;
 
-	FSlateBrush SwordBrush;
-	FSlateBrush HammerBrush;
-	FSlateBrush AxeBrush;
-	FSlateBrush ArmorBrush;
+	TSharedPtr<FSlateBrush> SwordBrush;
+	TSharedPtr<FSlateBrush> HammerBrush;
+	TSharedPtr<FSlateBrush> AxeBrush;
+	TSharedPtr<FSlateBrush> ArmorBrush;
 	bool bIconsLoaded = false;
 
 	void EnsureIconsLoaded();

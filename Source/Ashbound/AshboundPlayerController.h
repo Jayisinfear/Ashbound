@@ -56,6 +56,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Save")
 	void MarkBossDefeatedAndSave();
 
+	UFUNCTION(BlueprintPure, Category = "Save")
+	bool WasBossDefeated() const { return bBossDefeatedSaved; }
+
+	UFUNCTION(BlueprintCallable, Category = "Save")
+	void RematchBoss();
+
+	UFUNCTION(BlueprintCallable, Category = "Save")
+	void StartNewGame();
+
 	UFUNCTION(BlueprintCallable, Category = "Settings")
 	void ApplyAudioSettings(float InMaster, float InSFX, float InAmb, float InMusic);
 
@@ -107,6 +116,7 @@ protected:
 	bool bBossMusicActive = false;
 	bool bBossDefeatedSaved = false;
 	bool bSaveLoaded = false;
+	bool bSuppressSave = false;
 	EPlayerWeaponType LoadedWeapon = EPlayerWeaponType::Sword;
 	EPlayerArmorType LoadedArmor = EPlayerArmorType::KnightPlate;
 	int32 LoadedAshRunes = 0;

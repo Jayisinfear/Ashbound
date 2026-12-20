@@ -4,6 +4,8 @@
 #include "AI/CombatAIComponent.h"
 #include "World/BossArenaGate.h"
 #include "World/GrapplePoint.h"
+#include "World/AshboundWorldSubsystem.h"
+#include "AI/AshboundEnemy.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Components/ProstheticComponent.h"
@@ -55,6 +57,9 @@ void UAshboundHUDWidget::ResetRuntimeCaches()
 	bToolTextDirty = true;
 	bPlayerTrailInitialized = false;
 	bLastStaminaMode = true;
+	LastTargetHealth = -1.0f;
+	ComboDamageTally = 0.0f;
+	ComboDamageFadeEndTime = 0.0;
 	LastAshShown = -1;
 	LastLevelShown = -1;
 	LastFlaskShown = -1;
@@ -76,9 +81,13 @@ void UAshboundHUDWidget::ResetTransientPointers()
 	TargetClusterRoot = nullptr;
 	OrnateTargetNameText = nullptr;
 	OrnateTargetPipsText = nullptr;
+	OrnateTargetDamageText = nullptr;
 	OrnateTargetHPTrailBar = nullptr;
 	OrnateTargetHPBar = nullptr;
 	OrnateTargetPostureBar = nullptr;
+	MiniBarRoots.Empty();
+	MiniBarHP.Empty();
+	MiniBarPosture.Empty();
 	QuickSlotsRoot = nullptr;
 	ActiveWeaponIconImg = nullptr;
 	QuickFlaskCountText = nullptr;
@@ -243,6 +252,11 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	OrnateTargetNameText->SetShadowOffset(FVector2D(1.5f, 1.5f));
 	OrnateTargetNameText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
 	NameRow->AddChildToHorizontalBox(OrnateTargetNameText);
+	OrnateTargetDamageText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_TargetComboDmg"));
+	OrnateTargetDamageText->SetText(FText::GetEmpty());
+	OrnateTargetDamageText->SetFont(AshboundHUDStyle::MakeFont(13, true));
+	OrnateTargetDamageText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.85f, 0.45f, 0.0f)));
+	NameRow->AddChildToHorizontalBox(OrnateTargetDamageText)->SetPadding(FMargin(14.0f, 0.0f, 0.0f, 0.0f));
 	UVerticalBoxSlot* NameSlot = TargetCol->AddChildToVerticalBox(NameRow);
 	NameSlot->SetHorizontalAlignment(HAlign_Center);
 	NameSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
@@ -414,6 +428,48 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 		RSlot->SetAutoSize(true);
 		RSlot->SetZOrder(2);
 	}
+
+	// 5. POOLED WORLD-SPACE MINI HP/STANCE BARS FOR DAMAGED NON-LOCKED ENEMIES
+	MiniBarRoots.Empty();
+	MiniBarHP.Empty();
+	MiniBarPosture.Empty();
+	for (int32 i = 0; i < 4; ++i)
+	{
+		UVerticalBox* MiniV = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), *FString::Printf(TEXT("ER_MiniRoot_%d"), i));
+		UBorder* Frame = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("ER_MiniFrame_%d"), i));
+		Frame->SetBrushColor(AshboundHUDStyle::BronzeBevel);
+		Frame->SetPadding(FMargin(1.0f));
+		USizeBox* HPSz = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), *FString::Printf(TEXT("ER_MiniHPSz_%d"), i));
+		HPSz->SetWidthOverride(92.0f);
+		HPSz->SetHeightOverride(6.0f);
+		UProgressBar* MHP = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), *FString::Printf(TEXT("ER_MiniHP_%d"), i));
+		MHP->SetPercent(1.0f);
+		StyleTransparentBar(MHP, AshboundHUDStyle::CrimsonFill);
+		HPSz->SetContent(MHP);
+		Frame->SetContent(HPSz);
+		MiniV->AddChildToVerticalBox(Frame);
+
+		USizeBox* PSz = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), *FString::Printf(TEXT("ER_MiniPSz_%d"), i));
+		PSz->SetWidthOverride(76.0f);
+		PSz->SetHeightOverride(3.0f);
+		UProgressBar* MP = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), *FString::Printf(TEXT("ER_MiniPost_%d"), i));
+		MP->SetPercent(0.0f);
+		StyleTransparentBar(MP, FLinearColor(0.95f, 0.68f, 0.14f, 1.0f));
+		PSz->SetContent(MP);
+		MiniV->AddChildToVerticalBox(PSz)->SetHorizontalAlignment(HAlign_Center);
+
+		MiniV->SetVisibility(ESlateVisibility::Collapsed);
+		if (UCanvasPanelSlot* MSlot = RootCanvas->AddChildToCanvas(MiniV))
+		{
+			MSlot->SetAnchors(FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
+			MSlot->SetAlignment(FVector2D(0.5f, 1.0f));
+			MSlot->SetAutoSize(true);
+			MSlot->SetZOrder(1);
+		}
+		MiniBarRoots.Add(MiniV);
+		MiniBarHP.Add(MHP);
+		MiniBarPosture.Add(MP);
+	}
 }
 
 void UAshboundHUDWidget::NativeConstruct()
@@ -517,9 +573,12 @@ void UAshboundHUDWidget::CacheAndBindPlayer()
 		CachedPlayer->GetCombatStateComponent()->OnPerilousTelegraph.AddUniqueDynamic(this, &UAshboundHUDWidget::HandlePerilousTelegraph);
 		CachedPlayer->GetCombatStateComponent()->OnIncomingAttackTelegraph.AddUniqueDynamic(this, &UAshboundHUDWidget::HandleIncomingAttackTelegraph);
 	}
-	if (!CachedArenaGate.IsValid() && GetWorld())
+	if (!CachedArenaGate.IsValid())
 	{
-		CachedArenaGate = Cast<ABossArenaGate>(UGameplayStatics::GetActorOfClass(GetWorld(), ABossArenaGate::StaticClass()));
+		if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+		{
+			CachedArenaGate = Reg->GetArenaGate();
+		}
 	}
 	AActor* GateBoss = CachedArenaGate.IsValid() ? CachedArenaGate->LinkedBoss.Get() : nullptr;
 	if (BoundBossActor.Get() != GateBoss)
@@ -552,11 +611,6 @@ void UAshboundHUDWidget::HandleBossDefeated(AActor* DeadBoss)
 		VictoryBannerText->SetText(FText::FromString(bSekiro ? TEXT("IMMORTALITY SEVERED\nSHINOBI EXECUTION") : TEXT("DEMIGOD FELLED")));
 		VictoryBannerText->SetVisibility(ESlateVisibility::HitTestInvisible);
 		VictoryHideWorldTime = GetWorld()->GetTimeSeconds() + 4.5;
-	}
-	if (CachedPlayer.IsValid())
-	{
-		if (UPostureComponent* PlayerPosture = CachedPlayer->GetPostureComponent()) { PlayerPosture->RestoreAll(); }
-		if (UProstheticComponent* Prosthetic = CachedProsthetic.Get()) { Prosthetic->RestoreEmblems(); }
 	}
 }
 
@@ -809,15 +863,39 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	}
 	if (bHasTarget)
 	{
-		const float TPct = (TargetPosture->MaxHealth > 0.0f) ? FMath::Clamp(TargetPosture->GetHealth() / TargetPosture->MaxHealth, 0.0f, 1.0f) : 0.0f;
+		const float CurTHP = TargetPosture->GetHealth();
+		const float TPct = (TargetPosture->MaxHealth > 0.0f) ? FMath::Clamp(CurTHP / TargetPosture->MaxHealth, 0.0f, 1.0f) : 0.0f;
 		if (LastTargetActor.Get() != Target)
 		{
 			LastTargetActor = Target;
 			TargetTrailPercent = TPct;
+			LastTargetHealth = CurTHP;
+			ComboDamageTally = 0.0f;
+			ComboDamageFadeEndTime = 0.0;
 		}
 		else
 		{
 			TargetTrailPercent = (TPct > TargetTrailPercent) ? TPct : FMath::Clamp(FMath::FInterpTo(TargetTrailPercent, TPct, InDeltaTime, 1.4f), 0.0f, 1.0f);
+			if (LastTargetHealth >= 0.0f && CurTHP < LastTargetHealth - 0.1f)
+			{
+				ComboDamageTally = (Now <= ComboDamageFadeEndTime) ? (ComboDamageTally + (LastTargetHealth - CurTHP)) : (LastTargetHealth - CurTHP);
+				ComboDamageFadeEndTime = Now + 2.2;
+			}
+			LastTargetHealth = CurTHP;
+		}
+		if (OrnateTargetDamageText)
+		{
+			if (ComboDamageTally >= 1.0f && Now <= ComboDamageFadeEndTime)
+			{
+				const float DmgAlpha = FMath::Clamp(static_cast<float>((ComboDamageFadeEndTime - Now) / 0.8), 0.0f, 1.0f);
+				OrnateTargetDamageText->SetText(FText::FromString(FString::Printf(TEXT("%d"), FMath::RoundToInt(ComboDamageTally))));
+				OrnateTargetDamageText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.85f, 0.45f, DmgAlpha)));
+			}
+			else
+			{
+				ComboDamageTally = 0.0f;
+				OrnateTargetDamageText->SetText(FText::GetEmpty());
+			}
 		}
 		if (OrnateTargetHPBar) { OrnateTargetHPBar->SetPercent(TPct); }
 		if (OrnateTargetHPTrailBar) { OrnateTargetHPTrailBar->SetPercent(TargetTrailPercent); }
@@ -860,15 +938,66 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	else
 	{
 		LastTargetActor.Reset();
+		LastTargetHealth = -1.0f;
+		ComboDamageTally = 0.0f;
+		if (OrnateTargetDamageText) { OrnateTargetDamageText->SetText(FText::GetEmpty()); }
 	}
 
-	// 5. WORLD-SPACE LOCK-ON DIAMOND, GRAPPLE & PROMPTS
+	// 5. WORLD-SPACE LOCK-ON DIAMOND, MINI-BARS, GRAPPLE & PROMPTS
 	APlayerController* PC = GetOwningPlayer();
 	int32 VPW = 0, VPH = 0;
 	if (PC) { PC->GetViewportSize(VPW, VPH); }
 	const auto IsInViewport = [&](const FVector2D& Pos) { return VPW > 0 && VPH > 0 && Pos.X >= 0.0f && Pos.X <= VPW && Pos.Y >= 0.0f && Pos.Y <= VPH; };
 	const auto IsInSafeViewport = [&](const FVector2D& Pos) { return VPW > 0 && VPH > 0 && Pos.X >= VPW * 0.14f && Pos.X <= VPW * 0.86f && Pos.Y >= VPH * 0.12f && Pos.Y <= VPH * 0.85f; };
 	const float DPIScale = FMath::Max(0.25f, UWidgetLayoutLibrary::GetViewportScale(this));
+
+	// Render mini HP/stance bars above up to 4 damaged non-locked living enemies!
+	int32 MiniIdx = 0;
+	if (PC && bPlayerAliveHUD && MiniBarRoots.Num() > 0)
+	{
+		if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+		{
+			TArray<AAshboundEnemy*> Enemies;
+			Reg->GetRegisteredEnemies(Enemies);
+			for (AAshboundEnemy* E : Enemies)
+			{
+				if (MiniIdx >= MiniBarRoots.Num()) break;
+				if (!IsValid(E) || E == Target || Cast<AAshboundBossCharacter>(E)) continue;
+				const UPostureComponent* EP = E->GetPostureComponent();
+				if (!EP || !EP->IsAlive() || EP->MaxHealth <= 0.0f) continue;
+				const float HPFrac = EP->GetHealth() / EP->MaxHealth;
+				if (HPFrac >= 0.995f && EP->GetPosture() < 1.0f) continue;
+				const FVector HeadWorld = E->GetActorLocation() + FVector(0.0f, 0.0f, 128.0f);
+				bool bOccluded = false;
+				if (GetWorld() && PC->PlayerCameraManager)
+				{
+					FHitResult VisHit;
+					FCollisionQueryParams VisParams(SCENE_QUERY_STAT(AshboundMiniBarLoS), false, CachedPlayer.Get());
+					VisParams.AddIgnoredActor(E);
+					bOccluded = GetWorld()->LineTraceSingleByChannel(VisHit, PC->PlayerCameraManager->GetCameraLocation(), HeadWorld, ECC_Visibility, VisParams);
+				}
+				FVector2D SPos = FVector2D::ZeroVector;
+				if (!bOccluded && PC->ProjectWorldLocationToScreen(HeadWorld, SPos, true) && IsInViewport(SPos))
+				{
+					if (UCanvasPanelSlot* MSlot = Cast<UCanvasPanelSlot>(MiniBarRoots[MiniIdx]->Slot))
+					{
+						MSlot->SetPosition(SPos / DPIScale);
+					}
+					if (MiniBarHP.IsValidIndex(MiniIdx) && MiniBarHP[MiniIdx]) { MiniBarHP[MiniIdx]->SetPercent(FMath::Clamp(HPFrac, 0.0f, 1.0f)); }
+					if (MiniBarPosture.IsValidIndex(MiniIdx) && MiniBarPosture[MiniIdx] && EP->MaxPosture > 0.0f)
+					{
+						MiniBarPosture[MiniIdx]->SetPercent(FMath::Clamp(EP->GetPosture() / EP->MaxPosture, 0.0f, 1.0f));
+					}
+					MiniBarRoots[MiniIdx]->SetVisibility(ESlateVisibility::HitTestInvisible);
+					++MiniIdx;
+				}
+			}
+		}
+	}
+	for (int32 i = MiniIdx; i < MiniBarRoots.Num(); ++i)
+	{
+		if (MiniBarRoots[i]) { MiniBarRoots[i]->SetVisibility(ESlateVisibility::Collapsed); }
+	}
 
 	if (LockOnReticle)
 	{

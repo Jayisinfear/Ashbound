@@ -24,6 +24,7 @@ public:
 	AAshboundEnemy();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	virtual void NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType) override;
 	virtual void ResetCombatActor_Implementation() override;

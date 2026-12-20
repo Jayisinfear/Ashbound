@@ -21,6 +21,7 @@ public:
 	ABossArenaGate();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void ResetCombatActor_Implementation() override;
 
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "BossArena")

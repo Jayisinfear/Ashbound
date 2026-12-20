@@ -289,6 +289,7 @@ private:
 	float FogGateWalkRemaining = 0.0f;
 	double HeavyChargeStartWorldTime = 0.0;
 	bool bRestoreCameraLagNextTick = false;
+	TSharedPtr<struct FStreamableHandle> ArmorPreloadHandle;
 	bool bDeathblowCameraActive = false;
 	bool bDeathblowSlowMoApplied = false;
 	bool bDeathblowImpactPunchDone = false;

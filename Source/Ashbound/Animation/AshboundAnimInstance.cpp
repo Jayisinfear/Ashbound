@@ -140,8 +140,8 @@ void UAshboundAnimInstance::UpdateFootIKGameThread(float DeltaSeconds)
 	{
 		LeftFootEffectorZ = FMath::FInterpTo(LeftFootEffectorZ, 0.0f, InterpSpd, 10.0f);
 		RightFootEffectorZ = FMath::FInterpTo(RightFootEffectorZ, 0.0f, InterpSpd, 10.0f);
-		LeftFootEffectorLoc = FMath::VInterpTo(LeftFootEffectorLoc, FVector::ZeroVector, InterpSpd, 10.0f);
-		RightFootEffectorLoc = FMath::VInterpTo(RightFootEffectorLoc, FVector::ZeroVector, InterpSpd, 10.0f);
+		LeftFootEffectorLoc = FMath::VInterpTo(LeftFootEffectorLoc, FVector(0.0f, 0.0f, LeftFootEffectorZ), InterpSpd, 14.0f);
+		RightFootEffectorLoc = FMath::VInterpTo(RightFootEffectorLoc, FVector(0.0f, 0.0f, RightFootEffectorZ), InterpSpd, 14.0f);
 		PelvisOffsetZ = FMath::FInterpTo(PelvisOffsetZ, 0.0f, InterpSpd, 10.0f);
 		LeftFootRot = FMath::RInterpTo(LeftFootRot, FRotator::ZeroRotator, InterpSpd, 10.0f);
 		RightFootRot = FMath::RInterpTo(RightFootRot, FRotator::ZeroRotator, InterpSpd, 10.0f);

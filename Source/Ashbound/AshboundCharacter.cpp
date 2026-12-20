@@ -30,6 +30,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "Engine/StreamableManager.h"
+#include "Engine/AssetManager.h"
+#include "World/AshboundWorldSubsystem.h"
 #include "Ashbound.h"
 
 DEFINE_LOG_CATEGORY(LogTemplateCharacter);
@@ -131,6 +134,17 @@ void AAshboundCharacter::BeginPlay()
 		BaseMaxHealth = PostureComp->MaxHealth;
 		BaseMaxStamina = PostureComp->MaxStamina;
 		BaseStaminaRegen = PostureComp->StaminaRegenPerSec;
+	}
+	// Preload all 4 armor skin meshes asynchronously so mid-game armor swaps never hitch!
+	if (UAssetManager* AM = UAssetManager::GetIfInitialized())
+	{
+		TArray<FSoftObjectPath> ArmorPaths = {
+			FSoftObjectPath(TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Meshes/Greystone.Greystone")),
+			FSoftObjectPath(TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Dragonlord/Meshes/Greystone_Dragonlord.Greystone_Dragonlord")),
+			FSoftObjectPath(TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Novaborn/Meshes/Greystone_Novaborn.Greystone_Novaborn")),
+			FSoftObjectPath(TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/WhiteTiger/Meshes/Greystone_WhiteTiger.Greystone_WhiteTiger"))
+		};
+		ArmorPreloadHandle = AM->GetStreamableManager().RequestAsyncLoad(ArmorPaths, FStreamableDelegate());
 	}
 	if (WarHammerMeshComp)
 	{
@@ -660,6 +674,10 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 		{
 			UGameplayStatics::PlaySound2D(GetWorld(), EquipSFX, 0.90f * CombatStateComp->SFXVolumeScale, bUseAxe ? 1.12f : 1.0f);
 		}
+		if (UNiagaraSystem* Glint = CombatStateComp->FeedbackData->WallClankSparkVFX ? CombatStateComp->FeedbackData->WallClankSparkVFX.Get() : CombatStateComp->FeedbackData->ParryGlintVFX.Get())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Glint, GetActorLocation() + GetActorForwardVector() * 42.0f + FVector(0.0f, 0.0f, 22.0f), FRotator::ZeroRotator, FVector(0.55f));
+		}
 	}
 }
 
@@ -724,19 +742,15 @@ void AAshboundCharacter::EquipArmor(EPlayerArmorType NewArmor, bool bPlayAudio)
 	}
 	if (PostureComp)
 	{
-		const float OldMax = FMath::Max(1.0f, PostureComp->MaxHealth);
-		const float Pct = FMath::Clamp(PostureComp->GetHealth() / OldMax, 0.0f, 1.0f);
 		const float VigorBonusHP = (VigorLevel - 1) * 15.0f;
 		const float EndBonusStam = (EnduranceLevel - 1) * 12.0f;
 		const float EndBonusRegen = (EnduranceLevel - 1) * 2.5f;
 		PostureComp->MaxHealth = BaseMaxHealth + VigorBonusHP + BonusHP;
 		PostureComp->MaxStamina = BaseMaxStamina + EndBonusStam;
 		PostureComp->StaminaRegenPerSec = (BaseStaminaRegen + EndBonusRegen) * StamRegenMult;
-		if (PostureComp->IsAlive() && Pct > 0.99f && (BonusHP > 0.0f || VigorBonusHP > 0.0f))
-		{
-			PostureComp->ApplyHealAmount(PostureComp->MaxHealth - PostureComp->GetHealth());
-		}
+		// Clamp cleanly without granting free heal exploits when swapping armor sets!
 		PostureComp->ClampHealthToMax();
+		PostureComp->ClampStaminaToMax();
 	}
 	if (bPlayAudio && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData)
 	{
@@ -820,9 +834,16 @@ bool AAshboundCharacter::TryLevelUpStat(int32 StatIdx)
 	{
 		PostureComp->RestoreAll();
 	}
-	if (GetWorld() && CombatStateComp && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->LevelUpSFX)
+	if (UWorld* World = GetWorld(); World && CombatStateComp && CombatStateComp->FeedbackData)
 	{
-		UGameplayStatics::PlaySound2D(GetWorld(), CombatStateComp->FeedbackData->LevelUpSFX, 0.90f * CombatStateComp->SFXVolumeScale, 1.0f);
+		if (CombatStateComp->FeedbackData->LevelUpSFX)
+		{
+			UGameplayStatics::PlaySound2D(World, CombatStateComp->FeedbackData->LevelUpSFX, 0.90f * CombatStateComp->SFXVolumeScale, 1.0f);
+		}
+		if (CombatStateComp->FeedbackData->HammerSlamImpactVFX)
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, CombatStateComp->FeedbackData->HammerSlamImpactVFX, GetActorLocation() - FVector(0.0f, 0.0f, 80.0f), FRotator::ZeroRotator, FVector(0.85f));
+		}
 	}
 	if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetController()))
 	{
@@ -964,12 +985,12 @@ void AAshboundCharacter::OnAttackPressed()
 	{
 		return;
 	}
-	if (GetWorld())
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 	{
 		const float MaxDistSq = FMath::Square(CombatStateComp->DeathblowMaxRange);
-		TArray<AActor*> Enemies;
-		UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Enemies);
-		for (AActor* EnemyActor : Enemies)
+		TArray<AAshboundEnemy*> Enemies;
+		Reg->GetRegisteredEnemies(Enemies);
+		for (AAshboundEnemy* EnemyActor : Enemies)
 		{
 			if (IsValid(EnemyActor) && EnemyActor != DeathblowTarget &&
 				FVector::DistSquared(GetActorLocation(), EnemyActor->GetActorLocation()) <= MaxDistSq &&
@@ -1115,15 +1136,15 @@ void AAshboundCharacter::OnInteractPressed()
 		}
 
 		// No resurrection nodes left: respawn cleanly at nearest Sculptor's Idol if present.
-		if (GetWorld())
+		if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 		{
-			TArray<AActor*> Idols;
-			UGameplayStatics::GetAllActorsOfClass(GetWorld(), ASculptorsIdol::StaticClass(), Idols);
+			TArray<ASculptorsIdol*> Idols;
+			Reg->GetRegisteredIdols(Idols);
 			ASculptorsIdol* NearestIdol = nullptr;
 			float BestDistSq = FLT_MAX;
-			for (AActor* Actor : Idols)
+			for (ASculptorsIdol* Idol : Idols)
 			{
-				if (ASculptorsIdol* Idol = Cast<ASculptorsIdol>(Actor))
+				if (IsValid(Idol))
 				{
 					const float DistSq = FVector::DistSquared(GetActorLocation(), Idol->GetActorLocation());
 					if (DistSq < BestDistSq)
@@ -1184,13 +1205,13 @@ void AAshboundCharacter::OnInteractPressed()
 		return;
 	}
 
-	TArray<AActor*> Idols;
-	UGameplayStatics::GetAllActorsOfClass(GetWorld(), ASculptorsIdol::StaticClass(), Idols);
-	for (AActor* Actor : Idols)
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 	{
-		if (ASculptorsIdol* Idol = Cast<ASculptorsIdol>(Actor))
+		TArray<ASculptorsIdol*> Idols;
+		Reg->GetRegisteredIdols(Idols);
+		for (ASculptorsIdol* Idol : Idols)
 		{
-			if (FVector::Dist(GetActorLocation(), Idol->GetActorLocation()) <= Idol->InteractionRadius)
+			if (IsValid(Idol) && FVector::Dist(GetActorLocation(), Idol->GetActorLocation()) <= Idol->InteractionRadius)
 			{
 				if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetController()))
 				{
@@ -1309,8 +1330,11 @@ AActor* AAshboundCharacter::FindBestLockOnTarget(float ScreenDirBias) const
 	}
 
 	const APlayerController* PC = Cast<APlayerController>(GetController());
-	TArray<AActor*> Enemies;
-	UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Enemies);
+	TArray<AAshboundEnemy*> Enemies;
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->GetRegisteredEnemies(Enemies);
+	}
 
 	struct FCandidateTarget
 	{
@@ -1509,12 +1533,14 @@ void AAshboundCharacter::EnforceMeleeCapsuleSeparation(float DeltaSeconds)
 	}
 	// Accumulate a bounded horizontal separation vector across nearby living duelists so bodies never fuse.
 	const FVector MyLoc = GetActorLocation();
-	TArray<AActor*> Enemies;
-	UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Enemies);
-	FVector AccumulatedPush = FVector::ZeroVector;
-	for (AActor* Actor : Enemies)
+	TArray<AAshboundEnemy*> Enemies;
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 	{
-		const AAshboundEnemy* Enemy = Cast<AAshboundEnemy>(Actor);
+		Reg->GetRegisteredEnemies(Enemies);
+	}
+	FVector AccumulatedPush = FVector::ZeroVector;
+	for (AAshboundEnemy* Enemy : Enemies)
+	{
 		const UPostureComponent* EnemyPosture = Enemy ? Enemy->GetPostureComponent() : nullptr;
 		if (!Enemy || !EnemyPosture || !EnemyPosture->IsAlive())
 		{

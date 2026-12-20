@@ -1,6 +1,7 @@
 #include "AI/CombatAIComponent.h"
 #include "AI/AshboundEnemy.h"
 #include "AI/AshboundBossCharacter.h"
+#include "World/AshboundWorldSubsystem.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
@@ -380,17 +381,17 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 				OwnerPawn->AddMovementInput(StrafeDir, bIsFeelGauntletDummy ? 0.42f : 0.48f);
 			}
 		}
-		// Allied spacing (anti-bunching): flank instead of stacking on top of neighboring enemies!
-		if (GetWorld())
+		// Allied spacing (anti-bunching): flank using cached world registry instead of scanning actors per tick!
+		if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 		{
-			TArray<AActor*> Allies;
-			UGameplayStatics::GetAllActorsOfClass(GetWorld(), AAshboundEnemy::StaticClass(), Allies);
+			TArray<AAshboundEnemy*> Allies;
+			Reg->GetRegisteredEnemies(Allies);
 			FVector Separation = FVector::ZeroVector;
 			const FVector MyLoc = OwnerPawn->GetActorLocation();
-			for (AActor* Ally : Allies)
+			for (AAshboundEnemy* Ally : Allies)
 			{
 				if (!Ally || Ally == OwnerPawn) continue;
-				const UPostureComponent* AllyPosture = Ally->FindComponentByClass<UPostureComponent>();
+				const UPostureComponent* AllyPosture = Ally->GetPostureComponent();
 				if (!AllyPosture || !AllyPosture->IsAlive()) continue;
 				const FVector Diff = MyLoc - Ally->GetActorLocation();
 				const float D2 = Diff.Size2D();
@@ -518,6 +519,10 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 				MoveCooldownReadyTimes.Add(FollowupId, Now + static_cast<double>(FollowupRow->CooldownSec));
 			}
 			NextDecisionTime = Now + static_cast<double>(DecisionIntervalSec);
+		}
+		else
+		{
+			NextDecisionTime = Now + 0.08;
 		}
 		return;
 	}

@@ -1,6 +1,8 @@
 #include "World/BossArenaGate.h"
+#include "World/AshboundWorldSubsystem.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/ProstheticComponent.h"
 #include "AI/AshboundBossCharacter.h"
 #include "AI/CombatAIComponent.h"
 #include "Combat/PostureComponent.h"
@@ -58,14 +60,41 @@ void ABossArenaGate::BeginPlay()
 	}
 
 	EntryTrigger->OnComponentBeginOverlap.AddDynamic(this, &ABossArenaGate::OnEntryBeginOverlap);
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->RegisterArenaGate(this);
+	}
 	SetLinkedBoss(LinkedBoss);
+}
+
+void ABossArenaGate::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		Reg->UnregisterArenaGate(this);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void ABossArenaGate::SetLinkedBoss(AAshboundBossCharacter* NewBoss)
 {
+	if (LinkedBoss == NewBoss)
+	{
+		if (LinkedBoss && LinkedBoss->GetPostureComponent())
+		{
+			LinkedBoss->GetPostureComponent()->OnActorDied.AddUniqueDynamic(this, &ABossArenaGate::HandleBossDied);
+		}
+		return;
+	}
 	if (LinkedBoss && LinkedBoss->GetPostureComponent())
 	{
 		LinkedBoss->GetPostureComponent()->OnActorDied.RemoveDynamic(this, &ABossArenaGate::HandleBossDied);
+	}
+	bEncounterActive = false;
+	FogBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	if (FogWallMesh)
+	{
+		FogWallMesh->SetVisibility(false);
 	}
 
 	LinkedBoss = NewBoss;
@@ -118,6 +147,10 @@ void ABossArenaGate::OnEntryBeginOverlap(
 
 void ABossArenaGate::HandleBossDied(AActor* DeadBoss)
 {
+	if (!DeadBoss || DeadBoss != LinkedBoss || !bEncounterActive)
+	{
+		return;
+	}
 	bEncounterActive = false;
 	FogBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	if (FogWallMesh)
@@ -128,6 +161,18 @@ void ABossArenaGate::HandleBossDied(AActor* DeadBoss)
 	{
 		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
 		{
+			// Refill player flasks & spirit emblems directly from encounter logic (never from HUD!).
+			if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(PC->GetPawn()))
+			{
+				if (UPostureComponent* PlayerPosture = PlayerChar->GetPostureComponent())
+				{
+					PlayerPosture->RestoreAll();
+				}
+				if (UProstheticComponent* Prosthetic = PlayerChar->FindComponentByClass<UProstheticComponent>())
+				{
+					Prosthetic->RestoreEmblems();
+				}
+			}
 			PC->StopBossMusic();
 			PC->MarkBossDefeatedAndSave();
 		}
