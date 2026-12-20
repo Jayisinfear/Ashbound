@@ -1069,8 +1069,9 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			const bool bBroken = LockedPosture->IsPostureBroken();
 			const bool bSekiroDeflect = PlayerState && PlayerState->bEnableSekiroDeflect;
 			const bool bParryFlash = bSekiroDeflect && bPlayerAliveHUD && bParryCueActive && (!ParryCueAttacker.IsValid() || ParryCueAttacker.Get() == Locked) && (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime);
+			// Keep the world reticle iconic (never duplicate "[CRITICAL]" text right behind center "CRITICAL [LMB]"!).
 			const FString ReticleStr = bBroken
-				? (bSekiroDeflect ? TEXT("[DEATHBLOW]") : TEXT("[CRITICAL]"))
+				? TEXT("\u25C9")
 				: (bParryFlash ? TEXT("\u25C8") : TEXT("\u25C6"));
 			const FLinearColor ReticleCol = bBroken
 				? FLinearColor(0.98f, 0.14f, 0.12f, 1.0f)

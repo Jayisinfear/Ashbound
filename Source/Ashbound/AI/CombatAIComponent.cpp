@@ -99,8 +99,8 @@ void UCombatAIComponent::ActivateEncounter(AActor* TargetActor)
 				GetWorld(),
 				CombatStateComp->FeedbackData->BossRoarSFX,
 				GetOwner()->GetActorLocation(),
-				0.96f * CombatStateComp->SFXVolumeScale,
-				0.98f,
+				0.38f * CombatStateComp->SFXVolumeScale,
+				0.96f,
 				0.0f,
 				CombatStateComp->FeedbackData->CombatAttenuation.Get());
 		}

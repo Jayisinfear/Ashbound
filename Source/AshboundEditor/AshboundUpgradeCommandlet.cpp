@@ -49,6 +49,8 @@
 #include "EngineUtils.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionPanner.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionFresnel.h"
 #include "MaterialShared.h"
 #include "Sound/SoundWave.h"
@@ -920,16 +922,21 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 		}
 	}
 
-	// 7. Strip broken AudioModulation/Submix/Attenuation refs from /Game/Audio/AshboundAmb/* -> ZERO LoadErrors!
-	for (const TCHAR* AmbPkg : {
-		TEXT("/Game/Audio/AshboundAmb/sfx_Ambient_SpookyTrees_01.sfx_Ambient_SpookyTrees_01"),
-		TEXT("/Game/Audio/AshboundAmb/sfx_Ambient_DistCrows.sfx_Ambient_DistCrows"),
-		TEXT("/Game/Audio/AshboundAmb/mx_Village_Basses_Layer2_DIS_4-4_80bpm_59bar+2tails_l.mx_Village_Basses_Layer2_DIS_4-4_80bpm_59bar+2tails_l"),
-		TEXT("/Game/Audio/AshboundAmb/mx_Village_Perc_Layer3_DIS_4-4_80bpm_59bar+2tails_l.mx_Village_Perc_Layer3_DIS_4-4_80bpm_59bar+2tails_l"),
-		TEXT("/Game/Audio/AshboundAmb/mx_Village_Enter_Sign_Stinger.mx_Village_Enter_Sign_Stinger") })
+	// 7. Strip broken AudioModulation/Submix/Attenuation refs & fix zero-volume/looping bugs on /Game/Audio/AshboundAmb/* -> ZERO LoadErrors!
+	struct FAmbWaveCfg { const TCHAR* Path; float Volume; bool bLoop; };
+	const FAmbWaveCfg AmbWaves[] = {
+		{ TEXT("/Game/Audio/AshboundAmb/sfx_Ambient_SpookyTrees_01.sfx_Ambient_SpookyTrees_01"), 1.0f, true },
+		{ TEXT("/Game/Audio/AshboundAmb/sfx_Ambient_DistCrows.sfx_Ambient_DistCrows"), 0.85f, false },
+		{ TEXT("/Game/Audio/AshboundAmb/mx_Village_Basses_Layer2_DIS_4-4_80bpm_59bar+2tails_l.mx_Village_Basses_Layer2_DIS_4-4_80bpm_59bar+2tails_l"), 0.80f, true },
+		{ TEXT("/Game/Audio/AshboundAmb/mx_Village_Perc_Layer3_DIS_4-4_80bpm_59bar+2tails_l.mx_Village_Perc_Layer3_DIS_4-4_80bpm_59bar+2tails_l"), 0.78f, true },
+		{ TEXT("/Game/Audio/AshboundAmb/mx_Village_Enter_Sign_Stinger.mx_Village_Enter_Sign_Stinger"), 0.88f, false },
+	};
+	for (const FAmbWaveCfg& Cfg : AmbWaves)
 	{
-		if (USoundWave* SW = LoadObject<USoundWave>(nullptr, AmbPkg))
+		if (USoundWave* SW = LoadObject<USoundWave>(nullptr, Cfg.Path))
 		{
+			SW->Volume = Cfg.Volume;
+			SW->bLooping = Cfg.bLoop;
 			SW->AttenuationSettings = nullptr;
 			SW->SoundSubmixObject = nullptr;
 			SW->SoundSubmixSends.Empty();
@@ -945,7 +952,7 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 			}
 			else
 			{
-				UE_LOG(LogTemp, Display, TEXT("[Upgrade] Cleaned broken modulation/submix refs on %s"), *SW->GetName());
+				UE_LOG(LogTemp, Display, TEXT("[Upgrade] Cleaned %s (vol=%.2f loop=%d)"), *SW->GetName(), SW->Volume, SW->bLooping ? 1 : 0);
 			}
 		}
 	}
@@ -989,6 +996,7 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 	ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_Icon_WarHammer.png"), TEXT("/Game/Ashbound/UI/Icons"), TEXT("T_Icon_WarHammer"), true);
 	ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_Icon_Axe.png"), TEXT("/Game/Ashbound/UI/Icons"), TEXT("T_Icon_Axe"), true);
 	UTexture2D* MoonTex = ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_AAA_Moon.png"), TEXT("/Game/Ashbound/Materials"), TEXT("T_AAA_Moon"), false);
+	UTexture2D* FogMistTex = ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_AAA_FogMist.png"), TEXT("/Game/Ashbound/Materials"), TEXT("T_AAA_FogMist"), false);
 
 	// 9. Fix Map Check usage flags on M_StoneFloor & M_BossSanctumFloor!
 	for (const TCHAR* FloorMatPath : {
@@ -1028,7 +1036,8 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 			TS->Texture = MoonTex;
 			MoonMat->GetExpressionCollection().AddExpression(TS);
 			auto* Boost = NewObject<UMaterialExpressionConstant3Vector>(MoonMat);
-			Boost->Constant = FLinearColor(1.35f, 1.45f, 1.65f);
+			// Keep peak highlights strictly below bloom blowout so real lunar craters & maria read sharply!
+			Boost->Constant = FLinearColor(0.86f, 0.94f, 1.08f);
 			MoonMat->GetExpressionCollection().AddExpression(Boost);
 			auto* Mul = NewObject<UMaterialExpressionMultiply>(MoonMat);
 			Mul->A.Connect(0, TS);
@@ -1084,6 +1093,143 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 	if (!SavePkg(LanternMat))
 	{
 		UE_LOG(LogTemp, Error, TEXT("[Upgrade] Failed to save M_AAA_LanternFlame"));
+	}
+
+	// 10b. Rebuild M_BossFogWall with dual-scrolling wispy fBM mist + feathered edges (ZERO blinding flat white rectangle!)
+	if (FogMistTex)
+	{
+		UMaterial* FogMat = LoadObject<UMaterial>(nullptr, TEXT("/Game/Ashbound/Materials/M_BossFogWall.M_BossFogWall"));
+		if (!FogMat)
+		{
+			UPackage* FPkg = CreatePackage(TEXT("/Game/Ashbound/Materials/M_BossFogWall"));
+			FogMat = NewObject<UMaterial>(FPkg, TEXT("M_BossFogWall"), RF_Public | RF_Standalone);
+			FAssetRegistryModule::AssetCreated(FogMat);
+		}
+		FogMat->PreEditChange(nullptr);
+		if (UMaterialEditorOnlyData* Ed = FogMat->GetEditorOnlyData())
+		{
+			Ed->ExpressionCollection.Expressions.Empty();
+			Ed->BaseColor.Expression = nullptr;
+			Ed->EmissiveColor.Expression = nullptr;
+			Ed->Opacity.Expression = nullptr;
+
+			auto* UV = NewObject<UMaterialExpressionTextureCoordinate>(FogMat);
+			UV->CoordinateIndex = 0;
+			FogMat->GetExpressionCollection().AddExpression(UV);
+
+			// Two crossing drifting mist layers for Souls-style swirling fog wall
+			auto* Pan1 = NewObject<UMaterialExpressionPanner>(FogMat);
+			Pan1->Coordinate.Connect(0, UV);
+			Pan1->SpeedX = 0.032f;
+			Pan1->SpeedY = -0.095f;
+			FogMat->GetExpressionCollection().AddExpression(Pan1);
+
+			auto* Pan2 = NewObject<UMaterialExpressionPanner>(FogMat);
+			Pan2->Coordinate.Connect(0, UV);
+			Pan2->SpeedX = -0.024f;
+			Pan2->SpeedY = -0.060f;
+			FogMat->GetExpressionCollection().AddExpression(Pan2);
+
+			auto* Mist1 = NewObject<UMaterialExpressionTextureSample>(FogMat);
+			Mist1->Texture = FogMistTex;
+			Mist1->Coordinates.Connect(0, Pan1);
+			FogMat->GetExpressionCollection().AddExpression(Mist1);
+
+			auto* Mist2 = NewObject<UMaterialExpressionTextureSample>(FogMat);
+			Mist2->Texture = FogMistTex;
+			Mist2->Coordinates.Connect(0, Pan2);
+			FogMat->GetExpressionCollection().AddExpression(Mist2);
+
+			auto* Sum = NewObject<UMaterialExpressionMultiply>(FogMat);
+			Sum->A.Connect(0, Mist1);
+			Sum->B.Connect(0, Mist2);
+			FogMat->GetExpressionCollection().AddExpression(Sum);
+
+			auto* Boost = NewObject<UMaterialExpressionMultiply>(FogMat);
+			Boost->A.Connect(0, Sum);
+			Boost->ConstB = 3.2f;
+			FogMat->GetExpressionCollection().AddExpression(Boost);
+
+			auto* MistClp = NewObject<UMaterialExpressionClamp>(FogMat);
+			MistClp->Input.Connect(0, Boost);
+			MistClp->MinDefault = 0.0f;
+			MistClp->MaxDefault = 1.0f;
+			FogMat->GetExpressionCollection().AddExpression(MistClp);
+
+			auto* DarkCol = NewObject<UMaterialExpressionConstant3Vector>(FogMat);
+			DarkCol->Constant = FLinearColor(0.035f, 0.042f, 0.058f);
+			FogMat->GetExpressionCollection().AddExpression(DarkCol);
+
+			auto* WispCol = NewObject<UMaterialExpressionConstant3Vector>(FogMat);
+			WispCol->Constant = FLinearColor(0.26f, 0.30f, 0.38f);
+			FogMat->GetExpressionCollection().AddExpression(WispCol);
+
+			auto* LerpCol = NewObject<UMaterialExpressionLinearInterpolate>(FogMat);
+			LerpCol->A.Connect(0, DarkCol);
+			LerpCol->B.Connect(0, WispCol);
+			LerpCol->Alpha.Connect(0, MistClp);
+			FogMat->GetExpressionCollection().AddExpression(LerpCol);
+
+			// Soft radial UV vignette so the fog blends smoothly into the Torii pillars (no sharp bright box edge!)
+			auto* Half = NewObject<UMaterialExpressionConstant2Vector>(FogMat);
+			Half->R = 0.5f;
+			Half->G = 0.5f;
+			FogMat->GetExpressionCollection().AddExpression(Half);
+
+			auto* Centered = NewObject<UMaterialExpressionSubtract>(FogMat);
+			Centered->A.Connect(0, UV);
+			Centered->B.Connect(0, Half);
+			FogMat->GetExpressionCollection().AddExpression(Centered);
+
+			auto* DistSq = NewObject<UMaterialExpressionDotProduct>(FogMat);
+			DistSq->A.Connect(0, Centered);
+			DistSq->B.Connect(0, Centered);
+			FogMat->GetExpressionCollection().AddExpression(DistSq);
+
+			auto* VigScale = NewObject<UMaterialExpressionMultiply>(FogMat);
+			VigScale->A.Connect(0, DistSq);
+			VigScale->ConstB = 2.6f;
+			FogMat->GetExpressionCollection().AddExpression(VigScale);
+
+			auto* VigClp = NewObject<UMaterialExpressionClamp>(FogMat);
+			VigClp->Input.Connect(0, VigScale);
+			VigClp->MinDefault = 0.0f;
+			VigClp->MaxDefault = 1.0f;
+			FogMat->GetExpressionCollection().AddExpression(VigClp);
+
+			auto* VigMask = NewObject<UMaterialExpressionOneMinus>(FogMat);
+			VigMask->Input.Connect(0, VigClp);
+			FogMat->GetExpressionCollection().AddExpression(VigMask);
+
+			auto* OpRaw = NewObject<UMaterialExpressionMultiply>(FogMat);
+			OpRaw->A.Connect(0, MistClp);
+			OpRaw->B.Connect(0, VigMask);
+			FogMat->GetExpressionCollection().AddExpression(OpRaw);
+
+			auto* OpScaled = NewObject<UMaterialExpressionMultiply>(FogMat);
+			OpScaled->A.Connect(0, OpRaw);
+			OpScaled->ConstB = 0.68f;
+			FogMat->GetExpressionCollection().AddExpression(OpScaled);
+
+			auto* EmMul = NewObject<UMaterialExpressionMultiply>(FogMat);
+			EmMul->A.Connect(0, LerpCol);
+			EmMul->B.Connect(0, VigMask);
+			FogMat->GetExpressionCollection().AddExpression(EmMul);
+
+			Ed->BaseColor.Connect(0, DarkCol);
+			Ed->EmissiveColor.Connect(0, EmMul);
+			Ed->Opacity.Connect(0, OpScaled);
+		}
+		FogMat->BlendMode = BLEND_Translucent;
+		FogMat->TwoSided = true;
+		FogMat->SetShadingModel(MSM_Unlit);
+		FogMat->MarkPackageDirty();
+		FogMat->PostEditChange();
+		LogMaterialCompileStatus(FogMat);
+		if (!SavePkg(FogMat))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Upgrade] Failed to save M_BossFogWall"));
+		}
 	}
 
 	// 11. Log Greystone_Dragonlord bones containing shield/sword/weapon/back so bone-hiding is exact!

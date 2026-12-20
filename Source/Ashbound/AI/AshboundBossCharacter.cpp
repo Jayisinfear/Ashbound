@@ -59,6 +59,11 @@ void AAshboundBossCharacter::BeginPlay()
 
 	if (GetMesh())
 	{
+		// Hide Sevarog's unsimulated back/arm cloth tendril chains whose baked bones flare straight out as spiky black triangles.
+		for (const TCHAR* ClothBone : { TEXT("spine_cloth_bk_l_01"), TEXT("spine_cloth_bk_r_01"), TEXT("upperarm_cloth_l_01"), TEXT("upperarm_cloth_r_01") })
+		{
+			GetMesh()->HideBoneByName(ClothBone, PBO_None);
+		}
 		InitialMeshRelLocation = GetMesh()->GetRelativeLocation();
 		InitialMeshRelRotation = GetMesh()->GetRelativeRotation();
 		bCapturedInitialMeshTransform = true;
@@ -175,7 +180,7 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 				}
 				if (CombatStateComp->FeedbackData->DeathEffortSFX)
 				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathEffortSFX, GetActorLocation(), 0.85f * VolScale, 1.0f, 0.0f, Attn);
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathEffortSFX, GetActorLocation(), 0.22f * VolScale, 0.96f, 0.0f, Attn);
 				}
 				if (CombatStateComp->FeedbackData->DeathblowVFX)
 				{
@@ -348,8 +353,8 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 						GetWorld(),
 						PhaseRoar,
 						GetActorLocation(),
-						1.02f * CombatStateComp->SFXVolumeScale,
-						CombatStateComp->FeedbackData->BossRoarSFX ? 1.0f : 1.04f,
+						0.42f * CombatStateComp->SFXVolumeScale,
+						CombatStateComp->FeedbackData->BossRoarSFX ? 0.96f : 1.00f,
 						0.0f,
 						CombatStateComp->FeedbackData->CombatAttenuation.Get());
 				}

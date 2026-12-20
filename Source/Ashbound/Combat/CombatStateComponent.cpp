@@ -1896,11 +1896,15 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 			: (FeedbackData->HurtEffortSFX ? FeedbackData->HurtEffortSFX.Get() : FeedbackData->EnemyGruntSFX.Get());
 		if (VocalSFX)
 		{
+			const bool bIsBossOwner = Cast<AAshboundBossCharacter>(OwnerCharacter) != nullptr;
 			const double NowGrunt = GetWorld()->GetTimeSeconds();
-			if ((NowGrunt - LastGruntWorldTime) >= 2.40 && FMath::FRand() < 0.35f)
+			const double Cooldown = bIsBossOwner ? 3.60 : 2.80;
+			const float Chance = bIsBossOwner ? 0.25f : 0.28f;
+			if ((NowGrunt - LastGruntWorldTime) >= Cooldown && FMath::FRand() < Chance)
 			{
 				LastGruntWorldTime = NowGrunt;
-				UGameplayStatics::PlaySoundAtLocation(GetWorld(), VocalSFX, Location, 0.24f * SFXVolumeScale, FMath::FRandRange(0.94f, 1.03f), 0.0f, FeedbackData->CombatAttenuation.Get());
+				const float VocalVol = bIsBossOwner ? 0.16f : 0.20f;
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), VocalSFX, Location, VocalVol * SFXVolumeScale, FMath::FRandRange(0.94f, 1.03f), 0.0f, FeedbackData->CombatAttenuation.Get());
 			}
 		}
 	}
@@ -1968,7 +1972,7 @@ void UCombatStateComponent::BroadcastPerilousTelegraph(EPerilousType Type, AActo
 
 	if (FeedbackData && FeedbackData->PerilousAlertSFX && GetWorld() && GetOwner())
 	{
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PerilousAlertSFX, GetOwner()->GetActorLocation(), 0.92f * SFXVolumeScale, 1.0f, 0.0f, FeedbackData->CombatAttenuation.Get());
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PerilousAlertSFX, GetOwner()->GetActorLocation(), 0.56f * SFXVolumeScale, 0.96f, 0.0f, FeedbackData->CombatAttenuation.Get());
 	}
 
 	if (UWorld* World = GetWorld())
@@ -2061,7 +2065,7 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 	{
 		if (FeedbackData && FeedbackData->DeathEffortSFX && !Cast<AAshboundBossCharacter>(OwnerCharacter))
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathEffortSFX, OwnerCharacter->GetActorLocation(), 0.88f * SFXVolumeScale, 1.0f, 0.0f, FeedbackData->CombatAttenuation.Get());
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathEffortSFX, OwnerCharacter->GetActorLocation(), 0.24f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.02f), 0.0f, FeedbackData->CombatAttenuation.Get());
 		}
 		if (!OwnerCharacter->IsPlayerControlled())
 		{

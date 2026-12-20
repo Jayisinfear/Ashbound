@@ -33,8 +33,9 @@ ABossArenaGate::ABossArenaGate()
 	FogWallMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("FogWallMesh"));
 	FogWallMesh->SetupAttachment(RootComponent);
 	FogWallMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	FogWallMesh->SetCastShadow(false);
 	FogWallMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 80.0f));
-	FogWallMesh->SetRelativeScale3D(FVector(0.22f, 5.8f, 5.4f));
+	FogWallMesh->SetRelativeScale3D(FVector(0.10f, 5.8f, 5.4f));
 	FogWallMesh->SetVisibility(false);
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMeshFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeMeshFinder.Succeeded())
