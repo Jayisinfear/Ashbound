@@ -78,21 +78,38 @@ void ASculptorsIdol::BeginPlay()
 	{
 		CachedFlickerLights.Add({EmberLight, EmberLight->Intensity, 0.37f, 5.2f});
 	}
-	static TWeakObjectPtr<ASculptorsIdol> WorldLightOwner;
-	if (UWorld* World = GetWorld(); World && (!WorldLightOwner.IsValid() || WorldLightOwner->GetWorld() != World || WorldLightOwner.Get() == this))
+	static TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<ASculptorsIdol>> WorldLightOwners;
+	for (auto It = WorldLightOwners.CreateIterator(); It; ++It)
 	{
-		WorldLightOwner = this;
-		TArray<AActor*> Lights;
-		UGameplayStatics::GetAllActorsOfClass(World, APointLight::StaticClass(), Lights);
-		int32 Idx = 0;
-		for (AActor* A : Lights)
+		if (!It.Key().IsValid() || !It.Value().IsValid() || It.Value()->IsActorBeingDestroyed())
 		{
-			if (const APointLight* PL = Cast<APointLight>(A))
+			It.RemoveCurrent();
+		}
+	}
+	if (UWorld* World = GetWorld())
+	{
+		TWeakObjectPtr<ASculptorsIdol>& WorldOwner = WorldLightOwners.FindOrAdd(World);
+		ASculptorsIdol* ExistingOwner = WorldOwner.Get();
+		if (!ExistingOwner || ExistingOwner->IsActorBeingDestroyed())
+		{
+			WorldOwner = this;
+			TArray<AActor*> Lights;
+			UGameplayStatics::GetAllActorsOfClass(World, APointLight::StaticClass(), Lights);
+			int32 Idx = 0;
+			for (AActor* A : Lights)
 			{
-				if (UPointLightComponent* PLC = Cast<UPointLightComponent>(PL->GetLightComponent()))
+				if (const APointLight* PL = Cast<APointLight>(A))
 				{
-					CachedFlickerLights.Add({PLC, PLC->Intensity, Idx * 1.73f, 3.6f + (Idx % 5) * 0.55f});
-					++Idx;
+					if (UPointLightComponent* PLC = Cast<UPointLightComponent>(PL->GetLightComponent()))
+					{
+						// Only flicker genuinely warm torch/lantern/forge lights (skip neutral white and cool moonlight fill)
+						const FLinearColor Color = PLC->GetLightColor();
+						if (Color.R > Color.B + 0.06f)
+						{
+							CachedFlickerLights.Add({PLC, PLC->Intensity, Idx * 1.73f, 3.6f + (Idx % 5) * 0.55f});
+							++Idx;
+						}
+					}
 				}
 			}
 		}

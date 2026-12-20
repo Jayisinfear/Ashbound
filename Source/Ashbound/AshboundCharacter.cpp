@@ -348,6 +348,29 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	{
 		ClearLockOn();
 	}
+	// Safety net: if player somehow drops below arena floor, rescue back to sanctuary spawn cleanly!
+	if (GetActorLocation().Z < -320.0f)
+	{
+		FVector SafeLoc(-1620.0f, 0.0f, 110.0f);
+		const FRotator RescueRot = FRotator::ZeroRotator;
+		if (UWorld* World = GetWorld(); World && World->FindTeleportSpot(this, SafeLoc, RescueRot))
+		{
+			const bool bHadLag = CameraBoom && CameraBoom->bEnableCameraLag;
+			if (CameraBoom) { CameraBoom->bEnableCameraLag = false; }
+			if (TeleportTo(SafeLoc, RescueRot, false, false))
+			{
+				if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+				{
+					MoveComp->StopMovementImmediately();
+				}
+				bRestoreCameraLagNextTick = bHadLag;
+			}
+			else if (CameraBoom)
+			{
+				CameraBoom->bEnableCameraLag = bHadLag;
+			}
+		}
+	}
 	const bool bDeadOrBroken = bIsDead || (CombatStateComp && CombatStateComp->HasTag(AshboundTags::Status_PostureBroken));
 	if (bDeadOrBroken)
 	{

@@ -8,11 +8,18 @@
 class UProgressBar;
 class UTextBlock;
 class UWidget;
+class UBorder;
+class UImage;
+class USizeBox;
+class UTexture2D;
 class AAshboundCharacter;
 class ABossArenaGate;
+class UProstheticComponent;
 
 /**
- * C++ HUD base class with BindWidgetOptional slots for Player/Boss HP, Posture, Gourd, Emblems, and Perilous alerts.
+ * C++ HUD base class rendering an ornate, non-overlapping Elden Ring-style HUD
+ * (top-left Level + framed HP/Stamina, top-center Boss/Target bar, bottom-left 84x84 quick-slots,
+ * bottom-right Ash counter) while collapsing legacy flat WBP bars cleanly.
  */
 UCLASS(Abstract)
 class ASHBOUND_API UAshboundHUDWidget : public UUserWidget
@@ -69,52 +76,58 @@ protected:
 
 private:
 	TWeakObjectPtr<AAshboundCharacter> CachedPlayer;
+	TWeakObjectPtr<UProstheticComponent> CachedProsthetic;
 	TWeakObjectPtr<ABossArenaGate> CachedArenaGate;
 	TWeakObjectPtr<AActor> BoundBossActor;
+	TWeakObjectPtr<AActor> LastTargetActor;
 	TWeakObjectPtr<AActor> ParryCueAttacker;
-	UPROPERTY(Transient)
-	TObjectPtr<UProgressBar> PlayerDamageTrailBar;
 
-	UPROPERTY(Transient)
-	TObjectPtr<UProgressBar> TargetDamageTrailBar;
+	// Programmatic ornate HUD elements
+	UPROPERTY(Transient) TObjectPtr<UBorder> ScreenFadeOverlay;
+	UPROPERTY(Transient) TObjectPtr<UWidget> VitalsClusterRoot;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> LevelCrestText;
+	UPROPERTY(Transient) TObjectPtr<USizeBox> OrnateHPSizeBox;
+	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateHPTrailBar;
+	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateHPBar;
+	UPROPERTY(Transient) TObjectPtr<USizeBox> OrnateStamSizeBox;
+	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateStamTrailBar;
+	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateStamBar;
 
-	UPROPERTY(Transient)
-	TObjectPtr<class UBorder> ScreenFadeOverlay;
+	UPROPERTY(Transient) TObjectPtr<UWidget> TargetClusterRoot;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetNameText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetPipsText;
+	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateTargetHPTrailBar;
+	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateTargetHPBar;
+	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateTargetPostureBar;
 
-	UPROPERTY(Transient)
-	TObjectPtr<class UImage> ActiveWeaponIconImg;
+	UPROPERTY(Transient) TObjectPtr<UWidget> QuickSlotsRoot;
+	UPROPERTY(Transient) TObjectPtr<UImage> ActiveWeaponIconImg;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> QuickFlaskCountText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> QuickToolNameText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> QuickToolCountText;
 
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> QuickFlaskCountText;
+	UPROPERTY(Transient) TObjectPtr<UWidget> AshClusterRoot;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> AshCounterText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> AshGainPopupText;
 
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> QuickToolNameText;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> QuickToolCountText;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> AshCounterText;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> AshGainPopupText;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> CompactHintText;
-
-	UPROPERTY(Transient)
-	TObjectPtr<class UTexture2D> IconSwordTex;
-
-	UPROPERTY(Transient)
-	TObjectPtr<class UTexture2D> IconHammerTex;
-
-	UPROPERTY(Transient)
-	TObjectPtr<class UTexture2D> IconAxeTex;
+	UPROPERTY(Transient) TObjectPtr<UTexture2D> IconSwordTex;
+	UPROPERTY(Transient) TObjectPtr<UTexture2D> IconHammerTex;
+	UPROPERTY(Transient) TObjectPtr<UTexture2D> IconAxeTex;
 
 	EPlayerWeaponType LastShownWeapon = EPlayerWeaponType::Sword;
 	bool bWeaponIconDirty = true;
+	int32 LastAshShown = -1;
+	int32 LastLevelShown = -1;
+	int32 LastFlaskShown = -1;
+	int32 LastToolCountShown = -1;
+	EProstheticType LastToolTypeShown = EProstheticType::LoadedShuriken;
+	bool bToolTextDirty = true;
+	bool bPlayerTrailInitialized = false;
+	bool bLastStaminaMode = true;
+	bool bDestroyed = false;
 
 	float PlayerTrailPercent = 1.0f;
+	float PlayerStamTrailPercent = 1.0f;
 	float TargetTrailPercent = 1.0f;
 	float ScreenFadeAlpha = 0.0f;
 	double PerilousHideWorldTime = 0.0;
@@ -124,7 +137,10 @@ private:
 	bool bParryCueActive = false;
 	FString BaseIncomingLabel;
 
+	void BuildOrnateHUD(class UCanvasPanel* RootCanvas);
 	void CacheAndBindPlayer();
+	void ResetRuntimeCaches();
+	void ResetTransientPointers();
 
 	UFUNCTION()
 	void HandlePerilousTelegraph(EPerilousType PerilousType, AActor* SourceActor);

@@ -435,10 +435,7 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		{
 			static const FName DummyMoves[] = {
 				TEXT("Enemy_Slash_1"),
-				TEXT("Enemy_Slash_2"),
-				TEXT("Boss_Combo_1"),
-				TEXT("Boss_PerilousThrust"),
-				TEXT("Boss_Combo_2")
+				TEXT("Enemy_Slash_2")
 			};
 			const int32 NextIdx = (LastDummyMoveIndex + 1) % UE_ARRAY_COUNT(DummyMoves);
 			if (CombatStateComp->TryStartAttackById(DummyMoves[NextIdx]))
@@ -562,10 +559,16 @@ const FBossMoveRow* UCombatAIComponent::PickWeightedMove(float DistanceToTarget,
 	TArray<const FBossMoveRow*> Candidates;
 	double TotalWeight = 0.0;
 
+	const bool bOwnerIsBoss = (Cast<AAshboundBossCharacter>(GetOwner()) != nullptr);
 	for (const TPair<FName, uint8*>& Pair : MoveDataTable->GetRowMap())
 	{
 		const FBossMoveRow* Row = reinterpret_cast<const FBossMoveRow*>(Pair.Value);
 		if (!Row || Row->AttackId.IsNone())
+		{
+			continue;
+		}
+		// Prevent cross-skeleton invisible attacks: Sevarog skips Enemy_* (Kwang) rows!
+		if (bOwnerIsBoss && Row->AttackId.ToString().StartsWith(TEXT("Enemy_")))
 		{
 			continue;
 		}

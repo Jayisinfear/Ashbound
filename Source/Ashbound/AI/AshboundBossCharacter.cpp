@@ -197,7 +197,7 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 	if (USkeletalMeshComponent* SkelMesh = GetMesh())
 	{
 		SkelMesh->bPauseAnims = false;
-		SkelMesh->SetHiddenInGame(false, false);
+		SkelMesh->SetHiddenInGame(false, true);
 		if (bCapturedInitialMeshTransform)
 		{
 			SkelMesh->SetRelativeLocation(InitialMeshRelLocation);

@@ -1152,7 +1152,9 @@ bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 		const FVector VictimToAttacker = (OwnerCharacter->GetActorLocation() - Victim->GetActorLocation()).GetSafeNormal2D();
 		const float BehindDot = FVector::DotProduct(Victim->GetActorForwardVector().GetSafeNormal2D(), VictimToAttacker);
 		const bool bVictimBusy = VictimState && (VictimState->HasTag(AshboundTags::Action_Attacking) || VictimState->HasTag(AshboundTags::Action_Guarding));
-		if (BehindDot <= -0.35f && !bVictimBusy)
+		const bool bVictimIsBoss = (Cast<AAshboundBossCharacter>(Victim) != nullptr);
+		const bool bVictimAlerted = VictimState && (VictimState->GetCurrentTarget() != nullptr);
+		if (BehindDot <= -0.35f && !bVictimBusy && !(bVictimIsBoss && bVictimAlerted))
 		{
 			bStealthBackstab = true;
 		}
