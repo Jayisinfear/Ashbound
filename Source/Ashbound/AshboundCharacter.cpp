@@ -453,8 +453,10 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 							GetWorld(),
 							StepSound,
 							GetActorLocation() - FVector(0.0f, 0.0f, 92.0f),
-							(Speed2D > 580.0f ? 0.44f : 0.34f) * CombatStateComp->SFXVolumeScale,
-							FMath::FRandRange(0.89f, 1.11f));
+							(Speed2D > 580.0f ? 0.42f : 0.30f) * CombatStateComp->SFXVolumeScale,
+							FMath::FRandRange(0.94f, 1.06f),
+							0.0f,
+							FB->FootstepAttenuation.Get());
 					}
 					if (bSpawnDust && FB->DodgeDustVFX)
 					{
@@ -672,7 +674,7 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 			: CombatStateComp->FeedbackData->UIEquipSFX.Get();
 		if (EquipSFX)
 		{
-			UGameplayStatics::PlaySound2D(GetWorld(), EquipSFX, 0.90f * CombatStateComp->SFXVolumeScale, bUseAxe ? 1.12f : 1.0f);
+			UGameplayStatics::PlaySound2D(GetWorld(), EquipSFX, 0.85f * CombatStateComp->SFXVolumeScale, bUseAxe ? 0.96f : 1.0f);
 		}
 		if (UNiagaraSystem* Glint = CombatStateComp->FeedbackData->WallClankSparkVFX ? CombatStateComp->FeedbackData->WallClankSparkVFX.Get() : CombatStateComp->FeedbackData->ParryGlintVFX.Get())
 		{
@@ -759,7 +761,7 @@ void AAshboundCharacter::EquipArmor(EPlayerArmorType NewArmor, bool bPlayAudio)
 			: CombatStateComp->FeedbackData->UIEquipSFX.Get();
 		if (ArmorSFX)
 		{
-			UGameplayStatics::PlaySound2D(GetWorld(), ArmorSFX, 0.78f * CombatStateComp->SFXVolumeScale, 1.18f);
+			UGameplayStatics::PlaySound2D(GetWorld(), ArmorSFX, 0.72f * CombatStateComp->SFXVolumeScale, 1.02f);
 		}
 	}
 }

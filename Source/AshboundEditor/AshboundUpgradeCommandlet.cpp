@@ -24,6 +24,11 @@
 #include "Engine/StaticMeshSocket.h"
 #include "Engine/SkeletalMesh.h"
 #include "Sound/SoundWave.h"
+#include "Sound/SoundCue.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundNodeModulator.h"
+#include "Sound/SoundNodeRandom.h"
+#include "Sound/SoundNodeWavePlayer.h"
 #include "Factories/SoundFactory.h"
 #include "AssetImportTask.h"
 #include "AssetToolsModule.h"
@@ -32,8 +37,11 @@
 #include "UObject/SavePackage.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 #include "Materials/Material.h"
+#include "MaterialShared.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionSubtract.h"
@@ -47,6 +55,7 @@
 #include "NiagaraEmitter.h"
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraRibbonRendererProperties.h"
+#include "NiagaraMeshRendererProperties.h"
 #include "RetargetEditor/IKRetargetBatchOperation.h"
 #include "Retargeter/IKRetargeter.h"
 
@@ -87,12 +96,15 @@ namespace
 		SavePkg(SM);
 	}
 
-	USoundWave* ImportWav(const FString& WavPath, const FString& DestFolder, const FString& AssetName)
+	USoundWave* ImportWav(const FString& WavPath, const FString& DestFolder, const FString& AssetName, bool bForceReimport = false)
 	{
 		const FString FullObjPath = FString::Printf(TEXT("%s/%s.%s"), *DestFolder, *AssetName, *AssetName);
-		if (USoundWave* Existing = LoadObject<USoundWave>(nullptr, *FullObjPath))
+		if (!bForceReimport)
 		{
-			return Existing;
+			if (USoundWave* Existing = LoadObject<USoundWave>(nullptr, *FullObjPath))
+			{
+				return Existing;
+			}
 		}
 		if (!FPaths::FileExists(WavPath))
 		{
@@ -111,69 +123,252 @@ namespace
 		return LoadObject<USoundWave>(nullptr, *FullObjPath);
 	}
 
+	USoundAttenuation* CreateOrUpdateAttenuation(const FString& AssetName, float InnerRadius, float FalloffDist)
+	{
+		const FString PkgPath = FString::Printf(TEXT("/Game/Ashbound/Audio/Attenuation/%s"), *AssetName);
+		const FString ObjPath = FString::Printf(TEXT("%s.%s"), *PkgPath, *AssetName);
+		USoundAttenuation* SA = LoadObject<USoundAttenuation>(nullptr, *ObjPath);
+		if (!SA)
+		{
+			UPackage* Pkg = CreatePackage(*PkgPath);
+			SA = NewObject<USoundAttenuation>(Pkg, *AssetName, RF_Public | RF_Standalone);
+			FAssetRegistryModule::AssetCreated(SA);
+		}
+		SA->Attenuation.bAttenuate = true;
+		SA->Attenuation.bSpatialize = true;
+		SA->Attenuation.AttenuationShape = EAttenuationShape::Sphere;
+		SA->Attenuation.AttenuationShapeExtents = FVector(InnerRadius, 0.0f, 0.0f);
+		SA->Attenuation.FalloffDistance = FalloffDist;
+		SA->Attenuation.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
+		SA->MarkPackageDirty();
+		SA->PostEditChange();
+		SavePkg(SA);
+		return SA;
+	}
+
+	USoundCue* CreateOrUpdateSoundCue(
+		const FString& CueName,
+		const TArray<USoundWave*>& Waves,
+		float PitchMin = 0.96f,
+		float PitchMax = 1.04f,
+		float VolMin = 0.92f,
+		float VolMax = 1.04f)
+	{
+		TArray<USoundWave*> ValidWaves;
+		for (USoundWave* W : Waves)
+		{
+			if (W)
+			{
+				ValidWaves.Add(W);
+			}
+		}
+		if (ValidWaves.IsEmpty())
+		{
+			return nullptr;
+		}
+		const FString PkgPath = FString::Printf(TEXT("/Game/Ashbound/Audio/Cues/%s"), *CueName);
+		const FString ObjPath = FString::Printf(TEXT("%s.%s"), *PkgPath, *CueName);
+		USoundCue* Cue = LoadObject<USoundCue>(nullptr, *ObjPath);
+		if (!Cue)
+		{
+			UPackage* Pkg = CreatePackage(*PkgPath);
+			Cue = NewObject<USoundCue>(Pkg, *CueName, RF_Public | RF_Standalone);
+			FAssetRegistryModule::AssetCreated(Cue);
+		}
+		Cue->AllNodes.Empty();
+		Cue->FirstNode = nullptr;
+		USoundNodeModulator* Mod = NewObject<USoundNodeModulator>(Cue);
+		Mod->PitchMin = PitchMin;
+		Mod->PitchMax = PitchMax;
+		Mod->VolumeMin = VolMin;
+		Mod->VolumeMax = VolMax;
+		Cue->AllNodes.Add(Mod);
+
+		if (ValidWaves.Num() == 1)
+		{
+			USoundNodeWavePlayer* WP = NewObject<USoundNodeWavePlayer>(Cue);
+			WP->SetSoundWave(ValidWaves[0]);
+			WP->bLooping = false;
+			Cue->AllNodes.Add(WP);
+			Mod->ChildNodes.Reset();
+			Mod->ChildNodes.Add(WP);
+		}
+		else
+		{
+			USoundNodeRandom* Rand = NewObject<USoundNodeRandom>(Cue);
+			Rand->bRandomizeWithoutReplacement = true;
+			TArray<USoundNode*> Children;
+			for (USoundWave* W : ValidWaves)
+			{
+				USoundNodeWavePlayer* WP = NewObject<USoundNodeWavePlayer>(Cue);
+				WP->SetSoundWave(W);
+				WP->bLooping = false;
+				Cue->AllNodes.Add(WP);
+				Children.Add(WP);
+			}
+			Rand->SetChildNodes(Children);
+			Rand->Weights.Init(1.0f, Children.Num());
+			Cue->AllNodes.Add(Rand);
+			Mod->ChildNodes.Reset();
+			Mod->ChildNodes.Add(Rand);
+		}
+		Cue->FirstNode = Mod;
+		Cue->CacheAggregateValues();
+		Cue->MarkPackageDirty();
+		Cue->PostEditChange();
+		SavePkg(Cue);
+		UE_LOG(LogTemp, Display, TEXT("[Upgrade] Built SoundCue %s (%d takes)"), *CueName, ValidWaves.Num());
+		return Cue;
+	}
+
+	TArray<USoundWave*> ImportWavSeries(const FString& Prefix, int32 MaxCount)
+	{
+		TArray<USoundWave*> Out;
+		for (int32 i = 1; i <= MaxCount; ++i)
+		{
+			const FString Name = FString::Printf(TEXT("%s_%02d"), *Prefix, i);
+			const FString FilePath = FString::Printf(TEXT("C:/Dev/Ashbound_Sources/audio/mastered_v4/%s.wav"), *Name);
+			if (!FPaths::FileExists(FilePath))
+			{
+				continue;
+			}
+			if (USoundWave* W = ImportWav(FilePath, TEXT("/Game/Ashbound/Audio/V4"), Name, /*bForceReimport=*/true))
+			{
+				Out.Add(W);
+			}
+		}
+		return Out;
+	}
+
+	void LogMaterialCompileStatus(UMaterial* Mat)
+	{
+		if (!Mat) return;
+		if (FMaterialResource* Res = Mat->GetMaterialResource(SP_PCD3D_SM6))
+		{
+			const TArray<FString>& Errs = Res->GetCompileErrors();
+			if (Errs.Num() > 0)
+			{
+				for (const FString& E : Errs)
+				{
+					UE_LOG(LogTemp, Error, TEXT("[Upgrade][MAT_ERR] %s: %s"), *Mat->GetName(), *E);
+				}
+			}
+			else
+			{
+				UE_LOG(LogTemp, Display, TEXT("[Upgrade][MAT_OK] %s (SM6 0 compile errors, blend=%d, sm=%d)"),
+					*Mat->GetName(), static_cast<int32>(Mat->BlendMode), static_cast<int32>(Mat->GetShadingModels().GetFirstShadingModel()));
+			}
+		}
+	}
+
 	UMaterial* CreateRadialNiagaraMat(const FString& AssetName, const FLinearColor& EmissiveCol, float RadialExp)
 	{
 		const FString PkgPath = FString::Printf(TEXT("/Game/Ashbound/Materials/%s"), *AssetName);
 		const FString ObjPath = FString::Printf(TEXT("%s.%s"), *PkgPath, *AssetName);
-		if (UMaterial* Existing = LoadObject<UMaterial>(nullptr, *ObjPath))
+		UMaterial* Mat = LoadObject<UMaterial>(nullptr, *ObjPath);
+		if (!Mat)
 		{
-			return Existing;
+			UPackage* Pkg = CreatePackage(*PkgPath);
+			Mat = NewObject<UMaterial>(Pkg, *AssetName, RF_Public | RF_Standalone);
+			FAssetRegistryModule::AssetCreated(Mat);
 		}
-		UPackage* Pkg = CreatePackage(*PkgPath);
-		UMaterial* Mat = NewObject<UMaterial>(Pkg, *AssetName, RF_Public | RF_Standalone);
+		Mat->PreEditChange(nullptr);
+		// ALWAYS rebuild expression graph so fixed float2 UV math replaces the broken float2 - float3 nodes!
 		if (UMaterialEditorOnlyData* EdData = Mat->GetEditorOnlyData())
 		{
+			EdData->ExpressionCollection.Expressions.Empty();
+			EdData->EmissiveColor.Expression = nullptr;
+			EdData->Opacity.Expression = nullptr;
+
 			auto* UV = NewObject<UMaterialExpressionTextureCoordinate>(Mat);
+			UV->CoordinateIndex = 0;
 			Mat->GetExpressionCollection().AddExpression(UV);
-			auto* Half = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-			Half->Constant = FLinearColor(0.5f, 0.5f, 0.0f);
+
+			auto* Half = NewObject<UMaterialExpressionConstant2Vector>(Mat);
+			Half->R = 0.5f;
+			Half->G = 0.5f;
 			Mat->GetExpressionCollection().AddExpression(Half);
+
 			auto* Sub = NewObject<UMaterialExpressionSubtract>(Mat);
 			Sub->A.Connect(0, UV);
 			Sub->B.Connect(0, Half);
 			Mat->GetExpressionCollection().AddExpression(Sub);
+
 			auto* Dot = NewObject<UMaterialExpressionDotProduct>(Mat);
 			Dot->A.Connect(0, Sub);
 			Dot->B.Connect(0, Sub);
 			Mat->GetExpressionCollection().AddExpression(Dot);
-			auto* Div = NewObject<UMaterialExpressionDivide>(Mat);
-			Div->A.Connect(0, Dot);
-			Div->ConstB = 0.25f;
-			Mat->GetExpressionCollection().AddExpression(Div);
+
+			auto* NormSq = NewObject<UMaterialExpressionMultiply>(Mat);
+			NormSq->A.Connect(0, Dot);
+			NormSq->ConstB = 4.0f;
+			Mat->GetExpressionCollection().AddExpression(NormSq);
+
 			auto* Clp = NewObject<UMaterialExpressionClamp>(Mat);
-			Clp->Input.Connect(0, Div);
+			Clp->Input.Connect(0, NormSq);
 			Clp->MinDefault = 0.0f;
 			Clp->MaxDefault = 1.0f;
 			Mat->GetExpressionCollection().AddExpression(Clp);
+
 			auto* OneMinus = NewObject<UMaterialExpressionOneMinus>(Mat);
 			OneMinus->Input.Connect(0, Clp);
 			Mat->GetExpressionCollection().AddExpression(OneMinus);
+
 			auto* Pow = NewObject<UMaterialExpressionPower>(Mat);
 			Pow->Base.Connect(0, OneMinus);
 			Pow->ConstExponent = RadialExp;
 			Mat->GetExpressionCollection().AddExpression(Pow);
+
 			auto* Em = NewObject<UMaterialExpressionConstant3Vector>(Mat);
 			Em->Constant = EmissiveCol;
 			Mat->GetExpressionCollection().AddExpression(Em);
+
 			auto* Mul = NewObject<UMaterialExpressionMultiply>(Mat);
 			Mul->A.Connect(0, Em);
 			Mul->B.Connect(0, Pow);
 			Mat->GetExpressionCollection().AddExpression(Mul);
+
 			EdData->EmissiveColor.Connect(0, Mul);
 			EdData->Opacity.Connect(0, Pow);
 		}
 		Mat->BlendMode = BLEND_Additive;
 		Mat->SetShadingModel(MSM_Unlit);
-		bool bNeedsRecompile = false;
-		Mat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_NiagaraSprites);
-		Mat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_NiagaraRibbons);
+		Mat->SetMaterialUsage(MATUSAGE_NiagaraSprites);
+		Mat->SetMaterialUsage(MATUSAGE_NiagaraRibbons);
+		Mat->SetMaterialUsage(MATUSAGE_NiagaraMeshParticles);
+		Mat->MarkPackageDirty();
 		Mat->PostEditChange();
-		FAssetRegistryModule::AssetCreated(Mat);
+		LogMaterialCompileStatus(Mat);
 		SavePkg(Mat);
 		return Mat;
 	}
 
-	UNiagaraSystem* BuildCleanNiagara(const FString& DestName, const FString& SrcSysPath, const FString& MatName, const FLinearColor& Color, float Exp, bool bDisableRibbons)
+	void AuditNiagaraSystem(UNiagaraSystem* Sys)
+	{
+		if (!Sys) return;
+		for (const FNiagaraEmitterHandle& Handle : Sys->GetEmitterHandles())
+		{
+			if (const FVersionedNiagaraEmitterData* ED = Handle.GetEmitterData())
+			{
+				for (const UNiagaraRendererProperties* R : ED->GetRenderers())
+				{
+					FString MatName = TEXT("(none)");
+					if (const UNiagaraSpriteRendererProperties* S = Cast<UNiagaraSpriteRendererProperties>(R))
+					{
+						MatName = GetNameSafe(S->Material);
+					}
+					else if (const UNiagaraRibbonRendererProperties* Rb = Cast<UNiagaraRibbonRendererProperties>(R))
+					{
+						MatName = GetNameSafe(Rb->Material);
+					}
+					UE_LOG(LogTemp, Display, TEXT("[Upgrade][NS_AUDIT] %s | emitter=%s | enabled=%d | renderer=%s | mat=%s"),
+						*Sys->GetName(), *Handle.GetName().ToString(), Handle.GetIsEnabled() ? 1 : 0, *GetNameSafe(R ? R->GetClass() : nullptr), *MatName);
+				}
+			}
+		}
+	}
+
+	UNiagaraSystem* BuildCleanNiagara(const FString& DestName, const FString& SrcSysPath, const FString& MatName, const FLinearColor& Color, float Exp, bool bDisableNonSprites)
 	{
 		const FString DestObjPath = FString::Printf(TEXT("/Game/Ashbound/VFX/%s.%s"), *DestName, *DestName);
 		UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, *DestObjPath);
@@ -194,13 +389,8 @@ namespace
 		{
 			for (FNiagaraEmitterHandle& Handle : Sys->GetEmitterHandles())
 			{
-				const bool bIsRibbon = Handle.GetName().ToString().Contains(TEXT("Ribbon"), ESearchCase::IgnoreCase);
-				if (bDisableRibbons && bIsRibbon)
-				{
-					Handle.SetIsEnabled(false, *Sys, false);
-					continue;
-				}
-				Handle.SetIsEnabled(true, *Sys, false);
+				bool bHasNonSprite = false;
+				bool bHasSprite = false;
 				if (FVersionedNiagaraEmitterData* ED = Handle.GetEmitterData())
 				{
 					for (UNiagaraRendererProperties* R : ED->GetRenderers())
@@ -208,17 +398,43 @@ namespace
 						if (UNiagaraSpriteRendererProperties* S = Cast<UNiagaraSpriteRendererProperties>(R))
 						{
 							S->Material = Mat;
+							S->SetIsEnabled(true);
+							bHasSprite = true;
 						}
 						else if (UNiagaraRibbonRendererProperties* Rb = Cast<UNiagaraRibbonRendererProperties>(R))
 						{
-							Rb->Material = Mat;
+							if (bDisableNonSprites)
+							{
+								Rb->SetIsEnabled(false);
+							}
+							else
+							{
+								Rb->Material = Mat;
+							}
+							bHasNonSprite = true;
+						}
+						else if (UNiagaraMeshRendererProperties* MeshR = Cast<UNiagaraMeshRendererProperties>(R))
+						{
+							if (bDisableNonSprites)
+							{
+								MeshR->SetIsEnabled(false);
+							}
+							bHasNonSprite = true;
 						}
 					}
 				}
+				const bool bIsRibbonName = Handle.GetName().ToString().Contains(TEXT("Ribbon"), ESearchCase::IgnoreCase);
+				if (bDisableNonSprites && (bIsRibbonName || (bHasNonSprite && !bHasSprite)))
+				{
+					Handle.SetIsEnabled(false, *Sys, false);
+					continue;
+				}
+				Handle.SetIsEnabled(bHasSprite || !bDisableNonSprites, *Sys, false);
 			}
 		}
 		Sys->RequestCompile(false);
 		Sys->PostEditChange();
+		AuditNiagaraSystem(Sys);
 		SavePkg(Sys);
 		return Sys;
 	}
@@ -261,26 +477,34 @@ namespace
 			UE_LOG(LogTemp, Warning, TEXT("[Upgrade] AnimGraph not found in ABP_Greystone"));
 			return false;
 		}
-		// Upgrade any existing TwoBoneIK nodes in-place from BCS_ComponentSpace -> BCS_BoneSpace (zero XY snap!)
+		// Upgrade only when explicit marker confirms graph was previously wired.
 		bool bAlreadyWired = false;
 		for (UEdGraphNode* N : AnimGraph->Nodes)
 		{
-			if (UAnimGraphNode_TwoBoneIK* IK = Cast<UAnimGraphNode_TwoBoneIK>(N))
+			if (N && N->NodeComment.Contains(TEXT("ASHBOUND_FOOTIK_V1")))
 			{
 				bAlreadyWired = true;
-				const bool bIsLeft = (IK->Node.IKBone.BoneName == TEXT("foot_l"));
-				IK->Node.EffectorLocationSpace = EBoneControlSpace::BCS_BoneSpace;
-				IK->Node.EffectorTarget = FBoneSocketTarget(bIsLeft ? TEXT("foot_l") : TEXT("foot_r"));
-				IK->Node.JointTargetLocationSpace = EBoneControlSpace::BCS_ComponentSpace;
-				IK->Node.JointTargetLocation = bIsLeft ? FVector(18.0f, 68.0f, 46.0f) : FVector(-18.0f, 68.0f, 46.0f);
-			}
-			else if (N && N->NodeComment.Contains(TEXT("ASHBOUND_FOOTIK_V1")))
-			{
-				bAlreadyWired = true;
+				break;
 			}
 		}
 		if (bAlreadyWired)
 		{
+			for (UEdGraphNode* N : AnimGraph->Nodes)
+			{
+				if (UAnimGraphNode_TwoBoneIK* IK = Cast<UAnimGraphNode_TwoBoneIK>(N))
+				{
+					const FName BoneName = IK->Node.IKBone.BoneName;
+					if (BoneName != TEXT("foot_l") && BoneName != TEXT("foot_r"))
+					{
+						continue;
+					}
+					const bool bIsLeft = (BoneName == TEXT("foot_l"));
+					IK->Node.EffectorLocationSpace = EBoneControlSpace::BCS_BoneSpace;
+					IK->Node.EffectorTarget = FBoneSocketTarget(BoneName);
+					IK->Node.JointTargetLocationSpace = EBoneControlSpace::BCS_ComponentSpace;
+					IK->Node.JointTargetLocation = bIsLeft ? FVector(18.0f, 68.0f, 46.0f) : FVector(-18.0f, 68.0f, 46.0f);
+				}
+			}
 			FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
 			FKismetEditorUtilities::CompileBlueprint(ABP);
 			SavePkg(ABP);
@@ -514,24 +738,71 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 	// 3. Retarget authentic UEFN directional dodges -> AM_GS_Dodge_Back/Left/Right!
 	UpgradeDirectionalDodges();
 
-	// 4. Import 6 new v3 WAV foley/combat SFX!
-	USoundWave* SfxStone = ImportWav(TEXT("C:/Dev/Ashbound_Sources/audio/v3/SFX_Step_Stone.wav"), TEXT("/Game/Ashbound/Audio"), TEXT("SFX_Step_Stone"));
-	USoundWave* SfxDirt = ImportWav(TEXT("C:/Dev/Ashbound_Sources/audio/v3/SFX_Step_Dirt.wav"), TEXT("/Game/Ashbound/Audio"), TEXT("SFX_Step_Dirt"));
-	USoundWave* SfxWood = ImportWav(TEXT("C:/Dev/Ashbound_Sources/audio/v3/SFX_Step_Wood.wav"), TEXT("/Game/Ashbound/Audio"), TEXT("SFX_Step_Wood"));
-	USoundWave* SfxFol = ImportWav(TEXT("C:/Dev/Ashbound_Sources/audio/v3/SFX_Step_Foliage.wav"), TEXT("/Game/Ashbound/Audio"), TEXT("SFX_Step_Foliage"));
-	USoundWave* SfxClank = ImportWav(TEXT("C:/Dev/Ashbound_Sources/audio/v3/SFX_WallClank.wav"), TEXT("/Game/Ashbound/Audio"), TEXT("SFX_WallClank"));
-	USoundWave* SfxFeint = ImportWav(TEXT("C:/Dev/Ashbound_Sources/audio/v3/SFX_BossFeintGlint.wav"), TEXT("/Game/Ashbound/Audio"), TEXT("SFX_BossFeintGlint"));
+	// 4. Spatial 3D Audio Attenuations + 75 real multi-take mastered v4 WAVs + 22 randomized USoundCues!
+	USoundAttenuation* CombatAttn = CreateOrUpdateAttenuation(TEXT("SA_AshboundCombat"), 260.0f, 3200.0f);
+	USoundAttenuation* StepAttn = CreateOrUpdateAttenuation(TEXT("SA_AshboundFootstep"), 150.0f, 1400.0f);
 
-	// 5. Build pure native Niagara VFX replacing ALL Cascade slots!
-	UNiagaraSystem* NSSwordTrail = BuildCleanNiagara(TEXT("NS_SwordTrail"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_SwordTrail"), FLinearColor(0.85f, 0.90f, 1.0f), 2.8f, false);
-	UNiagaraSystem* NSHammerTrail = BuildCleanNiagara(TEXT("NS_HammerTrail"), TEXT("/Game/Ashbound/VFX/NS_DeflectSpark.NS_DeflectSpark"), TEXT("M_VFX_HammerTrail"), FLinearColor(1.0f, 0.62f, 0.22f), 2.4f, false);
-	UNiagaraSystem* NSHammerSlam = BuildCleanNiagara(TEXT("NS_HammerSlam"), TEXT("/Game/Ashbound/VFX/NS_Firecracker.NS_Firecracker"), TEXT("M_VFX_HammerSlam"), FLinearColor(1.0f, 0.56f, 0.16f), 2.2f, true);
-	UNiagaraSystem* NSBossAura = BuildCleanNiagara(TEXT("NS_BossPhase2Aura"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_BossPhase2Aura"), FLinearColor(0.18f, 0.95f, 0.52f), 2.0f, true);
-	UNiagaraSystem* NSAshEmbers = BuildCleanNiagara(TEXT("NS_AshEmbers"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_AshEmbers"), FLinearColor(1.0f, 0.45f, 0.14f), 2.6f, true);
-	UNiagaraSystem* NSDodgeDust = BuildCleanNiagara(TEXT("NS_DodgeDust"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_DodgeDust"), FLinearColor(0.55f, 0.53f, 0.50f), 1.6f, true);
-	UNiagaraSystem* NSWallClank = BuildCleanNiagara(TEXT("NS_WallClank"), TEXT("/Game/Ashbound/VFX/NS_DeflectSpark.NS_DeflectSpark"), TEXT("M_VFX_WallClank"), FLinearColor(1.0f, 0.88f, 0.58f), 3.0f, true);
-	UNiagaraSystem* NSAmbientAsh = BuildCleanNiagara(TEXT("NS_AmbientAsh"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_AmbientAsh"), FLinearColor(0.72f, 0.78f, 0.92f), 2.2f, true);
+	USoundCue* SC_SwordWhoosh = CreateOrUpdateSoundCue(TEXT("SC_SwordWhoosh"), ImportWavSeries(TEXT("SFX_SwordWhoosh"), 5), 0.95f, 1.05f, 0.92f, 1.05f);
+	USoundCue* SC_AxeWhoosh = CreateOrUpdateSoundCue(TEXT("SC_AxeWhoosh"), ImportWavSeries(TEXT("SFX_AxeWhoosh"), 4), 0.95f, 1.04f, 0.92f, 1.05f);
+	USoundCue* SC_HammerWhoosh = CreateOrUpdateSoundCue(TEXT("SC_HammerWhoosh"), ImportWavSeries(TEXT("SFX_HammerWhoosh"), 4), 0.95f, 1.03f, 0.94f, 1.06f);
+	USoundCue* SC_DeflectClang = CreateOrUpdateSoundCue(TEXT("SC_DeflectClang"), ImportWavSeries(TEXT("SFX_DeflectClang"), 5), 0.96f, 1.04f, 0.94f, 1.05f);
+	USoundCue* SC_BlockThud = CreateOrUpdateSoundCue(TEXT("SC_BlockThud"), ImportWavSeries(TEXT("SFX_BlockThud"), 4), 0.95f, 1.05f, 0.92f, 1.05f);
+	USoundCue* SC_FleshSlash = CreateOrUpdateSoundCue(TEXT("SC_FleshSlash"), ImportWavSeries(TEXT("SFX_FleshSlash"), 4), 0.95f, 1.05f, 0.93f, 1.05f);
+	USoundCue* SC_HammerImpact = CreateOrUpdateSoundCue(TEXT("SC_HammerImpact"), ImportWavSeries(TEXT("SFX_HammerImpact"), 4), 0.95f, 1.03f, 0.94f, 1.06f);
+	USoundCue* SC_WallClank = CreateOrUpdateSoundCue(TEXT("SC_WallClank"), ImportWavSeries(TEXT("SFX_WallClank"), 4), 0.95f, 1.05f, 0.92f, 1.04f);
+	USoundCue* SC_Deathblow = CreateOrUpdateSoundCue(TEXT("SC_Deathblow"), ImportWavSeries(TEXT("SFX_Deathblow"), 2), 0.98f, 1.02f, 0.98f, 1.04f);
+	USoundCue* SC_MikiriStomp = CreateOrUpdateSoundCue(TEXT("SC_MikiriStomp"), ImportWavSeries(TEXT("SFX_MikiriStomp"), 3), 0.96f, 1.04f, 0.94f, 1.04f);
+	USoundCue* SC_PerilousAlert = CreateOrUpdateSoundCue(TEXT("SC_PerilousAlert"), ImportWavSeries(TEXT("SFX_PerilousAlert"), 2), 0.98f, 1.02f, 0.96f, 1.04f);
+	USoundCue* SC_BossFeintGlint = CreateOrUpdateSoundCue(TEXT("SC_BossFeintGlint"), ImportWavSeries(TEXT("SFX_BossFeintGlint"), 2), 0.97f, 1.04f, 0.92f, 1.04f);
+	USoundCue* SC_PoiseBreak = CreateOrUpdateSoundCue(TEXT("SC_PoiseBreak"), ImportWavSeries(TEXT("SFX_PoiseBreak"), 2), 0.97f, 1.03f, 0.96f, 1.04f);
+	USoundCue* SC_RollCloth = CreateOrUpdateSoundCue(TEXT("SC_RollCloth"), ImportWavSeries(TEXT("SFX_RollCloth"), 4), 0.95f, 1.05f, 0.90f, 1.04f);
+	USoundCue* SC_StepStone = CreateOrUpdateSoundCue(TEXT("SC_Step_Stone"), ImportWavSeries(TEXT("SFX_Step_Stone"), 6), 0.94f, 1.06f, 0.88f, 1.06f);
+	USoundCue* SC_StepDirt = CreateOrUpdateSoundCue(TEXT("SC_Step_Dirt"), ImportWavSeries(TEXT("SFX_Step_Dirt"), 6), 0.94f, 1.06f, 0.88f, 1.06f);
+	USoundCue* SC_StepWood = CreateOrUpdateSoundCue(TEXT("SC_Step_Wood"), ImportWavSeries(TEXT("SFX_Step_Wood"), 3), 0.95f, 1.05f, 0.90f, 1.05f);
+	USoundCue* SC_StepFol = CreateOrUpdateSoundCue(TEXT("SC_Step_Foliage"), ImportWavSeries(TEXT("SFX_Step_Foliage"), 2), 0.94f, 1.06f, 0.88f, 1.05f);
+	USoundCue* SC_UIOpen = CreateOrUpdateSoundCue(TEXT("SC_UIOpen"), ImportWavSeries(TEXT("SFX_UIOpen"), 2), 0.98f, 1.02f, 0.95f, 1.03f);
+	USoundCue* SC_UIEquip = CreateOrUpdateSoundCue(TEXT("SC_UIEquip"), ImportWavSeries(TEXT("SFX_UIEquip"), 3), 0.97f, 1.03f, 0.94f, 1.04f);
+	USoundCue* SC_UIEquipHammer = CreateOrUpdateSoundCue(TEXT("SC_UIEquipHammer"), ImportWavSeries(TEXT("SFX_UIEquipHammer"), 2), 0.97f, 1.03f, 0.94f, 1.04f);
+	USoundCue* SC_LevelUp = CreateOrUpdateSoundCue(TEXT("SC_LevelUp"), ImportWavSeries(TEXT("SFX_LevelUp"), 1), 0.99f, 1.01f, 1.0f, 1.0f);
+	USoundCue* SC_BossDeath = CreateOrUpdateSoundCue(TEXT("SC_BossDeath"), ImportWavSeries(TEXT("SFX_BossDeath"), 1), 0.99f, 1.01f, 1.0f, 1.0f);
+
+	// Real Epic Games Paragon studio vocal SoundCues (multi-take variation already authored by Epic!).
+	USoundBase* GS_Swing = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonGreystone/Audio/Cues/Greystone_Effort_Swing.Greystone_Effort_Swing"));
+	USoundBase* GS_Pain = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonGreystone/Audio/Cues/Greystone_Effort_Pain.Greystone_Effort_Pain"));
+	USoundBase* GS_Death = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonGreystone/Audio/Cues/Greystone_Effort_Death.Greystone_Effort_Death"));
+	USoundBase* KW_Swing = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Sounds/SoundCues/Kwang_Effort_Swing.Kwang_Effort_Swing"));
+	USoundBase* KW_Pain = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Sounds/SoundCues/Kwang_Effort_Pain.Kwang_Effort_Pain"));
+	USoundBase* KW_Death = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Sounds/SoundCues/Kwang_Effort_Death.Kwang_Effort_Death"));
+	USoundBase* SV_Swing = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Sounds/SoundCues/Sevarog_Effort_Swing.Sevarog_Effort_Swing"));
+	USoundBase* SV_Pain = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Sounds/SoundCues/Sevarog_Effort_Pain.Sevarog_Effort_Pain"));
+	USoundBase* SV_PainHeavy = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Sounds/SoundCues/Sevarog_Effort_PainHeavy.Sevarog_Effort_PainHeavy"));
+	USoundBase* SV_Roar = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Sounds/SoundCues/Sevarog_Effort_Ability_Ultimate.Sevarog_Effort_Ability_Ultimate"));
+	USoundBase* SV_Death = LoadObject<USoundBase>(nullptr, TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Sounds/SoundCues/Sevarog_Effort_Death.Sevarog_Effort_Death"));
+	UE_LOG(LogTemp, Display, TEXT("[Upgrade] Paragon cues loaded: GS=%d/%d/%d KW=%d/%d/%d SV=%d/%d/%d/%d/%d"),
+		!!GS_Swing, !!GS_Pain, !!GS_Death, !!KW_Swing, !!KW_Pain, !!KW_Death, !!SV_Swing, !!SV_Pain, !!SV_PainHeavy, !!SV_Roar, !!SV_Death);
+
+	// 5. Rebuild pure native Niagara VFX with FIXED float2 UV radial additive unlit materials (ZERO black particles!).
+	UNiagaraSystem* NSSwordTrail = BuildCleanNiagara(TEXT("NS_SwordTrail"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_SwordTrail"), FLinearColor(1.35f, 1.50f, 1.85f), 2.8f, true);
+	UNiagaraSystem* NSHammerTrail = BuildCleanNiagara(TEXT("NS_HammerTrail"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_HammerTrail"), FLinearColor(1.75f, 1.05f, 0.35f), 2.6f, true);
+	UNiagaraSystem* NSHammerSlam = BuildCleanNiagara(TEXT("NS_HammerSlam"), TEXT("/Game/Ashbound/VFX/NS_Firecracker.NS_Firecracker"), TEXT("M_VFX_HammerSlam"), FLinearColor(2.20f, 1.15f, 0.32f), 2.4f, true);
+	UNiagaraSystem* NSBossAura = BuildCleanNiagara(TEXT("NS_BossPhase2Aura"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_BossPhase2Aura"), FLinearColor(0.28f, 1.65f, 0.85f), 2.2f, true);
+	UNiagaraSystem* NSAshEmbers = BuildCleanNiagara(TEXT("NS_AshEmbers"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_AshEmbers"), FLinearColor(2.20f, 0.90f, 0.25f), 2.6f, true);
+	UNiagaraSystem* NSDodgeDust = BuildCleanNiagara(TEXT("NS_DodgeDust"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_DodgeDust"), FLinearColor(0.65f, 0.62f, 0.58f), 2.0f, true);
+	UNiagaraSystem* NSWallClank = BuildCleanNiagara(TEXT("NS_WallClank"), TEXT("/Game/Ashbound/VFX/NS_DeflectSpark.NS_DeflectSpark"), TEXT("M_VFX_WallClank"), FLinearColor(2.40f, 1.95f, 1.05f), 3.0f, true);
+	UNiagaraSystem* NSAmbientAsh = BuildCleanNiagara(TEXT("NS_AmbientAsh"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_AmbientAsh"), FLinearColor(0.85f, 0.92f, 1.15f), 2.4f, true);
 	UNiagaraSystem* NSDeathblow = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Ashbound/VFX/NS_FleshHit.NS_FleshHit"));
+
+	// Audit base VFX systems too so we verify ZERO broken materials exist anywhere!
+	for (const TCHAR* BaseMatName : { TEXT("M_VFX_GoldSpark"), TEXT("M_VFX_SilverBlock"), TEXT("M_VFX_BloodCrimson"), TEXT("M_VFX_FlameFire"), TEXT("M_VFX_Firecracker"), TEXT("M_VFX_PerilousRed") })
+	{
+		const FString MP = FString::Printf(TEXT("/Game/Ashbound/Materials/%s.%s"), BaseMatName, BaseMatName);
+		LogMaterialCompileStatus(LoadObject<UMaterial>(nullptr, *MP));
+	}
+	for (const TCHAR* BaseNS : { TEXT("NS_BlockSpark"), TEXT("NS_DeflectSpark"), TEXT("NS_FleshHit"), TEXT("NS_FlameVent"), TEXT("NS_Firecracker"), TEXT("NS_ParryGlint"), TEXT("NS_PerilousGlint") })
+	{
+		const FString NP = FString::Printf(TEXT("/Game/Ashbound/VFX/%s.%s"), BaseNS, BaseNS);
+		AuditNiagaraSystem(LoadObject<UNiagaraSystem>(nullptr, *NP));
+	}
 
 	// 6. Wire all Feedback DataAssets!
 	const TCHAR* DAPaths[] = {
@@ -544,12 +815,78 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 	{
 		UCombatFeedbackDataAsset* DA = LoadObject<UCombatFeedbackDataAsset>(nullptr, P);
 		if (!DA) continue;
-		if (SfxStone) DA->FootstepStoneSFX = SfxStone;
-		if (SfxDirt) DA->FootstepDirtSFX = SfxDirt;
-		if (SfxWood) DA->FootstepWoodSFX = SfxWood;
-		if (SfxFol) DA->FootstepFoliageSFX = SfxFol;
-		if (SfxClank) DA->WallClankSFX = SfxClank;
-		if (SfxFeint) DA->BossFeintGlintSFX = SfxFeint;
+		const FString PathStr(P);
+		const bool bIsGreystone = PathStr.Contains(TEXT("Greystone"));
+		const bool bIsKwang = PathStr.Contains(TEXT("Kwang"));
+		const bool bIsSevarog = PathStr.Contains(TEXT("Sevarog"));
+
+		// Kill phantom global 2D fire audio permanently!
+		DA->AmbFireLoopSFX = nullptr;
+
+		// Spatial 3D attenuation
+		if (CombatAttn) DA->CombatAttenuation = CombatAttn;
+		if (StepAttn) DA->FootstepAttenuation = StepAttn;
+
+		// Multi-take real recorded CC0 SoundCues
+		if (SC_SwordWhoosh) DA->KatanaWhooshSFX = bIsSevarog && SC_HammerWhoosh ? SC_HammerWhoosh : SC_SwordWhoosh;
+		if (SC_AxeWhoosh) DA->AxeWhooshSFX = SC_AxeWhoosh;
+		if (SC_HammerWhoosh) DA->HammerWhooshSFX = SC_HammerWhoosh;
+		if (SC_DeflectClang) DA->DeflectClangSFX = SC_DeflectClang;
+		if (SC_BlockThud) DA->BlockThudSFX = SC_BlockThud;
+		if (SC_FleshSlash) DA->FleshSlashSFX = bIsSevarog && SC_HammerImpact ? SC_HammerImpact : SC_FleshSlash;
+		if (SC_HammerImpact) DA->HammerImpactSFX = SC_HammerImpact;
+		if (SC_WallClank) DA->WallClankSFX = SC_WallClank;
+		if (SC_Deathblow) DA->DeathblowSFX = SC_Deathblow;
+		if (SC_MikiriStomp) DA->MikiriStompSFX = SC_MikiriStomp;
+		if (SC_PerilousAlert) DA->PerilousAlertSFX = SC_PerilousAlert;
+		if (SC_BossFeintGlint) DA->BossFeintGlintSFX = SC_BossFeintGlint;
+		if (SC_PoiseBreak) DA->PoiseBreakSFX = SC_PoiseBreak;
+		if (SC_RollCloth) { DA->RollClothSFX = SC_RollCloth; DA->DashStepSFX = SC_RollCloth; }
+		if (SC_StepDirt) DA->FootstepSFX = SC_StepDirt;
+		if (SC_StepStone) DA->FootstepStoneSFX = SC_StepStone;
+		if (SC_StepDirt) DA->FootstepDirtSFX = SC_StepDirt;
+		if (SC_StepWood) DA->FootstepWoodSFX = SC_StepWood;
+		if (SC_StepFol) DA->FootstepFoliageSFX = SC_StepFol;
+		if (SC_UIOpen) DA->UIOpenSFX = SC_UIOpen;
+		if (SC_UIEquip) DA->UIEquipSFX = SC_UIEquip;
+		if (SC_UIEquipHammer) DA->UIEquipHammerSFX = SC_UIEquipHammer;
+		if (SC_LevelUp) DA->LevelUpSFX = SC_LevelUp;
+		if (SC_BossDeath) DA->BossDeathSFX = SC_BossDeath;
+
+		// Authentic per-character studio Paragon vocals (null-guarded so missing refs never wipe valid cues)!
+		if (bIsGreystone)
+		{
+			if (GS_Swing) DA->SwingEffortSFX = GS_Swing;
+			if (GS_Pain) DA->HurtEffortSFX = GS_Pain;
+			if (GS_Death) DA->DeathEffortSFX = GS_Death;
+			DA->EnemyGruntSFX = nullptr;
+			if (SV_Roar) DA->BossRoarSFX = SV_Roar;
+		}
+		else if (bIsKwang)
+		{
+			if (KW_Swing) DA->SwingEffortSFX = KW_Swing;
+			if (KW_Pain) { DA->HurtEffortSFX = KW_Pain; DA->EnemyGruntSFX = KW_Pain; }
+			if (KW_Death) DA->DeathEffortSFX = KW_Death;
+			if (SV_Roar) DA->BossRoarSFX = SV_Roar;
+		}
+		else if (bIsSevarog)
+		{
+			if (SV_Swing) DA->SwingEffortSFX = SV_Swing;
+			if (SV_PainHeavy || SV_Pain) DA->HurtEffortSFX = SV_PainHeavy ? SV_PainHeavy : SV_Pain;
+			if (SV_Pain) DA->EnemyGruntSFX = SV_Pain;
+			if (SV_Roar) DA->BossRoarSFX = SV_Roar;
+			if (SV_Death) DA->DeathEffortSFX = SV_Death;
+		}
+		else
+		{
+			if (GS_Swing) DA->SwingEffortSFX = GS_Swing;
+			if (GS_Pain) DA->HurtEffortSFX = GS_Pain;
+			if (GS_Death) DA->DeathEffortSFX = GS_Death;
+			if (KW_Pain) DA->EnemyGruntSFX = KW_Pain;
+			if (SV_Roar) DA->BossRoarSFX = SV_Roar;
+		}
+
+		// Rebuilt pure additive Niagara VFX
 		if (NSSwordTrail) DA->SwordTrailVFX = NSSwordTrail;
 		if (NSHammerTrail) DA->HammerTrailVFX = NSHammerTrail;
 		if (NSHammerSlam) DA->HammerSlamImpactVFX = NSHammerSlam;

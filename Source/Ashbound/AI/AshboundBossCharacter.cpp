@@ -167,9 +167,15 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 			}
 			if (GetWorld())
 			{
+				USoundAttenuation* Attn = CombatStateComp->FeedbackData->CombatAttenuation.Get();
+				const float VolScale = CombatStateComp->SFXVolumeScale;
 				if (CombatStateComp->FeedbackData->BossDeathSFX)
 				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossDeathSFX, GetActorLocation(), 1.15f, 1.0f);
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossDeathSFX, GetActorLocation(), 0.94f * VolScale, 1.0f, 0.0f, Attn);
+				}
+				if (CombatStateComp->FeedbackData->DeathEffortSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathEffortSFX, GetActorLocation(), 0.85f * VolScale, 1.0f, 0.0f, Attn);
 				}
 				if (CombatStateComp->FeedbackData->DeathblowVFX)
 				{
@@ -338,7 +344,14 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 					: CombatStateComp->FeedbackData->BossDeathSFX.Get();
 				if (PhaseRoar)
 				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), PhaseRoar, GetActorLocation(), 1.08f * CombatStateComp->SFXVolumeScale, CombatStateComp->FeedbackData->BossRoarSFX ? 1.0f : 1.32f);
+					UGameplayStatics::PlaySoundAtLocation(
+						GetWorld(),
+						PhaseRoar,
+						GetActorLocation(),
+						1.02f * CombatStateComp->SFXVolumeScale,
+						CombatStateComp->FeedbackData->BossRoarSFX ? 1.0f : 1.04f,
+						0.0f,
+						CombatStateComp->FeedbackData->CombatAttenuation.Get());
 				}
 				if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
 				{

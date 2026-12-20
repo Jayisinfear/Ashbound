@@ -7,6 +7,7 @@
 
 class UNiagaraSystem;
 class USoundBase;
+class USoundAttenuation;
 class UCameraShakeBase;
 class UAnimMontage;
 class UDataTable;
@@ -146,6 +147,21 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Combat")
 	TObjectPtr<USoundBase> BossFeintGlintSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Spatial")
+	TObjectPtr<USoundAttenuation> CombatAttenuation;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Spatial")
+	TObjectPtr<USoundAttenuation> FootstepAttenuation;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Vocals")
+	TObjectPtr<USoundBase> HurtEffortSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Vocals")
+	TObjectPtr<USoundBase> SwingEffortSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Vocals")
+	TObjectPtr<USoundBase> DeathEffortSFX;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
 	TObjectPtr<UNiagaraSystem> SwordTrailVFX;

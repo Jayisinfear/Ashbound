@@ -97,9 +97,6 @@ protected:
 	TObjectPtr<UAudioComponent> AmbWindComp;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UAudioComponent> AmbFireComp;
-
-	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> BossMusicBaseComp;
 
 	UPROPERTY(Transient)

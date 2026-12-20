@@ -38,6 +38,17 @@ void UWeaponTraceComponent::BeginPlay()
 	ValidateWeaponSockets();
 }
 
+void UWeaponTraceComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (ActiveTrailComp)
+	{
+		ActiveTrailComp->Deactivate();
+		ActiveTrailComp->DestroyComponent();
+		ActiveTrailComp = nullptr;
+	}
+	Super::EndPlay(EndPlayReason);
+}
+
 void UWeaponTraceComponent::ValidateWeaponSockets() const
 {
 	USkeletalMeshComponent* MeshComp = CachedMesh.Get();
@@ -94,9 +105,33 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 						: State->FeedbackData->KatanaWhooshSFX.Get());
 				if (SwingSFX)
 				{
-					const float Pitch = bHammer ? FMath::FRandRange(0.88f, 0.98f)
-						: (bAxe ? FMath::FRandRange(0.91f, 1.04f) : FMath::FRandRange(0.95f, 1.09f));
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SwingSFX, Owner->GetActorLocation(), 0.92f * State->SFXVolumeScale, Pitch);
+					const float Pitch = bHammer ? FMath::FRandRange(0.95f, 1.03f)
+						: (bAxe ? FMath::FRandRange(0.95f, 1.04f) : FMath::FRandRange(0.95f, 1.06f));
+					UGameplayStatics::PlaySoundAtLocation(
+						GetWorld(),
+						SwingSFX,
+						Owner->GetActorLocation(),
+						(bHammer ? 0.92f : 0.85f) * State->SFXVolumeScale,
+						Pitch,
+						0.0f,
+						State->FeedbackData->CombatAttenuation.Get());
+				}
+				// Subtle studio vocal effort on heavy/signature swings (or occasional light swings).
+				if (State->FeedbackData->SwingEffortSFX)
+				{
+					const FString Aid = InAttackId.ToString();
+					const bool bHeavyEffort = Aid.Contains(TEXT("Heavy")) || Aid.Contains(TEXT("Charge")) || Aid.Contains(TEXT("SprintSlash")) || Aid.Contains(TEXT("Whirlwind")) || Aid.Contains(TEXT("Aerial")) || Aid.Contains(TEXT("Cleaver"));
+					if (bHeavyEffort || FMath::FRand() < 0.25f)
+					{
+						UGameplayStatics::PlaySoundAtLocation(
+							GetWorld(),
+							State->FeedbackData->SwingEffortSFX,
+							Owner->GetActorLocation(),
+							(bHeavyEffort ? 0.62f : 0.42f) * State->SFXVolumeScale,
+							FMath::FRandRange(0.95f, 1.05f),
+							0.0f,
+							State->FeedbackData->CombatAttenuation.Get());
+					}
 				}
 
 				// Pure Niagara weapon trail attached directly to the active weapon mesh (or sword socket)
@@ -128,7 +163,7 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 					}
 					if (ActiveTrailComp)
 					{
-						ActiveTrailComp->SetRelativeScale3D(bHammer ? FVector(0.65f) : (bAxe ? FVector(0.75f) : FVector(0.85f)));
+						ActiveTrailComp->SetRelativeScale3D(bHammer ? FVector(0.50f) : (bAxe ? FVector(0.46f) : FVector(0.42f)));
 						ActiveTrailComp->Activate(true);
 					}
 				}

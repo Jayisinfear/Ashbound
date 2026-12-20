@@ -95,7 +95,14 @@ void UCombatAIComponent::ActivateEncounter(AActor* TargetActor)
 		CombatStateComp->SetCurrentTarget(TargetActor);
 		if (!bWasActivated && Cast<AAshboundBossCharacter>(GetOwner()) && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->BossRoarSFX && GetWorld())
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossRoarSFX, GetOwner()->GetActorLocation(), 0.95f * CombatStateComp->SFXVolumeScale, 0.92f);
+			UGameplayStatics::PlaySoundAtLocation(
+				GetWorld(),
+				CombatStateComp->FeedbackData->BossRoarSFX,
+				GetOwner()->GetActorLocation(),
+				0.96f * CombatStateComp->SFXVolumeScale,
+				0.98f,
+				0.0f,
+				CombatStateComp->FeedbackData->CombatAttenuation.Get());
 		}
 	}
 }

@@ -309,7 +309,7 @@ void UCombatStateComponent::HandleWallClank(const FVector& ClankLocation, const 
 		USoundBase* ClankSFX = FeedbackData->WallClankSFX ? FeedbackData->WallClankSFX.Get() : FeedbackData->DeflectClangSFX.Get();
 		if (ClankSFX)
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), ClankSFX, ClankLocation, 0.92f * SFXVolumeScale, FMath::FRandRange(1.08f, 1.24f));
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), ClankSFX, ClankLocation, 0.88f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.05f), 0.0f, FeedbackData->CombatAttenuation.Get());
 		}
 		TSubclassOf<UCameraShakeBase> Shake = FeedbackData->WallClankCameraShake
 			? FeedbackData->WallClankCameraShake
@@ -377,7 +377,7 @@ void UCombatStateComponent::TriggerDelayedFeintHold(float DelayBeforeHoldSec, fl
 			{
 				if (FB->BossFeintGlintSFX)
 				{
-					UGameplayStatics::PlaySoundAtLocation(WeakSelf->GetWorld(), FB->BossFeintGlintSFX, Char->GetActorLocation(), 0.78f * WeakSelf->SFXVolumeScale, FMath::FRandRange(0.96f, 1.08f));
+					UGameplayStatics::PlaySoundAtLocation(WeakSelf->GetWorld(), FB->BossFeintGlintSFX, Char->GetActorLocation(), 0.70f * WeakSelf->SFXVolumeScale, FMath::FRandRange(0.96f, 1.04f), 0.0f, FB->CombatAttenuation.Get());
 				}
 				UNiagaraSystem* Glint = FB->ParryGlintVFX ? FB->ParryGlintVFX.Get() : FB->DeflectSparkVFX.Get();
 				if (Glint)
@@ -1168,7 +1168,7 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 			USoundBase* RollSFX = FeedbackData->RollClothSFX ? FeedbackData->RollClothSFX.Get() : FeedbackData->DashStepSFX.Get();
 			if (RollSFX)
 			{
-				UGameplayStatics::PlaySoundAtLocation(GetWorld(), RollSFX, OwnerCharacter->GetActorLocation(), 0.90f * SFXVolumeScale, FMath::FRandRange(0.92f, 1.08f));
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), RollSFX, OwnerCharacter->GetActorLocation(), 0.72f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.05f), 0.0f, FeedbackData->CombatAttenuation.Get());
 			}
 			if (FeedbackData->DodgeDustVFX)
 			{
@@ -1494,7 +1494,7 @@ void UCombatStateComponent::ExecutePendingDeathblowCollapse()
 		}
 		if (FeedbackData->DeathblowSFX && GetWorld())
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathblowSFX, ImpactPoint, 1.05f * SFXVolumeScale, 1.0f);
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathblowSFX, ImpactPoint, 1.02f * SFXVolumeScale, 1.0f, 0.0f, FeedbackData->CombatAttenuation.Get());
 		}
 		if (FeedbackData->HeavyHitCameraShake && OwnerCharacter)
 		{
@@ -1888,22 +1888,27 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	{
 		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DodgeDustVFX, Location - FVector(0.0f, 0.0f, 55.0f), FRotator::ZeroRotator, FVector(0.85f));
 	}
-	// Enemy vocal grunt feedback (throttled so combos never spam audio)
-	if ((Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) &&
-		OwnerCharacter && !OwnerCharacter->IsPlayerControlled() && FeedbackData->EnemyGruntSFX)
+	// Character vocal pain effort feedback (throttled so combos never spam audio)
+	if ((Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) && OwnerCharacter)
 	{
-		const double NowGrunt = GetWorld()->GetTimeSeconds();
-		if ((NowGrunt - LastGruntWorldTime) >= 0.45)
+		USoundBase* VocalSFX = OwnerCharacter->IsPlayerControlled()
+			? FeedbackData->HurtEffortSFX.Get()
+			: (FeedbackData->HurtEffortSFX ? FeedbackData->HurtEffortSFX.Get() : FeedbackData->EnemyGruntSFX.Get());
+		if (VocalSFX)
 		{
-			LastGruntWorldTime = NowGrunt;
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->EnemyGruntSFX, Location, 0.72f * SFXVolumeScale, FMath::FRandRange(0.86f, 1.14f));
+			const double NowGrunt = GetWorld()->GetTimeSeconds();
+			if ((NowGrunt - LastGruntWorldTime) >= 0.50)
+			{
+				LastGruntWorldTime = NowGrunt;
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), VocalSFX, Location, 0.76f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.05f), 0.0f, FeedbackData->CombatAttenuation.Get());
+			}
 		}
 	}
 	if (Sfx)
 	{
-		const float Pitch = bAttackerUsedHammer ? FMath::FRandRange(0.88f, 0.98f)
-			: (bAttackerUsedHeavyWeapon ? FMath::FRandRange(0.91f, 1.02f) : FMath::FRandRange(0.94f, 1.08f));
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, (bAttackerUsedHammer ? 1.12f : 1.00f) * SFXVolumeScale, Pitch);
+		const float Pitch = bAttackerUsedHammer ? FMath::FRandRange(0.94f, 1.02f)
+			: (bAttackerUsedHeavyWeapon ? FMath::FRandRange(0.95f, 1.03f) : FMath::FRandRange(0.95f, 1.06f));
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, (bAttackerUsedHammer ? 1.04f : 0.96f) * SFXVolumeScale, Pitch, 0.0f, FeedbackData->CombatAttenuation.Get());
 	}
 	if (ShakeClass)
 	{
@@ -1963,7 +1968,7 @@ void UCombatStateComponent::BroadcastPerilousTelegraph(EPerilousType Type, AActo
 
 	if (FeedbackData && FeedbackData->PerilousAlertSFX && GetWorld() && GetOwner())
 	{
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PerilousAlertSFX, GetOwner()->GetActorLocation(), 1.0f * SFXVolumeScale, 1.0f);
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PerilousAlertSFX, GetOwner()->GetActorLocation(), 0.92f * SFXVolumeScale, 1.0f, 0.0f, FeedbackData->CombatAttenuation.Get());
 	}
 
 	if (UWorld* World = GetWorld())
@@ -2019,7 +2024,7 @@ void UCombatStateComponent::HandlePostureBroken(AActor* BrokenActor)
 	{
 		if (FeedbackData->PoiseBreakSFX)
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PoiseBreakSFX, OwnerCharacter->GetActorLocation(), 1.05f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.05f));
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->PoiseBreakSFX, OwnerCharacter->GetActorLocation(), 0.98f * SFXVolumeScale, FMath::FRandRange(0.97f, 1.03f), 0.0f, FeedbackData->CombatAttenuation.Get());
 		}
 		if (FeedbackData->HeavyHitCameraShake)
 		{
@@ -2052,12 +2057,19 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 	PostureBreakEndWorldTime = 0.0;
 
 	// Award Ash/Runes once to the player on enemy or boss defeat!
-	if (!bWasAlreadyDead && OwnerCharacter && !OwnerCharacter->IsPlayerControlled() && GetWorld())
+	if (!bWasAlreadyDead && OwnerCharacter && GetWorld())
 	{
-		if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(UGameplayStatics::GetPlayerPawn(GetWorld(), 0)))
+		if (FeedbackData && FeedbackData->DeathEffortSFX && !Cast<AAshboundBossCharacter>(OwnerCharacter))
 		{
-			const int32 Reward = Cast<AAshboundBossCharacter>(OwnerCharacter) ? 2500 : 250;
-			PlayerChar->AddAshRunes(Reward);
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathEffortSFX, OwnerCharacter->GetActorLocation(), 0.88f * SFXVolumeScale, 1.0f, 0.0f, FeedbackData->CombatAttenuation.Get());
+		}
+		if (!OwnerCharacter->IsPlayerControlled())
+		{
+			if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(UGameplayStatics::GetPlayerPawn(GetWorld(), 0)))
+			{
+				const int32 Reward = Cast<AAshboundBossCharacter>(OwnerCharacter) ? 2500 : 250;
+				PlayerChar->AddAshRunes(Reward);
+			}
 		}
 	}
 
