@@ -20,7 +20,6 @@ public class Ashbound : ModuleRules
 			"MotionWarping",
 			"AnimGraphRuntime",
 			"Niagara",
-			"CascadeRuntime",
 			"UMG",
 			"Slate",
 			"SlateCore",

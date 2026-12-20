@@ -30,7 +30,21 @@ public:
 
 private:
 	UPROPERTY(Transient)
-	TObjectPtr<class UParticleSystemComponent> Phase2AuraComp;
+	TObjectPtr<class UNiagaraComponent> Phase2AuraComp;
+
+	TWeakObjectPtr<class UExponentialHeightFogComponent> ArenaFogComp;
+	TWeakObjectPtr<class UDirectionalLightComponent> ArenaMoonLightComp;
+	TWeakObjectPtr<class UPointLightComponent> ArenaMoonPoolComp;
+	float BaseFogDensity = 0.0f;
+	FLinearColor BaseFogColor = FLinearColor::Black;
+	float BaseMoonIntensity = 1.0f;
+	FLinearColor BaseMoonPoolColor = FLinearColor::White;
+	float BaseMoonPoolIntensity = 1.0f;
+	bool bCapturedArenaAtmosphere = false;
+	bool bPhase2AtmosphereActive = false;
+	float Phase2AtmosphereBlend = 0.0f;
+	void CaptureArenaAtmosphere();
+	void ApplyArenaAtmosphereBlend(float Alpha);
 
 	FVector InitialMeshRelLocation = FVector(0.0f, 0.0f, -104.0f);
 	FRotator InitialMeshRelRotation = FRotator(0.0f, -90.0f, 0.0f);

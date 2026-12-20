@@ -58,6 +58,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AI|State")
 	void SetPhase(int32 NewPhase) { CurrentPhase = FMath::Max(1, NewPhase); }
 
+	/** Queues a signature opening attack/chain immediately on Phase 2 transition. */
+	UFUNCTION(BlueprintCallable, Category = "AI|State")
+	void QueuePhase2TransitionOpener();
+
 	UFUNCTION(BlueprintCallable, Category = "AI|State")
 	void OnIncomingDanger(AActor* DangerSource, EPerilousType PerilousType);
 

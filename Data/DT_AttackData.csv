@@ -21,4 +21,4 @@ Boss_FastFlurry_2,Boss_FastFlurry_2,"/Game/Ashbound/Animations/Montages/Sevarog/
 Boss_FastFlurry_3,Boss_FastFlurry_3,"/Game/Ashbound/Animations/Montages/Sevarog/AM_SEV_FastFlurry_3.AM_SEV_FastFlurry_3",Flurry3,1.00,0.217,0.160,0.190,175,29,26,0,30,40,340,260,0.068,None,True,True,True,True
 Boss_RollCatch_Cleaver,Boss_RollCatch_Cleaver,"/Game/Ashbound/Animations/Montages/Sevarog/AM_SEV_RollCatch_Cleaver.AM_SEV_RollCatch_Cleaver",RollCatch,0.72,0.450,0.330,0.400,210,46,42,0,46,56,440,360,0.088,None,True,True,True,True
 Boss_HeavyOverhead,Boss_HeavyOverhead,"/Game/Ashbound/Animations/Montages/Sevarog/AM_SEV_HeavyOverhead.AM_SEV_HeavyOverhead",Overhead,0.92,0.220,0.160,0.190,165,38,34,0,38,48,400,320,0.078,None,True,True,True,True
-Boss_AerialSlam,Boss_AerialSlam,"/Game/Ashbound/Animations/Montages/Sevarog/AM_SEV_AerialSlam.AM_SEV_AerialSlam",AerialSlam,0.95,0.267,0.190,0.230,340,50,44,0,48,0,460,380,0.092,Sweep,False,False,True,True
+Boss_AerialSlam,Boss_AerialSlam,"/Game/Ashbound/Animations/Montages/Sevarog/AM_SEV_AerialSlam.AM_SEV_AerialSlam",AerialSlam,0.95,0.267,0.190,0.230,340,50,44,0,48,0,460,380,0.095,None,False,True,True,True

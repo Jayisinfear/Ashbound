@@ -6,9 +6,15 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/AnimInstance.h"
+#include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
-#include "Particles/ParticleSystem.h"
-#include "Particles/ParticleSystemComponent.h"
+#include "Combat/AshboundCameraShake.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/PointLight.h"
 #include "Kismet/GameplayStatics.h"
 
 AAshboundBossCharacter::AAshboundBossCharacter()
@@ -62,6 +68,71 @@ void AAshboundBossCharacter::BeginPlay()
 		PostureComp->OnDeathblowNodesChanged.AddDynamic(this, &AAshboundBossCharacter::HandleDeathblowNodesChanged);
 		PostureComp->OnActorDied.AddDynamic(this, &AAshboundBossCharacter::HandleBossDied);
 	}
+	CaptureArenaAtmosphere();
+}
+
+void AAshboundBossCharacter::CaptureArenaAtmosphere()
+{
+	if (bCapturedArenaAtmosphere || !GetWorld())
+	{
+		return;
+	}
+	if (AExponentialHeightFog* FogActor = Cast<AExponentialHeightFog>(UGameplayStatics::GetActorOfClass(GetWorld(), AExponentialHeightFog::StaticClass())))
+	{
+		if (UExponentialHeightFogComponent* FC = FogActor->GetComponent())
+		{
+			ArenaFogComp = FC;
+			BaseFogDensity = FC->FogDensity;
+			BaseFogColor = FC->FogInscatteringLuminance;
+		}
+	}
+	if (ADirectionalLight* DirActor = Cast<ADirectionalLight>(UGameplayStatics::GetActorOfClass(GetWorld(), ADirectionalLight::StaticClass())))
+	{
+		if (UDirectionalLightComponent* DC = Cast<UDirectionalLightComponent>(DirActor->GetLightComponent()))
+		{
+			ArenaMoonLightComp = DC;
+			BaseMoonIntensity = DC->Intensity;
+		}
+	}
+	TArray<AActor*> PLs;
+	UGameplayStatics::GetAllActorsOfClass(GetWorld(), APointLight::StaticClass(), PLs);
+	for (AActor* A : PLs)
+	{
+		if (APointLight* PL = Cast<APointLight>(A); PL && PL->GetActorLocation().X > 600.0f)
+		{
+			if (UPointLightComponent* PLC = Cast<UPointLightComponent>(PL->GetLightComponent()))
+			{
+				const FLinearColor Col = PLC->GetLightColor();
+				if (Col.B > Col.R + 0.05f)
+				{
+					ArenaMoonPoolComp = PLC;
+					BaseMoonPoolColor = Col;
+					BaseMoonPoolIntensity = PLC->Intensity;
+					break;
+				}
+			}
+		}
+	}
+	bCapturedArenaAtmosphere = ArenaFogComp.IsValid() || ArenaMoonLightComp.IsValid() || ArenaMoonPoolComp.IsValid();
+}
+
+void AAshboundBossCharacter::ApplyArenaAtmosphereBlend(float Alpha)
+{
+	const float A = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	if (UExponentialHeightFogComponent* FC = ArenaFogComp.Get())
+	{
+		FC->SetFogDensity(FMath::Lerp(BaseFogDensity, FMath::Max(BaseFogDensity * 2.1f, BaseFogDensity + 0.018f), A));
+		FC->SetFogInscatteringColor(FMath::Lerp(BaseFogColor, FLinearColor(0.06f, 0.14f, 0.11f, 1.0f), A * 0.72f));
+	}
+	if (UDirectionalLightComponent* DC = ArenaMoonLightComp.Get())
+	{
+		DC->SetIntensity(FMath::Lerp(BaseMoonIntensity, BaseMoonIntensity * 0.62f, A));
+	}
+	if (UPointLightComponent* PLC = ArenaMoonPoolComp.Get())
+	{
+		PLC->SetLightColor(FMath::Lerp(BaseMoonPoolColor, FLinearColor(0.24f, 0.85f, 0.56f, 1.0f), A * 0.75f));
+		PLC->SetIntensity(FMath::Lerp(BaseMoonPoolIntensity, BaseMoonPoolIntensity * 1.45f, A));
+	}
 }
 
 void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
@@ -74,9 +145,10 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 	bBossDeathAnimPaused = false;
 	bBossDeathSettleBurstDone = false;
 	BossDeathElapsed = 0.0f;
+	bPhase2AtmosphereActive = false;
 	if (Phase2AuraComp)
 	{
-		Phase2AuraComp->DeactivateSystem();
+		Phase2AuraComp->Deactivate();
 	}
 
 	if (USkeletalMeshComponent* SkelMesh = GetMesh())
@@ -109,9 +181,9 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 					{
 						UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->FleshHitVFX, GetActorLocation() + FVector(0.0f, 0.0f, 30.0f));
 					}
-					if (CombatStateComp->FeedbackData->HammerSlamImpactFX)
+					if (CombatStateComp->FeedbackData->HammerSlamImpactVFX)
 					{
-						UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->HammerSlamImpactFX, GetActorLocation() + FVector(0.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.28f), true);
+						UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->HammerSlamImpactVFX, GetActorLocation() + FVector(0.0f, 0.0f, 20.0f), FRotator::ZeroRotator, FVector(0.85f));
 					}
 				}
 			}
@@ -122,6 +194,18 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 void AAshboundBossCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	// Smoothly blend Phase II moonlight-dim + emerald-ash fog atmosphere!
+	const float TargetAtmo = bPhase2AtmosphereActive ? 1.0f : 0.0f;
+	if (bCapturedArenaAtmosphere && !FMath::IsNearlyEqual(Phase2AtmosphereBlend, TargetAtmo, 0.005f))
+	{
+		Phase2AtmosphereBlend = FMath::FInterpTo(Phase2AtmosphereBlend, TargetAtmo, DeltaSeconds, bPhase2AtmosphereActive ? 1.8f : 1.1f);
+		if (FMath::IsNearlyEqual(Phase2AtmosphereBlend, TargetAtmo, 0.005f))
+		{
+			Phase2AtmosphereBlend = TargetAtmo;
+		}
+		ApplyArenaAtmosphereBlend(Phase2AtmosphereBlend);
+	}
 
 	if (!bBossDeathSequenceActive || !GetMesh())
 	{
@@ -161,9 +245,9 @@ void AAshboundBossCharacter::Tick(float DeltaSeconds)
 			{
 				UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->DeathblowVFX, GetActorLocation() - FVector(0.0f, 0.0f, 40.0f));
 			}
-			else if (CombatStateComp->FeedbackData->AshEmbersFX)
+			else if (CombatStateComp->FeedbackData->AshEmbersVFX)
 			{
-				UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersFX, GetActorLocation() - FVector(0.0f, 0.0f, 30.0f), FRotator::ZeroRotator, FVector(0.65f), true);
+				UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersVFX, GetActorLocation() - FVector(0.0f, 0.0f, 30.0f), FRotator::ZeroRotator, FVector(1.0f));
 			}
 		}
 	}
@@ -189,9 +273,15 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 	bBossDeathAnimPaused = false;
 	bBossDeathSettleBurstDone = false;
 	BossDeathElapsed = 0.0f;
+	bPhase2AtmosphereActive = false;
+	Phase2AtmosphereBlend = 0.0f;
+	if (bCapturedArenaAtmosphere)
+	{
+		ApplyArenaAtmosphereBlend(0.0f);
+	}
 	if (Phase2AuraComp)
 	{
-		Phase2AuraComp->DeactivateSystem();
+		Phase2AuraComp->Deactivate();
 	}
 
 	if (USkeletalMeshComponent* SkelMesh = GetMesh())
@@ -215,13 +305,16 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 	{
 		CombatAIComp->SetPhase(2);
 		CombatAIComp->DecisionIntervalSec = 0.26f;
-		// Phase 2 dramatic visual & audio escalation: swirling soul aura + burst + menacing roar!
+		CombatAIComp->QueuePhase2TransitionOpener();
+		CaptureArenaAtmosphere();
+		bPhase2AtmosphereActive = true;
+		// Phase 2 dramatic visual & audio escalation: Niagara emerald-ash aura + moonlight shift + burst + roar!
 		if (CombatStateComp && CombatStateComp->FeedbackData && GetMesh())
 		{
-			if (CombatStateComp->FeedbackData->BossPhase2AuraFX && !Phase2AuraComp)
+			if (CombatStateComp->FeedbackData->BossPhase2AuraVFX && !Phase2AuraComp)
 			{
-				Phase2AuraComp = UGameplayStatics::SpawnEmitterAttached(
-					CombatStateComp->FeedbackData->BossPhase2AuraFX,
+				Phase2AuraComp = UNiagaraFunctionLibrary::SpawnSystemAttached(
+					CombatStateComp->FeedbackData->BossPhase2AuraVFX,
 					GetMesh(),
 					TEXT("pelvis"),
 					FVector::ZeroVector,
@@ -231,25 +324,28 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 			}
 			if (Phase2AuraComp)
 			{
-				Phase2AuraComp->SetRelativeScale3D(FVector(0.68f));
-				Phase2AuraComp->ActivateSystem(true);
+				Phase2AuraComp->SetRelativeScale3D(FVector(0.85f));
+				Phase2AuraComp->Activate(true);
 			}
 			if (GetWorld())
 			{
-				if (CombatStateComp->FeedbackData->AshEmbersFX)
+				if (CombatStateComp->FeedbackData->AshEmbersVFX)
 				{
-					UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersFX, GetActorLocation() + FVector(0.0f, 0.0f, 40.0f), FRotator::ZeroRotator, FVector(0.65f), true);
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), CombatStateComp->FeedbackData->AshEmbersVFX, GetActorLocation() + FVector(0.0f, 0.0f, 40.0f), FRotator::ZeroRotator, FVector(1.1f));
 				}
 				USoundBase* PhaseRoar = CombatStateComp->FeedbackData->BossRoarSFX
 					? CombatStateComp->FeedbackData->BossRoarSFX.Get()
 					: CombatStateComp->FeedbackData->BossDeathSFX.Get();
 				if (PhaseRoar)
 				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), PhaseRoar, GetActorLocation(), 1.05f * CombatStateComp->SFXVolumeScale, CombatStateComp->FeedbackData->BossRoarSFX ? 1.0f : 1.32f);
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), PhaseRoar, GetActorLocation(), 1.08f * CombatStateComp->SFXVolumeScale, CombatStateComp->FeedbackData->BossRoarSFX ? 1.0f : 1.32f);
 				}
-				if (APlayerController* PC = GetWorld()->GetFirstPlayerController(); PC && CombatStateComp->FeedbackData->HeavyHitCameraShake)
+				if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
 				{
-					PC->ClientStartCameraShake(CombatStateComp->FeedbackData->HeavyHitCameraShake, 1.5f);
+					TSubclassOf<UCameraShakeBase> Shake = CombatStateComp->FeedbackData->HammerSlamCameraShake
+						? CombatStateComp->FeedbackData->HammerSlamCameraShake
+						: TSubclassOf<UCameraShakeBase>(UAshboundHammerSlamCameraShake::StaticClass());
+					PC->ClientStartCameraShake(Shake, 1.65f);
 				}
 			}
 		}

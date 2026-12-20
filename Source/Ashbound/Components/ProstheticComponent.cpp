@@ -38,6 +38,16 @@ void UProstheticComponent::CycleProsthetic()
 
 bool UProstheticComponent::TryUseActiveProsthetic(AActor* TargetActor)
 {
+	AActor* Owner = GetOwner();
+	if (!Owner)
+	{
+		return false;
+	}
+	const UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>();
+	if (!OwnerCombat || !OwnerCombat->CanStartAction())
+	{
+		return false;
+	}
 	const int32 Cost = (ActiveProsthetic == EProstheticType::LoadedShuriken) ? 1 : (ActiveProsthetic == EProstheticType::ShinobiFirecracker ? 2 : 3);
 	if (RemainingEmblems < Cost)
 	{
@@ -139,24 +149,53 @@ bool UProstheticComponent::ExecuteFirecracker()
 
 	TSet<AActor*> SeenActors;
 	TArray<FOverlapResult> Overlaps;
+	const FVector OwnerChest = Owner->GetActorLocation() + FVector(0.0f, 0.0f, 35.0f);
 	const FVector Origin = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 140.0f;
 	if (GetWorld()->OverlapMultiByObjectType(Overlaps, Origin, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeSphere(FirecrackerRadius)))
 	{
 		for (const FOverlapResult& Res : Overlaps)
 		{
 			AActor* HitActor = Res.GetActor();
-			if (!IsValid(HitActor) || HitActor == Owner || SeenActors.Contains(HitActor))
+			if (!IsValid(HitActor) || HitActor == Owner || SeenActors.Contains(HitActor) || !UCombatStateComponent::AreActorsHostile(Owner, HitActor))
 			{
 				continue;
 			}
 			SeenActors.Add(HitActor);
-			if (UPostureComponent* TargetPosture = HitActor->FindComponentByClass<UPostureComponent>())
+			// Line-of-sight wall check so Firecracker never stuns through stone pillars/walls!
+			FHitResult LoSHit;
+			FCollisionQueryParams LoSParams(SCENE_QUERY_STAT(AshboundFirecrackerLoS), false, Owner);
+			LoSParams.AddIgnoredActor(HitActor);
+			if (GetWorld()->LineTraceSingleByChannel(LoSHit, OwnerChest, HitActor->GetActorLocation() + FVector(0.0f, 0.0f, 35.0f), ECC_WorldStatic, LoSParams))
+			{
+				continue;
+			}
+			UCombatStateComponent* TargetState = HitActor->FindComponentByClass<UCombatStateComponent>();
+			if (TargetState)
+			{
+				FAttackFrameDataRow CrackerRow;
+				CrackerRow.AttackId = TEXT("Prosthetic_Firecracker");
+				CrackerRow.HealthDamage = 0.0f;
+				CrackerRow.PostureDamage = 32.0f;
+				CrackerRow.BlockedHealthChip = 0.0f;
+				CrackerRow.BlockedPostureDamage = 18.0f;
+				CrackerRow.DeflectedAttackerPostureDamage = 0.0f;
+				CrackerRow.BlockedPushbackImpulse = 80.0f;
+				CrackerRow.HitPushbackImpulse = 100.0f;
+				CrackerRow.HitstopDuration = 0.0f;
+				CrackerRow.PerilousType = EPerilousType::None;
+				CrackerRow.bBlockable = false;
+				CrackerRow.bDeflectable = false;
+				CrackerRow.bCausesInterrupt = true;
+				CrackerRow.bAttackerHasSuperArmor = true;
+				const FResolveHitResult Outcome = TargetState->ReceiveBladeHit(Owner, CrackerRow, HitActor->GetActorLocation());
+				if (Outcome.Outcome == EResolveHitOutcome::Hit)
+				{
+					TargetState->ApplyBriefHitStun(1.25f);
+				}
+			}
+			else if (UPostureComponent* TargetPosture = HitActor->FindComponentByClass<UPostureComponent>())
 			{
 				TargetPosture->ApplyPostureDamage(32.0f, true);
-			}
-			if (UCombatStateComponent* TargetState = HitActor->FindComponentByClass<UCombatStateComponent>())
-			{
-				TargetState->ApplyBriefHitStun(1.25f);
 			}
 		}
 	}
@@ -190,6 +229,7 @@ bool UProstheticComponent::ExecuteFlameVent()
 
 	TSet<AActor*> SeenActors;
 	TArray<FOverlapResult> Overlaps;
+	const FVector OwnerChest = Owner->GetActorLocation() + FVector(0.0f, 0.0f, 35.0f);
 	const FVector Fwd = Owner->GetActorForwardVector().GetSafeNormal2D();
 	const FVector Origin = Owner->GetActorLocation() + Fwd * 130.0f;
 	if (GetWorld()->OverlapMultiByObjectType(Overlaps, Origin, FQuat::Identity, FCollisionObjectQueryParams(ECC_Pawn), FCollisionShape::MakeSphere(FlameVentRadius)))
@@ -197,12 +237,46 @@ bool UProstheticComponent::ExecuteFlameVent()
 		for (const FOverlapResult& Res : Overlaps)
 		{
 			AActor* HitActor = Res.GetActor();
-			if (!IsValid(HitActor) || HitActor == Owner || SeenActors.Contains(HitActor))
+			if (!IsValid(HitActor) || HitActor == Owner || SeenActors.Contains(HitActor) || !UCombatStateComponent::AreActorsHostile(Owner, HitActor))
 			{
 				continue;
 			}
 			SeenActors.Add(HitActor);
-			if (UPostureComponent* TargetPosture = HitActor->FindComponentByClass<UPostureComponent>())
+			// Line-of-sight wall check so Flame Vent never burns through stone pillars/walls!
+			FHitResult LoSHit;
+			FCollisionQueryParams LoSParams(SCENE_QUERY_STAT(AshboundFlameVentLoS), false, Owner);
+			LoSParams.AddIgnoredActor(HitActor);
+			if (GetWorld()->LineTraceSingleByChannel(LoSHit, OwnerChest, HitActor->GetActorLocation() + FVector(0.0f, 0.0f, 35.0f), ECC_WorldStatic, LoSParams))
+			{
+				continue;
+			}
+			if (UCombatStateComponent* TargetState = HitActor->FindComponentByClass<UCombatStateComponent>())
+			{
+				FAttackFrameDataRow FlameRow;
+				FlameRow.AttackId = TEXT("Prosthetic_FlameVent");
+				FlameRow.HealthDamage = 28.0f;
+				FlameRow.PostureDamage = 14.0f;
+				FlameRow.BlockedHealthChip = 10.0f;
+				FlameRow.BlockedPostureDamage = 10.0f;
+				FlameRow.DeflectedAttackerPostureDamage = 0.0f;
+				FlameRow.BlockedPushbackImpulse = 60.0f;
+				FlameRow.HitPushbackImpulse = 140.0f;
+				FlameRow.HitstopDuration = 0.03f;
+				FlameRow.PerilousType = EPerilousType::None;
+				FlameRow.bBlockable = false;
+				FlameRow.bDeflectable = false;
+				FlameRow.bCausesInterrupt = true;
+				FlameRow.bAttackerHasSuperArmor = true;
+				const FResolveHitResult Outcome = TargetState->ReceiveBladeHit(Owner, FlameRow, HitActor->GetActorLocation());
+				if (Outcome.Outcome == EResolveHitOutcome::Hit)
+				{
+					if (UPostureComponent* TargetPosture = HitActor->FindComponentByClass<UPostureComponent>())
+					{
+						TargetPosture->SetBurningState(true);
+					}
+				}
+			}
+			else if (UPostureComponent* TargetPosture = HitActor->FindComponentByClass<UPostureComponent>())
 			{
 				TargetPosture->ApplyHealthDamage(28.0f);
 				TargetPosture->SetBurningState(true);

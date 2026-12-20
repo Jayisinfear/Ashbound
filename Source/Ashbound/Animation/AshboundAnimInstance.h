@@ -21,6 +21,9 @@ public:
 	virtual void NativeInitializeAnimation() override;
 	virtual void NativeUpdateAnimation(float DeltaSeconds) override;
 
+	/** Runs world FootIK line traces and pelvis grounding strictly on the game thread (thread-safe!). */
+	void UpdateFootIKGameThread(float DeltaSeconds);
+
 protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Animation|Locomotion")
 	float GroundSpeed = 0.0f;
@@ -70,8 +73,24 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
 	FRotator RightFootRot = FRotator::ZeroRotator;
 
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	FVector LeftFootEffectorLoc = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|FootIK")
+	FVector RightFootEffectorLoc = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Secondary")
+	float UpperBodyBreathPitch = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Secondary")
+	FRotator UpperBodyBreathRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Secondary")
+	float GuardArmBlend = 0.0f;
+
 private:
 	void CacheOwnerReferences();
+	float BreathClock = 0.0f;
 	float BaseMeshRelZ = -96.0f;
 	bool bCapturedBaseMeshZ = false;
 	bool bIsBossOwner = false;

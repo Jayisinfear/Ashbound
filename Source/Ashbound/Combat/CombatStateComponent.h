@@ -182,9 +182,18 @@ public:
 
 	float GetDeathblowElapsedRealTime() const;
 
+	/** Faction helper: player faction vs enemy faction. Enemies never damage other enemies. */
+	static bool IsPlayerFactionActor(const AActor* Actor);
+	static bool AreActorsHostile(const AActor* A, const AActor* B);
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Actions")
+	bool CanStartAction() const;
+
 	// --- Hit Delivery & Resolution ---
 	void DeliverBladeHitTo(AActor* DefenderActor, const FVector& HitLocation, FName AttackId);
 	FResolveHitResult ReceiveBladeHit(AActor* AttackerActor, const FAttackFrameDataRow& AttackRow, const FVector& HitLocation);
+	void HandleWallClank(const FVector& ClankLocation, const FVector& ClankNormal);
+	void TriggerDelayedFeintHold(float DelayBeforeHoldSec = 0.14f, float HoldDurationSec = 0.42f);
 
 	void ExecutePendingDeathblowCollapse();
 	void BroadcastPerilousTelegraph(EPerilousType Type, AActor* SourceActor);
@@ -258,6 +267,11 @@ private:
 	FTimerHandle ResurrectInvulnHandle;
 	FTimerHandle PerilousClearHandle;
 	FTimerHandle HitStunClearHandle;
+	FTimerHandle DelayedFeintStartHandle;
+	FTimerHandle DelayedFeintEndHandle;
+	FTimerHandle HammerShockHandle;
+	float SavedPreFeintPlayRate = 1.0f;
+	TWeakObjectPtr<UAnimMontage> FeintMontage;
 
 	// Timers for non-montage action fallbacks & posture break recovery
 	uint64 TimedActionGeneration = 0;
@@ -265,8 +279,6 @@ private:
 	double PostureBreakEndWorldTime = 0.0;
 
 	void ExtendPostureBreakWindow(double MinEndWorldTime);
-
-	bool CanStartAction() const;
 	void ClearActionTags();
 	void ClearFallbackTraceTimers();
 	void StopAllOwnerMontages(float BlendOut = 0.08f);

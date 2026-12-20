@@ -1,0 +1,3 @@
+---,AttackId,MinPhase,MaxPhase,MinRange,MaxRange,Weight,CooldownSec,bRequiresPlayerGuarding,bIsDelayedFeint
+Enemy_Slash_1,Enemy_Slash_1,1,2,0,250,1.25,0.9,False,False
+Enemy_Slash_2,Enemy_Slash_2,1,2,0,260,1.15,1.1,False,False

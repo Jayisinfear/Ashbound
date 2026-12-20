@@ -121,6 +121,11 @@ bool AAshboundShurikenProjectile::ShouldIgnoreActor(const AActor* OtherActor) co
 				return true;
 			}
 		}
+		// Faction check for pawns (still collide with static world walls/columns!).
+		if (OtherActor->FindComponentByClass<UPostureComponent>() && !UCombatStateComponent::AreActorsHostile(SourceActor, OtherActor))
+		{
+			return true;
+		}
 	}
 	return false;
 }
@@ -175,31 +180,56 @@ void AAshboundShurikenProjectile::HandleImpact(AActor* HitActor, const FVector& 
 	}
 	bHasImpacted = true;
 
+	bool bSpawnWorldClank = (HitActor == nullptr);
 	if (HitActor)
 	{
-		if (UPostureComponent* TargetPosture = HitActor->FindComponentByClass<UPostureComponent>())
+		if (UCombatStateComponent* TargetCombat = HitActor->FindComponentByClass<UCombatStateComponent>())
 		{
-			if (TargetPosture->IsAlive())
+			// Route strictly through ReceiveBladeHit so i-frames, invulnerability, Deathblow armor & blocks are respected!
+			FAttackFrameDataRow ShurikenRow;
+			ShurikenRow.AttackId = TEXT("Prosthetic_Shuriken");
+			ShurikenRow.HealthDamage = HealthDamage;
+			ShurikenRow.PostureDamage = PostureDamage;
+			ShurikenRow.BlockedHealthChip = 0.0f;
+			ShurikenRow.BlockedPostureDamage = PostureDamage * 0.45f;
+			ShurikenRow.DeflectedAttackerPostureDamage = 0.0f;
+			ShurikenRow.BlockedPushbackImpulse = 90.0f;
+			ShurikenRow.HitPushbackImpulse = 110.0f;
+			ShurikenRow.HitstopDuration = 0.025f;
+			ShurikenRow.PerilousType = EPerilousType::None;
+			ShurikenRow.bBlockable = true;
+			ShurikenRow.bDeflectable = true;
+			ShurikenRow.bCausesInterrupt = false;
+			ShurikenRow.bAttackerHasSuperArmor = true;
+			if (AActor* Attacker = InstigatorActor.Get())
 			{
-				TargetPosture->ApplyHealthDamage(HealthDamage);
-				TargetPosture->ApplyPostureDamage(PostureDamage, true);
+				TargetCombat->ReceiveBladeHit(Attacker, ShurikenRow, ImpactPoint);
 			}
+		}
+		else if (!HitActor->FindComponentByClass<UPostureComponent>())
+		{
+			bSpawnWorldClank = true;
 		}
 	}
 
-	if (AActor* OwnerActor = InstigatorActor.Get())
+	if (bSpawnWorldClank)
 	{
-		if (const UCombatStateComponent* OwnerCombat = OwnerActor->FindComponentByClass<UCombatStateComponent>())
+		if (AActor* OwnerActor = InstigatorActor.Get())
 		{
-			if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
+			if (const UCombatStateComponent* OwnerCombat = OwnerActor->FindComponentByClass<UCombatStateComponent>())
 			{
-				if (Feedback->BlockSparkVFX && GetWorld())
+				if (const UCombatFeedbackDataAsset* Feedback = OwnerCombat->FeedbackData)
 				{
-					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Feedback->BlockSparkVFX, ImpactPoint);
-				}
-				if (Feedback->DeflectClangSFX && GetWorld())
-				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), Feedback->DeflectClangSFX, ImpactPoint);
+					UNiagaraSystem* ClankFX = Feedback->WallClankSparkVFX ? Feedback->WallClankSparkVFX.Get() : Feedback->BlockSparkVFX.Get();
+					if (ClankFX && GetWorld())
+					{
+						UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), ClankFX, ImpactPoint);
+					}
+					USoundBase* ClankSFX = Feedback->WallClankSFX ? Feedback->WallClankSFX.Get() : Feedback->DeflectClangSFX.Get();
+					if (ClankSFX && GetWorld())
+					{
+						UGameplayStatics::PlaySoundAtLocation(GetWorld(), ClankSFX, ImpactPoint, 0.72f * OwnerCombat->SFXVolumeScale, FMath::FRandRange(1.06f, 1.22f));
+					}
 				}
 			}
 		}

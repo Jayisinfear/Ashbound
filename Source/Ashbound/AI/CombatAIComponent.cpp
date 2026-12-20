@@ -30,7 +30,13 @@ void UCombatAIComponent::BeginPlay()
 
 	if (!MoveDataTable)
 	{
-		MoveDataTable = AshboundData::LoadCsvTable(this, FBossMoveRow::StaticStruct(), TEXT("DT_BossMoves.csv"));
+		const bool bOwnerIsBoss = (Cast<AAshboundBossCharacter>(GetOwner()) != nullptr);
+		const FString PreferredCsv = bOwnerIsBoss ? TEXT("DT_BossMoves_Sevarog.csv") : TEXT("DT_EnemyMoves_Kwang.csv");
+		MoveDataTable = AshboundData::LoadCsvTable(this, FBossMoveRow::StaticStruct(), PreferredCsv);
+		if (!MoveDataTable)
+		{
+			MoveDataTable = AshboundData::LoadCsvTable(this, FBossMoveRow::StaticStruct(), TEXT("DT_BossMoves.csv"));
+		}
 	}
 
 	if (bIsFeelGauntletDummy && AggroRange > 900.0f)
@@ -90,6 +96,18 @@ void UCombatAIComponent::ActivateEncounter(AActor* TargetActor)
 		{
 			UGameplayStatics::PlaySoundAtLocation(GetWorld(), CombatStateComp->FeedbackData->BossRoarSFX, GetOwner()->GetActorLocation(), 0.95f * CombatStateComp->SFXVolumeScale, 0.92f);
 		}
+	}
+}
+
+void UCombatAIComponent::QueuePhase2TransitionOpener()
+{
+	PendingComboQueue.Empty();
+	PendingComboQueue.Add(TEXT("Boss_AerialSlam"));
+	PendingComboQueue.Add(TEXT("Boss_RollCatch_Cleaver"));
+	RemainingComboFollowups = PendingComboQueue.Num();
+	if (GetWorld())
+	{
+		NextDecisionTime = GetWorld()->GetTimeSeconds() + 0.55;
 	}
 }
 
@@ -475,28 +493,43 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		const bool bRangeOk = FollowupRow ? (Dist >= FollowupRow->MinRange && Dist <= FMath::Max(FollowupRow->MaxRange, 310.0f)) : (Dist <= 310.0f);
 		const double* ReadyTime = MoveCooldownReadyTimes.Find(FollowupId);
 		const bool bCooldownReady = (!ReadyTime || Now >= *ReadyTime);
-		if (bRowValid && bPhaseOk && bRangeOk && bCooldownReady)
+		if (!bRowValid || !bPhaseOk || !bRangeOk)
 		{
-			if (CombatStateComp->TryStartAttackById(FollowupId))
-			{
-				PendingComboQueue.RemoveAt(0);
-				RemainingComboFollowups = PendingComboQueue.Num();
-				LastStartedAttackId = FollowupId;
-				if (FollowupRow)
-				{
-					MoveCooldownReadyTimes.Add(FollowupId, Now + static_cast<double>(FollowupRow->CooldownSec));
-				}
-			}
+			PendingComboQueue.Empty();
+			RemainingComboFollowups = 0;
 			return;
 		}
-		PendingComboQueue.Empty();
-		RemainingComboFollowups = 0;
+		if (!bCooldownReady)
+		{
+			NextDecisionTime = *ReadyTime;
+			return; // Keep queued follow-up / Phase 2 opener and retry right as cooldown expires.
+		}
+		if (CombatStateComp->TryStartAttackById(FollowupId))
+		{
+			if (FollowupRow && FollowupRow->bIsDelayedFeint)
+			{
+				CombatStateComp->TriggerDelayedFeintHold(0.14f, CurrentPhase >= 2 ? 0.36f : 0.44f);
+			}
+			PendingComboQueue.RemoveAt(0);
+			RemainingComboFollowups = PendingComboQueue.Num();
+			LastStartedAttackId = FollowupId;
+			if (FollowupRow)
+			{
+				MoveCooldownReadyTimes.Add(FollowupId, Now + static_cast<double>(FollowupRow->CooldownSec));
+			}
+			NextDecisionTime = Now + static_cast<double>(DecisionIntervalSec);
+		}
+		return;
 	}
 
 	if (const FBossMoveRow* Chosen = PickWeightedMove(Dist, bPlayerGuarding, Now))
 	{
 		if (CombatStateComp->TryStartAttackById(Chosen->AttackId))
 		{
+			if (Chosen->bIsDelayedFeint)
+			{
+				CombatStateComp->TriggerDelayedFeintHold(0.14f, CurrentPhase >= 2 ? 0.36f : 0.44f);
+			}
 			LastStartedAttackId = Chosen->AttackId;
 			MoveCooldownReadyTimes.Add(Chosen->AttackId, Now + static_cast<double>(Chosen->CooldownSec));
 			PendingComboQueue.Empty();
@@ -567,8 +600,10 @@ const FBossMoveRow* UCombatAIComponent::PickWeightedMove(float DistanceToTarget,
 		{
 			continue;
 		}
-		// Prevent cross-skeleton invisible attacks: Sevarog skips Enemy_* (Kwang) rows!
-		if (bOwnerIsBoss && Row->AttackId.ToString().StartsWith(TEXT("Enemy_")))
+		// Prevent cross-skeleton invisible attacks symmetrically: Boss skips Enemy_*, Enemy skips Boss_*!
+		const FString AttackIdStr = Row->AttackId.ToString();
+		if ((bOwnerIsBoss && AttackIdStr.StartsWith(TEXT("Enemy_"))) ||
+			(!bOwnerIsBoss && AttackIdStr.StartsWith(TEXT("Boss_"))))
 		{
 			continue;
 		}

@@ -6,7 +6,6 @@
 #include "CombatFeedbackDataAsset.generated.h"
 
 class UNiagaraSystem;
-class UParticleSystem;
 class USoundBase;
 class UCameraShakeBase;
 class UAnimMontage;
@@ -130,29 +129,62 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Foley")
 	TObjectPtr<USoundBase> FootstepSFX;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
-	TObjectPtr<UParticleSystem> SwordTrailFX;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Foley")
+	TObjectPtr<USoundBase> FootstepStoneSFX;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
-	TObjectPtr<UParticleSystem> HammerTrailFX;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Foley")
+	TObjectPtr<USoundBase> FootstepDirtSFX;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
-	TObjectPtr<UParticleSystem> HammerSlamImpactFX;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Foley")
+	TObjectPtr<USoundBase> FootstepWoodSFX;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
-	TObjectPtr<UParticleSystem> BossPhase2AuraFX;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Foley")
+	TObjectPtr<USoundBase> FootstepFoliageSFX;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
-	TObjectPtr<UParticleSystem> AshEmbersFX;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Combat")
+	TObjectPtr<USoundBase> WallClankSFX;
 
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Cascade")
-	TObjectPtr<UParticleSystem> DodgeDustFX;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Audio|Combat")
+	TObjectPtr<USoundBase> BossFeintGlintSFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> SwordTrailVFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> HammerTrailVFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> HammerSlamImpactVFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> BossPhase2AuraVFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> AshEmbersVFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> DodgeDustVFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> AmbientAshVFX;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VFX|Niagara")
+	TObjectPtr<UNiagaraSystem> WallClankSparkVFX;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Camera")
 	TSubclassOf<UCameraShakeBase> DeflectCameraShake;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Camera")
 	TSubclassOf<UCameraShakeBase> HeavyHitCameraShake;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Camera")
+	TSubclassOf<UCameraShakeBase> AxeHitCameraShake;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Camera")
+	TSubclassOf<UCameraShakeBase> HammerSlamCameraShake;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Camera")
+	TSubclassOf<UCameraShakeBase> WallClankCameraShake;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Montages")
 	TObjectPtr<UAnimMontage> DeflectRecoilMontage;

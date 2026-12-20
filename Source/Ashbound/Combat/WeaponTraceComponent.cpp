@@ -2,11 +2,14 @@
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatDebugSubsystem.h"
+#include "Combat/PostureComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "Particles/ParticleSystem.h"
-#include "Particles/ParticleSystemComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
@@ -60,9 +63,15 @@ void UWeaponTraceComponent::ValidateWeaponSockets() const
 	}
 }
 
+void UWeaponTraceComponent::SetActiveWeaponMesh(UStaticMeshComponent* InWeaponMesh)
+{
+	ActiveWeaponMesh = InWeaponMesh;
+}
+
 void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenceBase* SourceAnim)
 {
 	bSwingActive = true;
+	bClankedThisSwing = false;
 	++SwingGeneration;
 	ActiveAttackId = InAttackId;
 	ActiveTraceSourceAnim = SourceAnim;
@@ -85,38 +94,42 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 						: State->FeedbackData->KatanaWhooshSFX.Get());
 				if (SwingSFX)
 				{
-					const float Pitch = bHammer ? FMath::FRandRange(0.90f, 1.00f)
-						: (bAxe ? FMath::FRandRange(0.92f, 1.06f) : FMath::FRandRange(0.94f, 1.08f));
+					const float Pitch = bHammer ? FMath::FRandRange(0.88f, 0.98f)
+						: (bAxe ? FMath::FRandRange(0.91f, 1.04f) : FMath::FRandRange(0.95f, 1.09f));
 					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SwingSFX, Owner->GetActorLocation(), 0.92f * State->SFXVolumeScale, Pitch);
 				}
 
-				// Real Paragon Cascade ribbon weapon trail!
-				UParticleSystem* TrailFX = bHammer
-					? (State->FeedbackData->HammerTrailFX ? State->FeedbackData->HammerTrailFX.Get() : State->FeedbackData->SwordTrailFX.Get())
-					: State->FeedbackData->SwordTrailFX.Get();
-				if (bEnableBladeTrail && TrailFX && CachedMesh.IsValid())
+				// Pure Niagara weapon trail attached directly to the active weapon mesh (or sword socket)
+				UNiagaraSystem* TrailFX = bHammer
+					? (State->FeedbackData->HammerTrailVFX ? State->FeedbackData->HammerTrailVFX.Get() : State->FeedbackData->SwordTrailVFX.Get())
+					: State->FeedbackData->SwordTrailVFX.Get();
+				USceneComponent* AttachComp = ActiveWeaponMesh.IsValid() ? static_cast<USceneComponent*>(ActiveWeaponMesh.Get()) : static_cast<USceneComponent*>(CachedMesh.Get());
+				if (bEnableBladeTrail && TrailFX && AttachComp)
 				{
-					const FName AttachSock = CachedMesh->DoesSocketExist(BaseSocketName) ? BaseSocketName : FallbackHandSocket;
-					if (!ActiveTrailComp || ActiveTrailComp->Template != TrailFX)
+					const FName AttachSock = AttachComp->DoesSocketExist(BaseSocketName)
+						? BaseSocketName
+						: (AttachComp->DoesSocketExist(FallbackHandSocket) ? FallbackHandSocket : NAME_None);
+					if (!ActiveTrailComp || ActiveTrailComp->GetAsset() != TrailFX || ActiveTrailComp->GetAttachParent() != AttachComp)
 					{
 						if (ActiveTrailComp)
 						{
 							ActiveTrailComp->DestroyComponent();
 							ActiveTrailComp = nullptr;
 						}
-						ActiveTrailComp = UGameplayStatics::SpawnEmitterAttached(
+						ActiveTrailComp = UNiagaraFunctionLibrary::SpawnSystemAttached(
 							TrailFX,
-							CachedMesh.Get(),
+							AttachComp,
 							AttachSock,
 							FVector::ZeroVector,
 							FRotator::ZeroRotator,
 							EAttachLocation::SnapToTarget,
-							/*bAutoDestroy=*/false);
+							/*bAutoDestroy=*/false,
+							/*bAutoActivate=*/false);
 					}
 					if (ActiveTrailComp)
 					{
-						ActiveTrailComp->SetRelativeScale3D(bHammer ? FVector(0.55f) : FVector(0.85f));
-						ActiveTrailComp->ActivateSystem(true);
+						ActiveTrailComp->SetRelativeScale3D(bHammer ? FVector(0.65f) : (bAxe ? FVector(0.75f) : FVector(0.85f)));
+						ActiveTrailComp->Activate(true);
 					}
 				}
 			}
@@ -132,6 +145,7 @@ void UWeaponTraceComponent::EndSwingTrace(const UAnimSequenceBase* SourceAnim)
 		return;
 	}
 	bSwingActive = false;
+	bClankedThisSwing = false;
 	++SwingGeneration;
 	ActiveAttackId = NAME_None;
 	ActiveTraceSourceAnim.Reset();
@@ -139,7 +153,7 @@ void UWeaponTraceComponent::EndSwingTrace(const UAnimSequenceBase* SourceAnim)
 	HitActorsThisSwing.Empty();
 	if (ActiveTrailComp)
 	{
-		ActiveTrailComp->DeactivateSystem();
+		ActiveTrailComp->Deactivate();
 	}
 }
 
@@ -152,30 +166,34 @@ void UWeaponTraceComponent::SampleBladePoints(TArray<FVector>& OutPoints, int32 
 	FVector TipLoc = FVector::ZeroVector;
 
 	USkeletalMeshComponent* MeshComp = CachedMesh.Get();
-	if (MeshComp && MeshComp->DoesSocketExist(BaseSocketName) && MeshComp->DoesSocketExist(TipSocketName))
+	UStaticMeshComponent* WeaponSMComp = ActiveWeaponMesh.Get();
+	if (WeaponSMComp && WeaponSMComp->IsVisible() && !WeaponSMComp->bHiddenInGame)
+	{
+		// Prefer dedicated sockets authored directly on SM_AshboundWarHammer / SM_AshboundBattleAxe!
+		if (WeaponSMComp->DoesSocketExist(BaseSocketName) && WeaponSMComp->DoesSocketExist(TipSocketName))
+		{
+			BaseLoc = WeaponSMComp->GetSocketLocation(BaseSocketName);
+			TipLoc = WeaponSMComp->GetSocketLocation(TipSocketName);
+		}
+		else
+		{
+			// Exact geometric fallback derived from the static mesh's local bounds along its Z haft axis.
+			const FBoxSphereBounds Bounds = WeaponSMComp->CalcBounds(FTransform::Identity);
+			const FTransform& WT = WeaponSMComp->GetComponentTransform();
+			const float LocalBaseZ = Bounds.Origin.Z - Bounds.BoxExtent.Z * 0.45f;
+			const float LocalTipZ = Bounds.Origin.Z + Bounds.BoxExtent.Z;
+			BaseLoc = WT.TransformPosition(FVector(Bounds.Origin.X, Bounds.Origin.Y, LocalBaseZ));
+			TipLoc = WT.TransformPosition(FVector(Bounds.Origin.X, Bounds.Origin.Y, LocalTipZ));
+		}
+	}
+	else if (MeshComp && MeshComp->DoesSocketExist(BaseSocketName) && MeshComp->DoesSocketExist(TipSocketName))
 	{
 		BaseLoc = MeshComp->GetSocketLocation(BaseSocketName);
 		TipLoc = MeshComp->GetSocketLocation(TipSocketName);
-		// Forgiving forward tip reach so blade swings visually skimming the torso always register cleanly.
 		const FVector BladeDir = (TipLoc - BaseLoc).GetSafeNormal();
 		if (!BladeDir.IsNearlyZero())
 		{
-			float ExtraReach = 18.0f;
-			if (const AActor* Owner = GetOwner())
-			{
-				if (const UCombatStateComponent* State = Owner->FindComponentByClass<UCombatStateComponent>())
-				{
-					if (State->GetEquippedWeapon() == EPlayerWeaponType::WarHammer)
-					{
-						ExtraReach = 34.0f;
-					}
-					else if (State->GetEquippedWeapon() == EPlayerWeaponType::BattleAxe)
-					{
-						ExtraReach = 28.0f;
-					}
-				}
-			}
-			TipLoc += BladeDir * ExtraReach;
+			TipLoc += BladeDir * 18.0f;
 		}
 	}
 	else if (MeshComp && MeshComp->DoesSocketExist(FallbackHandSocket))
@@ -220,6 +238,11 @@ void UWeaponTraceComponent::ProcessHits(const TArray<FHitResult>& Hits, const FV
 		AActor* HitActor = Hit.GetActor();
 		const TWeakObjectPtr<AActor> WeakHitActor(HitActor);
 		if (!IsValid(HitActor) || HitActor == Owner || Self->HitActorsThisSwing.Contains(WeakHitActor))
+		{
+			continue;
+		}
+		// Faction check: enemies never damage other enemies!
+		if (!UCombatStateComponent::AreActorsHostile(Owner, HitActor))
 		{
 			continue;
 		}
@@ -280,6 +303,51 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AshboundBladeSweep), false, WeakOwner.Get());
 	FCollisionObjectQueryParams ObjParams;
 	ObjParams.AddObjectTypesToQuery(ECC_Pawn);
+
+	// Wall-clank check: reject player swings slicing through vertical stone walls/columns (current blade + temporal tip sweep!).
+	if (!Self->bClankedThisSwing && CurrPoints.Num() >= 2 && WeakOwner.IsValid())
+	{
+		if (const UCombatStateComponent* OwnerCombatConst = WeakOwner->FindComponentByClass<UCombatStateComponent>();
+			OwnerCombatConst && OwnerCombatConst->IsPlayerFactionActor(WeakOwner.Get()))
+		{
+			FHitResult WallHit;
+			FCollisionQueryParams WallParams(SCENE_QUERY_STAT(AshboundWallClank), false, WeakOwner.Get());
+			if (UWorld* World = Self->GetWorld())
+			{
+				bool bHitWall = World->SweepSingleByChannel(WallHit, CurrPoints[0], CurrPoints.Last(), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(8.0f), WallParams);
+				if (!bHitWall && Self->PrevSampleLocations.Num() == CurrPoints.Num())
+				{
+					bHitWall = World->SweepSingleByChannel(WallHit, Self->PrevSampleLocations.Last(), CurrPoints.Last(), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(8.0f), WallParams);
+				}
+				if (bHitWall)
+				{
+					AActor* WallActor = WallHit.GetActor();
+					const bool bIsCombatant = WallActor && (WallActor->FindComponentByClass<UPostureComponent>() != nullptr);
+					if (!bIsCombatant && FMath::Abs(WallHit.ImpactNormal.Z) < 0.65f)
+					{
+						Self->bClankedThisSwing = true;
+						Self->bSwingActive = false;
+						++Self->SwingGeneration;
+						if (Self->ActiveTrailComp)
+						{
+							Self->ActiveTrailComp->Deactivate();
+						}
+						const FVector ClankPt = WallHit.ImpactPoint;
+						const FVector ClankNrm = WallHit.ImpactNormal;
+						Self->OnWeaponClankedWall.Broadcast(ClankPt, ClankNrm);
+						if (AActor* Owner = WeakOwner.Get())
+						{
+							if (UCombatStateComponent* OwnerCombat = Owner->FindComponentByClass<UCombatStateComponent>())
+							{
+								OwnerCombat->HandleWallClank(ClankPt, ClankNrm);
+							}
+						}
+						return;
+					}
+				}
+			}
+		}
+	}
 
 	const bool bDrawDebug = UCombatDebugSubsystem::IsDebugEnabled();
 	if (bDrawDebug && Self->bEnableBladeTrail && CurrPoints.Num() >= 3)

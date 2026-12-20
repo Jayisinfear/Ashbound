@@ -4,6 +4,7 @@
 #include "Combat/WeaponTraceComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatDebugSubsystem.h"
+#include "Combat/AshboundCameraShake.h"
 #include "Combat/AshboundGameplayTags.h"
 #include "Combat/AshboundCombatInterfaces.h"
 #include "GameFramework/Character.h"
@@ -14,7 +15,6 @@
 #include "Animation/AnimMontage.h"
 #include "MotionWarpingComponent.h"
 #include "NiagaraFunctionLibrary.h"
-#include "Particles/ParticleSystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/DataTable.h"
@@ -74,6 +74,9 @@ void UCombatStateComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		World->GetTimerManager().ClearTimer(HitStunClearHandle);
 		World->GetTimerManager().ClearTimer(ParryGlintCueHandle);
 		World->GetTimerManager().ClearTimer(ResurrectInvulnHandle);
+		World->GetTimerManager().ClearTimer(DelayedFeintStartHandle);
+		World->GetTimerManager().ClearTimer(DelayedFeintEndHandle);
+		World->GetTimerManager().ClearTimer(HammerShockHandle);
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -254,7 +257,149 @@ void UCombatStateComponent::ClearFallbackTraceTimers()
 		World->GetTimerManager().ClearTimer(FallbackTraceStartHandle);
 		World->GetTimerManager().ClearTimer(FallbackTraceEndHandle);
 		World->GetTimerManager().ClearTimer(ParryGlintCueHandle);
+		World->GetTimerManager().ClearTimer(DelayedFeintStartHandle);
+		World->GetTimerManager().ClearTimer(DelayedFeintEndHandle);
 	}
+	FeintMontage.Reset();
+}
+
+bool UCombatStateComponent::IsPlayerFactionActor(const AActor* Actor)
+{
+	if (!Actor)
+	{
+		return false;
+	}
+	if (Actor->IsA<AAshboundCharacter>())
+	{
+		return true;
+	}
+	if (const APawn* P = Cast<APawn>(Actor))
+	{
+		return P->IsPlayerControlled();
+	}
+	return false;
+}
+
+bool UCombatStateComponent::AreActorsHostile(const AActor* A, const AActor* B)
+{
+	if (!A || !B || A == B)
+	{
+		return false;
+	}
+	return IsPlayerFactionActor(A) != IsPlayerFactionActor(B);
+}
+
+void UCombatStateComponent::HandleWallClank(const FVector& ClankLocation, const FVector& ClankNormal)
+{
+	if (!GetWorld() || HasTag(AshboundTags::Status_Dead))
+	{
+		return;
+	}
+	const FAttackFrameDataRow* Row = FindAttackRow(ActiveAttackId);
+	const bool bSuperArmor = Row && Row->bAttackerHasSuperArmor;
+
+	if (FeedbackData)
+	{
+		UNiagaraSystem* ClankFX = FeedbackData->WallClankSparkVFX ? FeedbackData->WallClankSparkVFX.Get() : FeedbackData->BlockSparkVFX.Get();
+		if (ClankFX)
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), ClankFX, ClankLocation, ClankNormal.Rotation());
+		}
+		USoundBase* ClankSFX = FeedbackData->WallClankSFX ? FeedbackData->WallClankSFX.Get() : FeedbackData->DeflectClangSFX.Get();
+		if (ClankSFX)
+		{
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), ClankSFX, ClankLocation, 0.92f * SFXVolumeScale, FMath::FRandRange(1.08f, 1.24f));
+		}
+		TSubclassOf<UCameraShakeBase> Shake = FeedbackData->WallClankCameraShake
+			? FeedbackData->WallClankCameraShake
+			: TSubclassOf<UCameraShakeBase>(UAshboundWallClankCameraShake::StaticClass());
+		if (OwnerCharacter)
+		{
+			if (APlayerController* PC = Cast<APlayerController>(OwnerCharacter->GetController()))
+			{
+				PC->ClientStartCameraShake(Shake, 1.0f);
+			}
+		}
+	}
+	TriggerActorHitstop(nullptr, 0.045f);
+	if (!bSuperArmor)
+	{
+		InterruptCurrentAction();
+		if (OwnerCharacter && FeedbackData && FeedbackData->DeflectRecoilMontage)
+		{
+			if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
+			{
+				AnimInst->Montage_Play(FeedbackData->DeflectRecoilMontage, 1.15f);
+			}
+		}
+	}
+}
+
+void UCombatStateComponent::TriggerDelayedFeintHold(float DelayBeforeHoldSec, float HoldDurationSec)
+{
+	UWorld* World = GetWorld();
+	if (!World || !HasTag(AshboundTags::Action_Attacking) || !ActiveAttackMontage.IsValid())
+	{
+		return;
+	}
+	const uint64 GenToken = ActionGeneration;
+	const float SafeHold = FMath::Clamp(HoldDurationSec, 0.18f, 0.65f);
+	const float SafeDelay = FMath::Clamp(DelayBeforeHoldSec, 0.06f, 0.35f);
+	TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+
+	World->GetTimerManager().ClearTimer(DelayedFeintStartHandle);
+	World->GetTimerManager().ClearTimer(DelayedFeintEndHandle);
+	World->GetTimerManager().SetTimer(DelayedFeintStartHandle, [WeakSelf, GenToken, SafeHold]()
+	{
+		if (!WeakSelf.IsValid() || WeakSelf->ActionGeneration != GenToken || !WeakSelf->HasTag(AshboundTags::Action_Attacking))
+		{
+			return;
+		}
+		ACharacter* Char = WeakSelf->OwnerCharacter.Get();
+		UAnimMontage* M = WeakSelf->ActiveAttackMontage.Get();
+		UAnimInstance* AI = (Char && Char->GetMesh()) ? Char->GetMesh()->GetAnimInstance() : nullptr;
+		if (!AI || !M || !AI->Montage_IsPlaying(M))
+		{
+			return;
+		}
+		WeakSelf->SavedPreFeintPlayRate = FMath::Max(0.2f, AI->Montage_GetPlayRate(M));
+		WeakSelf->FeintMontage = M;
+		// Slow the windup dramatically to create an iconic Elden Ring delayed feint!
+		AI->Montage_SetPlayRate(M, 0.14f);
+		if (WeakSelf->GetWorld())
+		{
+			if (WeakSelf->ActionEndWorldTime > 0.0)
+			{
+				WeakSelf->SetActionDeadline(WeakSelf->ActionEndWorldTime + static_cast<double>(SafeHold));
+			}
+			if (const UCombatFeedbackDataAsset* FB = WeakSelf->FeedbackData.Get())
+			{
+				if (FB->BossFeintGlintSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(WeakSelf->GetWorld(), FB->BossFeintGlintSFX, Char->GetActorLocation(), 0.78f * WeakSelf->SFXVolumeScale, FMath::FRandRange(0.96f, 1.08f));
+				}
+				UNiagaraSystem* Glint = FB->ParryGlintVFX ? FB->ParryGlintVFX.Get() : FB->DeflectSparkVFX.Get();
+				if (Glint)
+				{
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(WeakSelf->GetWorld(), Glint, Char->GetActorLocation() + Char->GetActorForwardVector() * 55.0f + FVector(0.0f, 0.0f, 70.0f));
+				}
+			}
+			WeakSelf->GetWorld()->GetTimerManager().SetTimer(WeakSelf->DelayedFeintEndHandle, [WeakSelf, GenToken]()
+			{
+				if (!WeakSelf.IsValid() || WeakSelf->ActionGeneration != GenToken || !WeakSelf->HasTag(AshboundTags::Action_Attacking))
+				{
+					return;
+				}
+				ACharacter* C = WeakSelf->OwnerCharacter.Get();
+				UAnimMontage* FM = WeakSelf->FeintMontage.Get();
+				UAnimInstance* AInst = (C && C->GetMesh()) ? C->GetMesh()->GetAnimInstance() : nullptr;
+				if (AInst && FM && AInst->Montage_IsPlaying(FM))
+				{
+					AInst->Montage_SetPlayRate(FM, WeakSelf->SavedPreFeintPlayRate * 1.18f);
+				}
+			}, SafeHold, false);
+		}
+	}, SafeDelay, false);
 }
 
 void UCombatStateComponent::InterruptCurrentAction()
@@ -607,8 +752,26 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		SetActionDeadline(0.0);
 		return false;
 	}
-	ApplyAttackLunge(Row->LungeDistance);
-	const float EffectiveStartupSec = FMath::Max(0.12f, Row->StartupSec / FMath::Max(0.1f, EffectivePlayRate * WeaponSpeedMultiplier));
+	// Weapon-specific startup & lunge timings so War Hammer / Battle Axe never borrow Sword telegraph windows!
+	float BaseStartupSec = Row->StartupSec;
+	float BaseLungeDist = Row->LungeDistance;
+	if (OwnerCharacter && OwnerCharacter->IsPlayerControlled())
+	{
+		if (EquippedWeapon == EPlayerWeaponType::WarHammer)
+		{
+			BaseStartupSec = (Row->AttackId == TEXT("Player_ChargeAttack")) ? 0.72f
+				: (Row->AttackId == TEXT("Player_HeavyAttack") ? 0.48f : 0.36f);
+			BaseLungeDist = Row->LungeDistance * 1.14f;
+		}
+		else if (EquippedWeapon == EPlayerWeaponType::BattleAxe)
+		{
+			BaseStartupSec = (Row->AttackId == TEXT("Player_ChargeAttack")) ? 0.62f
+				: (Row->AttackId == TEXT("Player_HeavyAttack") ? 0.42f : 0.32f);
+			BaseLungeDist = Row->LungeDistance * 1.08f;
+		}
+	}
+	ApplyAttackLunge(BaseLungeDist);
+	const float EffectiveStartupSec = FMath::Max(0.12f, BaseStartupSec / FMath::Max(0.1f, EffectivePlayRate * WeaponSpeedMultiplier));
 	if (CurrentTarget.IsValid() && CurrentTarget->GetClass()->ImplementsInterface(UAshboundDangerReceiver::StaticClass()))
 	{
 		IAshboundDangerReceiver::Execute_NotifyIncomingAttack(CurrentTarget.Get(), GetOwner(), AttackId, Row->PerilousType, EffectiveStartupSec);
@@ -1006,9 +1169,9 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 			{
 				UGameplayStatics::PlaySoundAtLocation(GetWorld(), RollSFX, OwnerCharacter->GetActorLocation(), 0.90f * SFXVolumeScale, FMath::FRandRange(0.92f, 1.08f));
 			}
-			if (FeedbackData->DodgeDustFX)
+			if (FeedbackData->DodgeDustVFX)
 			{
-				UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->DodgeDustFX, OwnerCharacter->GetActorLocation() - FVector(0.0f, 0.0f, 84.0f), FRotator::ZeroRotator, FVector(0.32f), true);
+				UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DodgeDustVFX, OwnerCharacter->GetActorLocation() - FVector(0.0f, 0.0f, 84.0f), FRotator::ZeroRotator, FVector(0.65f));
 			}
 		}
 		if (FeedbackData && OwnerCharacter->GetMesh() && OwnerCharacter->GetMesh()->GetAnimInstance())
@@ -1320,9 +1483,9 @@ void UCombatStateComponent::ExecutePendingDeathblowCollapse()
 				{
 					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->FleshHitVFX, ImpactPoint);
 				}
-				if (FeedbackData->HammerSlamImpactFX)
+				if (FeedbackData->HammerSlamImpactVFX)
 				{
-					UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->HammerSlamImpactFX, ImpactPoint, FRotator::ZeroRotator, FVector(0.24f), true);
+					UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->HammerSlamImpactVFX, ImpactPoint, FRotator::ZeroRotator, FVector(0.75f));
 				}
 			}
 		}
@@ -1434,13 +1597,13 @@ void UCombatStateComponent::DeliverBladeHitTo(AActor* DefenderActor, const FVect
 	EffectiveRow.BlockedPostureDamage *= WeaponPostureMultiplier;
 	if (EquippedWeapon == EPlayerWeaponType::WarHammer)
 	{
-		EffectiveRow.HitstopDuration += 0.02f;
-		EffectiveRow.HitPushbackImpulse *= 1.25f;
+		EffectiveRow.HitstopDuration += 0.032f;
+		EffectiveRow.HitPushbackImpulse *= 1.28f;
 	}
 	else if (EquippedWeapon == EPlayerWeaponType::BattleAxe)
 	{
-		EffectiveRow.HitstopDuration += 0.015f;
-		EffectiveRow.HitPushbackImpulse *= 1.12f;
+		EffectiveRow.HitstopDuration += 0.018f;
+		EffectiveRow.HitPushbackImpulse *= 1.14f;
 	}
 
 	UCombatStateComponent* DefenderCombat = DefenderActor->FindComponentByClass<UCombatStateComponent>();
@@ -1664,7 +1827,25 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 		Sfx = (bAttackerUsedHammer && FeedbackData->HammerImpactSFX)
 			? FeedbackData->HammerImpactSFX.Get()
 			: FeedbackData->FleshSlashSFX.Get();
-		ShakeClass = FeedbackData->HeavyHitCameraShake;
+		if (bAttackerUsedHammer)
+		{
+			ShakeClass = FeedbackData->HammerSlamCameraShake
+				? FeedbackData->HammerSlamCameraShake
+				: TSubclassOf<UCameraShakeBase>(UAshboundHammerSlamCameraShake::StaticClass());
+		}
+		else if (bAttackerUsedHeavyWeapon)
+		{
+			ShakeClass = FeedbackData->AxeHitCameraShake
+				? FeedbackData->AxeHitCameraShake
+				: TSubclassOf<UCameraShakeBase>(UAshboundAxeHitCameraShake::StaticClass());
+		}
+		else
+		{
+			const bool bHeavySword = (AttackId == TEXT("Player_HeavyAttack") || AttackId == TEXT("Player_ChargeAttack") || AttackId == TEXT("Player_ChargedThrust") || AttackId == TEXT("Boss_AerialSlam"));
+			ShakeClass = bHeavySword
+				? FeedbackData->HeavyHitCameraShake
+				: (FeedbackData->DeflectCameraShake ? FeedbackData->DeflectCameraShake : TSubclassOf<UCameraShakeBase>(UAshboundDeflectCameraShake::StaticClass()));
+		}
 		break;
 	default:
 		break;
@@ -1674,24 +1855,35 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	{
 		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), Vfx, Location);
 	}
-	if (bAttackerUsedHammer && (Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) && FeedbackData->HammerSlamImpactFX)
+	if (bAttackerUsedHammer && (Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) && FeedbackData->HammerSlamImpactVFX)
 	{
-		float ImpactScale = 0.16f;
+		float ImpactScale = 0.55f;
 		if (AttackId == TEXT("Player_ChargeAttack"))
 		{
-			ImpactScale = 0.26f;
+			ImpactScale = 0.90f;
 		}
 		else if (AttackId == TEXT("Player_HeavyAttack") || AttackId == TEXT("Player_ChargedThrust") || AttackId == TEXT("Player_CombatArt_Whirlwind"))
 		{
-			ImpactScale = 0.21f;
+			ImpactScale = 0.72f;
 		}
-		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->HammerSlamImpactFX, Location, FRotator::ZeroRotator, FVector(ImpactScale), true);
+		// Short delayed ground-shock pulse sells the brutal weight of the War Hammer!
+		const FVector ShockLoc = Location;
+		UNiagaraSystem* ShockVFX = FeedbackData->HammerSlamImpactVFX.Get();
+		TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+		GetWorld()->GetTimerManager().ClearTimer(HammerShockHandle);
+		GetWorld()->GetTimerManager().SetTimer(HammerShockHandle, [WeakSelf, ShockVFX, ShockLoc, ImpactScale]()
+		{
+			if (WeakSelf.IsValid() && WeakSelf->GetWorld() && ShockVFX)
+			{
+				UNiagaraFunctionLibrary::SpawnSystemAtLocation(WeakSelf->GetWorld(), ShockVFX, ShockLoc, FRotator::ZeroRotator, FVector(ImpactScale));
+			}
+		}, 0.055f, false);
 	}
-	// Ground rubble puff on heavy/charge slams for both War Hammer and Battle Axe!
+	// Ground rubble dust puff on heavy/charge slams for both War Hammer and Battle Axe (pure Niagara)!
 	if (bAttackerUsedHeavyWeapon && (Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) &&
-		FeedbackData->DodgeDustFX && (AttackId == TEXT("Player_HeavyAttack") || AttackId == TEXT("Player_ChargeAttack")))
+		FeedbackData->DodgeDustVFX && (AttackId == TEXT("Player_HeavyAttack") || AttackId == TEXT("Player_ChargeAttack")))
 	{
-		UGameplayStatics::SpawnEmitterAtLocation(GetWorld(), FeedbackData->DodgeDustFX, Location - FVector(0.0f, 0.0f, 55.0f), FRotator::ZeroRotator, FVector(0.45f), true);
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DodgeDustVFX, Location - FVector(0.0f, 0.0f, 55.0f), FRotator::ZeroRotator, FVector(0.85f));
 	}
 	// Enemy vocal grunt feedback (throttled so combos never spam audio)
 	if ((Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) &&
@@ -1706,14 +1898,18 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	}
 	if (Sfx)
 	{
-		const float Pitch = bAttackerUsedHammer ? FMath::FRandRange(0.90f, 1.00f) : FMath::FRandRange(0.93f, 1.07f);
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, (bAttackerUsedHammer ? 1.10f : 1.00f) * SFXVolumeScale, Pitch);
+		const float Pitch = bAttackerUsedHammer ? FMath::FRandRange(0.88f, 0.98f)
+			: (bAttackerUsedHeavyWeapon ? FMath::FRandRange(0.91f, 1.02f) : FMath::FRandRange(0.94f, 1.08f));
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, (bAttackerUsedHammer ? 1.12f : 1.00f) * SFXVolumeScale, Pitch);
 	}
 	if (ShakeClass)
 	{
 		if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
 		{
-			PC->ClientStartCameraShake(ShakeClass, bAttackerUsedHammer ? 1.45f : 1.00f);
+			const float ShakeScale = bAttackerUsedHammer
+				? ((AttackId == TEXT("Player_ChargeAttack") || AttackId == TEXT("Player_HeavyAttack")) ? 1.75f : 1.35f)
+				: (bAttackerUsedHeavyWeapon ? 1.20f : 0.92f);
+			PC->ClientStartCameraShake(ShakeClass, ShakeScale);
 		}
 	}
 }

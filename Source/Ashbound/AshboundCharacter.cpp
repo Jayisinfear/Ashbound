@@ -18,12 +18,15 @@
 #include "Combat/WeaponTraceComponent.h"
 #include "Combat/InputBufferComponent.h"
 #include "Combat/AshboundGameplayTags.h"
+#include "Animation/AshboundAnimInstance.h"
 #include "Components/ProstheticComponent.h"
 #include "Components/GrappleComponent.h"
 #include "World/SculptorsIdol.h"
 #include "AI/AshboundEnemy.h"
 #include "AI/AshboundBossCharacter.h"
 #include "AshboundPlayerController.h"
+#include "NiagaraFunctionLibrary.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -396,7 +399,10 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	}
 	UpdateDeathblowCutsceneCamera(RealDelta);
 	// Crisp procedural footstep SFX synchronized with ground velocity (zero montage edits required!)
-	if (!bIsDead && !bInventoryOpen && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData && CombatStateComp->FeedbackData->FootstepSFX)
+	if (!bIsDead && !bInventoryOpen && IsLocallyControlled() && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData &&
+		(CombatStateComp->FeedbackData->FootstepSFX || CombatStateComp->FeedbackData->FootstepStoneSFX ||
+		 CombatStateComp->FeedbackData->FootstepDirtSFX || CombatStateComp->FeedbackData->FootstepWoodSFX ||
+		 CombatStateComp->FeedbackData->FootstepFoliageSFX))
 	{
 		if (const UCharacterMovementComponent* MoveComp = GetCharacterMovement(); MoveComp && !MoveComp->IsFalling())
 		{
@@ -408,12 +414,38 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 				if (FootstepTimer >= StepInterval)
 				{
 					FootstepTimer = 0.0f;
-					UGameplayStatics::PlaySoundAtLocation(
-						GetWorld(),
-						CombatStateComp->FeedbackData->FootstepSFX,
-						GetActorLocation() - FVector(0.0f, 0.0f, 92.0f),
-						0.36f * CombatStateComp->SFXVolumeScale,
-						FMath::FRandRange(0.88f, 1.12f));
+					const FVector FootStart = GetActorLocation() - FVector(0.0f, 0.0f, 60.0f);
+					const FVector FootEnd = FootStart - FVector(0.0f, 0.0f, 65.0f);
+					FHitResult StepHit;
+					FCollisionQueryParams StepParams(SCENE_QUERY_STAT(AshboundFootstepSurf), false, this);
+					StepParams.bReturnPhysicalMaterial = true;
+					const UCombatFeedbackDataAsset* FB = CombatStateComp->FeedbackData.Get();
+					USoundBase* StepSound = FB->FootstepStoneSFX ? FB->FootstepStoneSFX.Get() : FB->FootstepSFX.Get();
+					bool bSpawnDust = (Speed2D > 580.0f);
+					if (GetWorld()->LineTraceSingleByChannel(StepHit, FootStart, FootEnd, ECC_Visibility, StepParams))
+					{
+						if (const UPhysicalMaterial* PM = StepHit.PhysMaterial.Get())
+						{
+							const FString PMName = PM->GetName();
+							if (PMName.Contains(TEXT("Dirt")) && FB->FootstepDirtSFX) { StepSound = FB->FootstepDirtSFX.Get(); bSpawnDust = true; }
+							else if (PMName.Contains(TEXT("Wood")) && FB->FootstepWoodSFX) { StepSound = FB->FootstepWoodSFX.Get(); bSpawnDust = false; }
+							else if (PMName.Contains(TEXT("Undergrowth")) && FB->FootstepFoliageSFX) { StepSound = FB->FootstepFoliageSFX.Get(); bSpawnDust = true; }
+							else if (PMName.Contains(TEXT("Cobblestone")) && FB->FootstepStoneSFX) { StepSound = FB->FootstepStoneSFX.Get(); }
+						}
+					}
+					if (StepSound)
+					{
+						UGameplayStatics::PlaySoundAtLocation(
+							GetWorld(),
+							StepSound,
+							GetActorLocation() - FVector(0.0f, 0.0f, 92.0f),
+							(Speed2D > 580.0f ? 0.44f : 0.34f) * CombatStateComp->SFXVolumeScale,
+							FMath::FRandRange(0.89f, 1.11f));
+					}
+					if (bSpawnDust && FB->DodgeDustVFX)
+					{
+						UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FB->DodgeDustVFX, GetActorLocation() - FVector(0.0f, 0.0f, 92.0f), FRotator::ZeroRotator, FVector(0.28f));
+					}
 				}
 			}
 			else
@@ -421,6 +453,20 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 				FootstepTimer = 0.18f;
 			}
 		}
+	}
+	// Thread-safe FootIK + upper-body breath update executed strictly on game thread!
+	if (GetMesh())
+	{
+		if (UAshboundAnimInstance* AnimInst = Cast<UAshboundAnimInstance>(GetMesh()->GetAnimInstance()))
+		{
+			AnimInst->UpdateFootIKGameThread(DeltaSeconds);
+		}
+	}
+	// Smooth boss fog-wall stride
+	if (FogGateWalkRemaining > 0.0f)
+	{
+		FogGateWalkRemaining = FMath::Max(0.0f, FogGateWalkRemaining - DeltaSeconds);
+		AddMovementInput(GetActorForwardVector().GetSafeNormal2D(), 0.72f);
 	}
 	if (!bDeathblowCameraActive)
 	{
@@ -601,6 +647,7 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 	}
 	if (WeaponTraceComp)
 	{
+		WeaponTraceComp->SetActiveWeaponMesh(bUseHammer ? WarHammerMeshComp.Get() : (bUseAxe ? BattleAxeMeshComp.Get() : nullptr));
 		WeaponTraceComp->FallbackBladeLength = bUseHammer ? 138.0f : (bUseAxe ? 130.0f : 120.0f);
 	}
 
@@ -801,6 +848,12 @@ void AAshboundCharacter::SetInventoryOpen(bool bOpen)
 			OnSprintEnd();
 		}
 	}
+}
+
+void AAshboundCharacter::TriggerFogGateWalkThrough(float DurationSec)
+{
+	FogGateWalkRemaining = FMath::Clamp(DurationSec, 0.25f, 2.0f);
+	ImpactFOVPunch = -7.5f;
 }
 
 void AAshboundCharacter::DoMove(float Right, float Forward)

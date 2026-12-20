@@ -6,6 +6,8 @@
 #include "Combat/PostureComponent.h"
 #include "AshboundCharacter.h"
 #include "AshboundPlayerController.h"
+#include "Combat/AshboundCameraShake.h"
+#include "GameFramework/PlayerController.h"
 #include "UObject/ConstructorHelpers.h"
 
 ABossArenaGate::ABossArenaGate()
@@ -99,6 +101,12 @@ void ABossArenaGate::OnEntryBeginOverlap(
 		if (FogWallMesh)
 		{
 			FogWallMesh->SetVisibility(true);
+		}
+		// Dramatic fog-wall walk-through stride + subtle FOV pull & rumble as the gate seals behind you!
+		PlayerChar->TriggerFogGateWalkThrough(0.95f);
+		if (APlayerController* PC = Cast<APlayerController>(PlayerChar->GetController()))
+		{
+			PC->ClientStartCameraShake(UAshboundWallClankCameraShake::StaticClass(), 0.75f);
 		}
 		BossAI->ActivateEncounter(PlayerChar);
 		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(PlayerChar->GetController()))

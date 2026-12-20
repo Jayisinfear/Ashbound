@@ -227,6 +227,9 @@ public:
 	void ApplyStatLevels(int32 InVigor, int32 InEndurance, int32 InStrength, int32 InAshRunes);
 	int32 GetRecentAshGain(float& OutRemainingAlpha) const;
 
+	/** Triggers a short cinematic fog-wall stride when entering the boss sanctum. */
+	void TriggerFogGateWalkThrough(float DurationSec = 1.05f);
+
 	FORCEINLINE UStaticMeshComponent* GetBattleAxeMeshComponent() const { return BattleAxeMeshComp; }
 
 	FORCEINLINE USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
@@ -283,6 +286,7 @@ private:
 	int32 RecentAshGainAmount = 0;
 	double RecentAshGainEndWorldTime = 0.0;
 	float FootstepTimer = 0.0f;
+	float FogGateWalkRemaining = 0.0f;
 	double HeavyChargeStartWorldTime = 0.0;
 	bool bRestoreCameraLagNextTick = false;
 	bool bDeathblowCameraActive = false;

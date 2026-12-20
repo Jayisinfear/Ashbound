@@ -4,9 +4,11 @@
 #include "Components/ActorComponent.h"
 #include "WeaponTraceComponent.generated.h"
 
-class UParticleSystemComponent;
+class UNiagaraComponent;
+class UStaticMeshComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnBladeHitActor, AActor*, HitActor, FVector, HitLocation, FName, AttackId);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnWeaponClankedWall, FVector, HitLocation, FVector, HitNormal);
 
 /**
  * Post-animation multi-point blade trace with per-swing deduplication.
@@ -47,6 +49,12 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "WeaponTrace|Events")
 	FOnBladeHitActor OnBladeHitActor;
 
+	UPROPERTY(BlueprintAssignable, Category = "WeaponTrace|Events")
+	FOnWeaponClankedWall OnWeaponClankedWall;
+
+	UFUNCTION(BlueprintCallable, Category = "WeaponTrace")
+	void SetActiveWeaponMesh(UStaticMeshComponent* InWeaponMesh);
+
 	UFUNCTION(BlueprintCallable, Category = "WeaponTrace")
 	void BeginSwingTrace(FName InAttackId, const UAnimSequenceBase* SourceAnim = nullptr);
 
@@ -61,11 +69,13 @@ public:
 
 private:
 	TWeakObjectPtr<USkeletalMeshComponent> CachedMesh;
+	TWeakObjectPtr<UStaticMeshComponent> ActiveWeaponMesh;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UParticleSystemComponent> ActiveTrailComp;
+	TObjectPtr<UNiagaraComponent> ActiveTrailComp;
 
 	bool bSwingActive = false;
+	bool bClankedThisSwing = false;
 	int32 ActiveSampleCount = 5;
 	uint64 SwingGeneration = 0;
 	FName ActiveAttackId = NAME_None;
