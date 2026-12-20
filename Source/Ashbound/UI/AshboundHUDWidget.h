@@ -94,6 +94,8 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UProgressBar> OrnateStamBar;
 
 	UPROPERTY(Transient) TObjectPtr<UWidget> TargetClusterRoot;
+	UPROPERTY(Transient) TObjectPtr<USizeBox> OrnateTargetHPSizeBox;
+	UPROPERTY(Transient) TObjectPtr<USizeBox> OrnateTargetPostSizeBox;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetNameText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetPipsText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> OrnateTargetDamageText;
@@ -108,6 +110,7 @@ private:
 
 	UPROPERTY(Transient) TObjectPtr<UWidget> QuickSlotsRoot;
 	UPROPERTY(Transient) TObjectPtr<UImage> ActiveWeaponIconImg;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> ActiveWeaponNameText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> QuickFlaskCountText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> QuickToolNameText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> QuickToolCountText;

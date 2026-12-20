@@ -79,6 +79,8 @@ void UAshboundHUDWidget::ResetTransientPointers()
 	OrnateStamTrailBar = nullptr;
 	OrnateStamBar = nullptr;
 	TargetClusterRoot = nullptr;
+	OrnateTargetHPSizeBox = nullptr;
+	OrnateTargetPostSizeBox = nullptr;
 	OrnateTargetNameText = nullptr;
 	OrnateTargetPipsText = nullptr;
 	OrnateTargetDamageText = nullptr;
@@ -90,6 +92,7 @@ void UAshboundHUDWidget::ResetTransientPointers()
 	MiniBarPosture.Empty();
 	QuickSlotsRoot = nullptr;
 	ActiveWeaponIconImg = nullptr;
+	ActiveWeaponNameText = nullptr;
 	QuickFlaskCountText = nullptr;
 	QuickToolNameText = nullptr;
 	QuickToolCountText = nullptr;
@@ -254,21 +257,22 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	NameRow->AddChildToHorizontalBox(OrnateTargetNameText);
 	OrnateTargetDamageText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_TargetComboDmg"));
 	OrnateTargetDamageText->SetText(FText::GetEmpty());
-	OrnateTargetDamageText->SetFont(AshboundHUDStyle::MakeFont(13, true));
+	OrnateTargetDamageText->SetFont(AshboundHUDStyle::MakeFont(15, true));
 	OrnateTargetDamageText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.85f, 0.45f, 0.0f)));
-	NameRow->AddChildToHorizontalBox(OrnateTargetDamageText)->SetPadding(FMargin(14.0f, 0.0f, 0.0f, 0.0f));
+	OrnateTargetDamageText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+	OrnateTargetDamageText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.90f));
+	NameRow->AddChildToHorizontalBox(OrnateTargetDamageText)->SetPadding(FMargin(18.0f, 0.0f, 0.0f, 0.0f));
 	UVerticalBoxSlot* NameSlot = TargetCol->AddChildToVerticalBox(NameRow);
 	NameSlot->SetHorizontalAlignment(HAlign_Center);
 	NameSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
 
-	TObjectPtr<USizeBox> UnusedTgtSz = nullptr;
 	UWidget* TgtHPWidget = MakeFramedBar(TEXT("OrnateTgtHP"), 620.0f, 15.0f, AshboundHUDStyle::CrimsonFill, AshboundHUDStyle::GoldTrail,
-		UnusedTgtSz, OrnateTargetHPTrailBar, OrnateTargetHPBar);
+		OrnateTargetHPSizeBox, OrnateTargetHPTrailBar, OrnateTargetHPBar);
 	TargetCol->AddChildToVerticalBox(TgtHPWidget)->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
 
-	USizeBox* TgtPostSz = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("OrnateTgtPost_Sz"));
-	TgtPostSz->SetWidthOverride(420.0f);
-	TgtPostSz->SetHeightOverride(6.0f);
+	OrnateTargetPostSizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("OrnateTgtPost_Sz"));
+	OrnateTargetPostSizeBox->SetWidthOverride(420.0f);
+	OrnateTargetPostSizeBox->SetHeightOverride(6.0f);
 	UBorder* PostFrame = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("OrnateTgtPost_Frame"));
 	PostFrame->SetBrushColor(AshboundHUDStyle::BronzeBevel);
 	PostFrame->SetPadding(FMargin(1.0f));
@@ -276,8 +280,8 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	OrnateTargetPostureBar->SetPercent(0.0f);
 	StyleTransparentBar(OrnateTargetPostureBar, FLinearColor(0.95f, 0.68f, 0.14f, 1.0f));
 	PostFrame->SetContent(OrnateTargetPostureBar);
-	TgtPostSz->SetContent(PostFrame);
-	UVerticalBoxSlot* PostSlot = TargetCol->AddChildToVerticalBox(TgtPostSz);
+	OrnateTargetPostSizeBox->SetContent(PostFrame);
+	UVerticalBoxSlot* PostSlot = TargetCol->AddChildToVerticalBox(OrnateTargetPostSizeBox);
 	PostSlot->SetHorizontalAlignment(HAlign_Center);
 
 	TargetCol->SetVisibility(ESlateVisibility::Collapsed);
@@ -333,46 +337,63 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	};
 
 	UHorizontalBox* SlotsRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("ER_QuickSlots"));
+	UVerticalBox* WpnBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_WpnBox"));
 	ActiveWeaponIconImg = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("ER_WeaponIcon"));
-	ActiveWeaponIconImg->SetDesiredSizeOverride(FVector2D(68.0f, 68.0f));
-	if (IconSwordTex) { ActiveWeaponIconImg->SetBrushFromTexture(IconSwordTex, false); }
+	ActiveWeaponIconImg->SetDesiredSizeOverride(FVector2D(52.0f, 52.0f));
+	ActiveWeaponIconImg->SetColorAndOpacity(FLinearColor::White);
+	if (IconSwordTex)
+	{
+		FSlateBrush Brush;
+		Brush.SetResourceObject(IconSwordTex);
+		Brush.ImageSize = FVector2D(52.0f, 52.0f);
+		Brush.DrawAs = ESlateBrushDrawType::Image;
+		Brush.TintColor = FSlateColor(FLinearColor::White);
+		ActiveWeaponIconImg->SetBrush(Brush);
+	}
 	USizeBox* WpnImgSz = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("ER_WeaponIconSz"));
-	WpnImgSz->SetWidthOverride(68.0f);
-	WpnImgSz->SetHeightOverride(68.0f);
+	WpnImgSz->SetWidthOverride(52.0f);
+	WpnImgSz->SetHeightOverride(52.0f);
 	WpnImgSz->SetContent(ActiveWeaponIconImg);
-	SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Wpn"), 84.0f, WpnImgSz, AshboundHUDStyle::CardBg, AshboundHUDStyle::GoldEdge))
+	WpnBox->AddChildToVerticalBox(WpnImgSz)->SetHorizontalAlignment(HAlign_Center);
+	ActiveWeaponNameText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_WeaponName"));
+	ActiveWeaponNameText->SetText(FText::FromString(TEXT("SWORD")));
+	ActiveWeaponNameText->SetFont(AshboundHUDStyle::MakeFont(11, true));
+	ActiveWeaponNameText->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
+	ActiveWeaponNameText->SetJustification(ETextJustify::Center);
+	WpnBox->AddChildToVerticalBox(ActiveWeaponNameText)->SetHorizontalAlignment(HAlign_Center);
+	SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Wpn"), 92.0f, WpnBox, AshboundHUDStyle::CardBg, AshboundHUDStyle::GoldEdge))
 		->SetPadding(FMargin(0.0f, 0.0f, 12.0f, 0.0f));
 
 	UVerticalBox* FlaskBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_FlaskBox"));
 	QuickFlaskCountText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_FlaskCount"));
 	QuickFlaskCountText->SetText(FText::FromString(TEXT("0")));
-	QuickFlaskCountText->SetFont(AshboundHUDStyle::MakeFont(24, true));
+	QuickFlaskCountText->SetFont(AshboundHUDStyle::MakeFont(26, true));
 	QuickFlaskCountText->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::BoneText));
 	QuickFlaskCountText->SetJustification(ETextJustify::Center);
 	UTextBlock* FlaskLbl = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_FlaskLbl"));
 	FlaskLbl->SetText(FText::FromString(TEXT("FLASK [R]")));
-	FlaskLbl->SetFont(AshboundHUDStyle::MakeFont(9, true));
-	FlaskLbl->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.45f, 0.36f, 0.95f)));
+	FlaskLbl->SetFont(AshboundHUDStyle::MakeFont(11, true));
+	FlaskLbl->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.50f, 0.40f, 0.98f)));
 	FlaskLbl->SetJustification(ETextJustify::Center);
 	FlaskBox->AddChildToVerticalBox(QuickFlaskCountText);
 	FlaskBox->AddChildToVerticalBox(FlaskLbl)->SetPadding(FMargin(0.0f, 2.0f, 0.0f, 0.0f));
-	SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Flk"), 84.0f, FlaskBox, FLinearColor(0.11f, 0.036f, 0.036f, 0.92f), AshboundHUDStyle::CrimsonFill))
+	SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Flk"), 92.0f, FlaskBox, FLinearColor(0.11f, 0.036f, 0.036f, 0.92f), AshboundHUDStyle::CrimsonFill))
 		->SetPadding(FMargin(0.0f, 0.0f, 12.0f, 0.0f));
 
 	UVerticalBox* ToolBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_ToolBox"));
 	QuickToolCountText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_ToolCount"));
 	QuickToolCountText->SetText(FText::FromString(TEXT("0")));
-	QuickToolCountText->SetFont(AshboundHUDStyle::MakeFont(24, true));
+	QuickToolCountText->SetFont(AshboundHUDStyle::MakeFont(26, true));
 	QuickToolCountText->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::BoneText));
 	QuickToolCountText->SetJustification(ETextJustify::Center);
 	QuickToolNameText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_ToolName"));
 	QuickToolNameText->SetText(FText::FromString(TEXT("KUNAI [X]")));
-	QuickToolNameText->SetFont(AshboundHUDStyle::MakeFont(9, true));
+	QuickToolNameText->SetFont(AshboundHUDStyle::MakeFont(11, true));
 	QuickToolNameText->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
 	QuickToolNameText->SetJustification(ETextJustify::Center);
 	ToolBox->AddChildToVerticalBox(QuickToolCountText);
 	ToolBox->AddChildToVerticalBox(QuickToolNameText)->SetPadding(FMargin(0.0f, 2.0f, 0.0f, 0.0f));
-	SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Tol"), 84.0f, ToolBox, FLinearColor(0.045f, 0.048f, 0.058f, 0.92f), AshboundHUDStyle::GoldEdge));
+	SlotsRow->AddChildToHorizontalBox(MakeSlotCard(TEXT("Tol"), 92.0f, ToolBox, FLinearColor(0.045f, 0.048f, 0.058f, 0.92f), AshboundHUDStyle::GoldEdge));
 
 	QuickSlotsRoot = SlotsRow;
 	if (UCanvasPanelSlot* QSlot = RootCanvas->AddChildToCanvas(SlotsRow))
@@ -414,8 +435,10 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 
 	UTextBlock* HintText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_Hint"));
 	HintText->SetText(FText::FromString(TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
-	HintText->SetFont(AshboundHUDStyle::MakeFont(10, false));
-	HintText->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::MutedText));
+	HintText->SetFont(AshboundHUDStyle::MakeFont(12, true));
+	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.88f, 0.83f, 0.72f, 0.92f)));
+	HintText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+	HintText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.88f));
 	HintText->SetJustification(ETextJustify::Right);
 	RightStack->AddChildToVerticalBox(HintText)->SetPadding(FMargin(0.0f, 5.0f, 2.0f, 0.0f));
 
@@ -787,8 +810,8 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		}
 	}
 
-	// 2. BOTTOM-LEFT QUICK-SLOTS (Weapon Icon + Tool)
-	if (ActiveWeaponIconImg)
+	// 2. BOTTOM-LEFT QUICK-SLOTS (Weapon Icon + Label + Tool)
+	if (ActiveWeaponIconImg || ActiveWeaponNameText)
 	{
 		const EPlayerWeaponType W = CachedPlayer->GetEquippedWeapon();
 		if (bWeaponIconDirty || W != LastShownWeapon)
@@ -797,7 +820,29 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			bWeaponIconDirty = false;
 			UTexture2D* Tex = (W == EPlayerWeaponType::WarHammer) ? IconHammerTex.Get()
 				: ((W == EPlayerWeaponType::BattleAxe) ? IconAxeTex.Get() : IconSwordTex.Get());
-			if (Tex) { ActiveWeaponIconImg->SetBrushFromTexture(Tex, false); }
+			if (ActiveWeaponIconImg)
+			{
+				if (Tex)
+				{
+					FSlateBrush Brush;
+					Brush.SetResourceObject(Tex);
+					Brush.ImageSize = FVector2D(52.0f, 52.0f);
+					Brush.DrawAs = ESlateBrushDrawType::Image;
+					Brush.TintColor = FSlateColor(FLinearColor::White);
+					ActiveWeaponIconImg->SetBrush(Brush);
+					ActiveWeaponIconImg->SetVisibility(ESlateVisibility::HitTestInvisible);
+				}
+				else
+				{
+					ActiveWeaponIconImg->SetVisibility(ESlateVisibility::Collapsed);
+				}
+			}
+			if (ActiveWeaponNameText)
+			{
+				const TCHAR* WLbl = (W == EPlayerWeaponType::WarHammer) ? TEXT("HAMMER")
+					: ((W == EPlayerWeaponType::BattleAxe) ? TEXT("AXE") : TEXT("SWORD"));
+				ActiveWeaponNameText->SetText(FText::FromString(WLbl));
+			}
 		}
 	}
 	if (const UProstheticComponent* Prosthetic = CachedProsthetic.Get())
@@ -918,9 +963,12 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			}
 			OrnateTargetPipsText->SetText(FText::FromString(Pips));
 		}
-		if (OrnateTargetNameText)
+		if (const AAshboundBossCharacter* BossChar = Cast<AAshboundBossCharacter>(Target))
 		{
-			if (const AAshboundBossCharacter* BossChar = Cast<AAshboundBossCharacter>(Target))
+			// Full majestic wide ornate bar strictly for the BOSS!
+			if (OrnateTargetHPSizeBox) { OrnateTargetHPSizeBox->SetWidthOverride(640.0f); OrnateTargetHPSizeBox->SetHeightOverride(16.0f); }
+			if (OrnateTargetPostSizeBox) { OrnateTargetPostSizeBox->SetWidthOverride(440.0f); }
+			if (OrnateTargetNameText)
 			{
 				const UCombatAIComponent* BossAI = BossChar->GetCombatAIComponent();
 				const int32 Phase = BossAI ? BossAI->GetCurrentPhase() : 1;
@@ -928,10 +976,18 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 					? FString::Printf(TEXT("%s  -  PHASE II"), *BossChar->BossDisplayName.ToString().ToUpper())
 					: BossChar->BossDisplayName.ToString().ToUpper();
 				OrnateTargetNameText->SetText(FText::FromString(NameText));
+				OrnateTargetNameText->SetFont(AshboundHUDStyle::MakeFont(15, true));
 			}
-			else
+		}
+		else
+		{
+			// Compact sleek duel bar for standard courtyard enemies (never mimics a boss bar!)
+			if (OrnateTargetHPSizeBox) { OrnateTargetHPSizeBox->SetWidthOverride(320.0f); OrnateTargetHPSizeBox->SetHeightOverride(11.0f); }
+			if (OrnateTargetPostSizeBox) { OrnateTargetPostSizeBox->SetWidthOverride(220.0f); }
+			if (OrnateTargetNameText)
 			{
 				OrnateTargetNameText->SetText(FText::FromString(TEXT("ASHEN SAMURAI")));
+				OrnateTargetNameText->SetFont(AshboundHUDStyle::MakeFont(12, true));
 			}
 		}
 	}

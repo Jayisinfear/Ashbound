@@ -63,8 +63,9 @@ AAshboundCharacter::AAshboundCharacter()
 
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
-	CameraBoom->TargetArmLength = 400.0f;
-	CameraBoom->SocketOffset = FVector(0.0f, 48.0f, 70.0f);
+	CameraBoom->TargetArmLength = 445.0f;
+	CameraBoom->SocketOffset = FVector(0.0f, 66.0f, 86.0f);
+	CameraBoom->ProbeSize = 18.0f;
 	CameraBoom->bUsePawnControlRotation = true;
 	CameraBoom->bEnableCameraLag = true;
 	CameraBoom->CameraLagSpeed = 12.0f;
@@ -266,34 +267,34 @@ void AAshboundCharacter::UpdateDeathblowCutsceneCamera(float RealDelta)
 
 	if (T < 0.50f)
 	{
-		// Phase 1: Dramatic zoom-in & low-angle hero framing pushing around the pair.
+		// Phase 1: Dramatic zoom-in & low-angle hero framing pushing around the pair (never clips back shield!).
 		const float A = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp(T / 0.50f, 0.0f, 1.0f), 2.0f);
-		TargetArm = FMath::Lerp(DeathblowBaseArm, 205.0f, A);
-		TargetFOV = FMath::Lerp(DeathblowBaseFOV, 54.0f, A);
-		TargetPitch = FMath::Lerp(-14.0f, -3.5f, A);
+		TargetArm = FMath::Lerp(DeathblowBaseArm, 285.0f, A);
+		TargetFOV = FMath::Lerp(DeathblowBaseFOV, 60.0f, A);
+		TargetPitch = FMath::Lerp(-14.0f, -6.5f, A);
 		OrbitOffsetYaw = FMath::Lerp(0.0f, 52.0f, A);
-		TargetSocketOffset = FMath::Lerp(DeathblowBaseOffset, FVector(0.0f, 14.0f, 18.0f), A);
+		TargetSocketOffset = FMath::Lerp(DeathblowBaseOffset, FVector(0.0f, 34.0f, 36.0f), A);
 	}
 	else if (T < 0.96f)
 	{
 		// Phase 2: Slow-mo impact tight punch followed by sweeping orbital reveal.
 		const float A = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp((T - 0.50f) / 0.46f, 0.0f, 1.0f), 1.8f);
-		const float Punch = (T < 0.64f) ? FMath::Lerp(205.0f, 180.0f, (T - 0.50f) / 0.14f) : FMath::Lerp(180.0f, 245.0f, (T - 0.64f) / 0.32f);
+		const float Punch = (T < 0.64f) ? FMath::Lerp(285.0f, 265.0f, (T - 0.50f) / 0.14f) : FMath::Lerp(265.0f, 325.0f, (T - 0.64f) / 0.32f);
 		TargetArm = Punch;
-		TargetFOV = FMath::Lerp(50.0f, 62.0f, A) + ImpactFOVPunch * 0.45f;
-		TargetPitch = FMath::Lerp(-3.5f, -9.5f, A);
+		TargetFOV = FMath::Lerp(58.0f, 68.0f, A) + ImpactFOVPunch * 0.45f;
+		TargetPitch = FMath::Lerp(-6.5f, -11.5f, A);
 		OrbitOffsetYaw = FMath::Lerp(52.0f, 140.0f, A);
-		TargetSocketOffset = FVector(0.0f, 16.0f, 24.0f);
+		TargetSocketOffset = FVector(0.0f, 36.0f, 40.0f);
 	}
 	else
 	{
 		// Phase 3: Smooth arc out and release cleanly behind attacker.
 		const float A = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp((T - 0.96f) / 0.56f, 0.0f, 1.0f), 2.0f);
-		TargetArm = FMath::Lerp(245.0f, 380.0f, A);
-		TargetFOV = FMath::Lerp(62.0f, 84.0f, A);
-		TargetPitch = FMath::Lerp(-9.5f, -15.0f, A);
+		TargetArm = FMath::Lerp(325.0f, 445.0f, A);
+		TargetFOV = FMath::Lerp(68.0f, 86.0f, A);
+		TargetPitch = FMath::Lerp(-11.5f, -15.0f, A);
 		OrbitOffsetYaw = FMath::Lerp(140.0f, 182.0f, A);
-		TargetSocketOffset = FMath::Lerp(FVector(0.0f, 16.0f, 24.0f), DeathblowBaseOffset, A);
+		TargetSocketOffset = FMath::Lerp(FVector(0.0f, 36.0f, 40.0f), DeathblowBaseOffset, A);
 	}
 
 	const float Alpha = FMath::Clamp(RealDelta * 14.0f, 0.0f, 1.0f);
@@ -493,10 +494,10 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 		{
 			const bool bLockedBoss = LockedTarget.IsValid() && Cast<AAshboundBossCharacter>(LockedTarget.Get()) != nullptr;
 			const bool bHeavyWindup = bChargingHeavy || (CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Attacking) && GetEquippedWeapon() != EPlayerWeaponType::Sword);
-			const float TargetArm = (bLockedBoss ? 515.0f : (LockedTarget.IsValid() ? 445.0f : 400.0f)) + (bHeavyWindup ? 24.0f : 0.0f);
+			const float TargetArm = (bLockedBoss ? 550.0f : (LockedTarget.IsValid() ? 485.0f : 445.0f)) + (bHeavyWindup ? 28.0f : 0.0f);
 			const FVector TargetOffset = bLockedBoss
-				? FVector(0.0f, 82.0f, 118.0f)
-				: (LockedTarget.IsValid() ? FVector(0.0f, 78.0f, 96.0f) : FVector(0.0f, 48.0f, 70.0f));
+				? FVector(0.0f, 96.0f, 128.0f)
+				: (LockedTarget.IsValid() ? FVector(0.0f, 86.0f, 108.0f) : FVector(0.0f, 66.0f, 86.0f));
 			CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 7.5f);
 			CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 7.5f);
 		}
@@ -629,13 +630,19 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 	const bool bHideNativeSword = (bUseHammer || bUseAxe);
 	if (GetMesh())
 	{
+		// Hide Greystone's sword AND oversized back shield whenever wielding a 2H Hammer or Battle Axe
+		// so the camera stays clear and silhouettes match the equipped weapon cleanly!
 		if (bHideNativeSword)
 		{
 			GetMesh()->HideBoneByName(TEXT("sword_bottom"), PBO_None);
+			GetMesh()->HideBoneByName(TEXT("shield_inner"), PBO_None);
+			GetMesh()->HideBoneByName(TEXT("shield_outer"), PBO_None);
 		}
 		else
 		{
 			GetMesh()->UnHideBoneByName(TEXT("sword_bottom"));
+			GetMesh()->UnHideBoneByName(TEXT("shield_inner"));
+			GetMesh()->UnHideBoneByName(TEXT("shield_outer"));
 		}
 	}
 	if (WarHammerMeshComp)
@@ -1551,7 +1558,7 @@ void AAshboundCharacter::EnforceMeleeCapsuleSeparation(float DeltaSeconds)
 		const FVector Delta = MyLoc - Enemy->GetActorLocation();
 		const float Dist2D = Delta.Size2D();
 		const float HeightDiff = FMath::Abs(Delta.Z);
-		const float MinSeparation = 96.0f;
+		const float MinSeparation = 114.0f;
 		if (Dist2D < MinSeparation && HeightDiff < 175.0f)
 		{
 			FVector PushDir = FVector(Delta.X, Delta.Y, 0.0f).GetSafeNormal();

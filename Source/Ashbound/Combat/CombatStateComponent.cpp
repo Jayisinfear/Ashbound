@@ -1888,7 +1888,7 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	{
 		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DodgeDustVFX, Location - FVector(0.0f, 0.0f, 55.0f), FRotator::ZeroRotator, FVector(0.85f));
 	}
-	// Character vocal pain effort feedback (throttled so combos never spam audio)
+	// Restrained, grounded Souls vocal pain cue (low volume, >= 2.4s cooldown, 35% chance) so weapon impacts dominate!
 	if ((Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) && OwnerCharacter)
 	{
 		USoundBase* VocalSFX = OwnerCharacter->IsPlayerControlled()
@@ -1897,10 +1897,10 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 		if (VocalSFX)
 		{
 			const double NowGrunt = GetWorld()->GetTimeSeconds();
-			if ((NowGrunt - LastGruntWorldTime) >= 0.50)
+			if ((NowGrunt - LastGruntWorldTime) >= 2.40 && FMath::FRand() < 0.35f)
 			{
 				LastGruntWorldTime = NowGrunt;
-				UGameplayStatics::PlaySoundAtLocation(GetWorld(), VocalSFX, Location, 0.76f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.05f), 0.0f, FeedbackData->CombatAttenuation.Get());
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), VocalSFX, Location, 0.24f * SFXVolumeScale, FMath::FRandRange(0.94f, 1.03f), 0.0f, FeedbackData->CombatAttenuation.Get());
 			}
 		}
 	}
@@ -1908,7 +1908,7 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	{
 		const float Pitch = bAttackerUsedHammer ? FMath::FRandRange(0.94f, 1.02f)
 			: (bAttackerUsedHeavyWeapon ? FMath::FRandRange(0.95f, 1.03f) : FMath::FRandRange(0.95f, 1.06f));
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, (bAttackerUsedHammer ? 1.04f : 0.96f) * SFXVolumeScale, Pitch, 0.0f, FeedbackData->CombatAttenuation.Get());
+		UGameplayStatics::PlaySoundAtLocation(GetWorld(), Sfx, Location, (bAttackerUsedHammer ? 1.24f : 1.12f) * SFXVolumeScale, Pitch, 0.0f, FeedbackData->CombatAttenuation.Get());
 	}
 	if (ShakeClass)
 	{

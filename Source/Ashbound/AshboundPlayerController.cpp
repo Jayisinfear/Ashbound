@@ -309,15 +309,15 @@ void AAshboundPlayerController::ApplyAudioSettings(float InMaster, float InSFX, 
 	}
 	if (AmbWindComp)
 	{
-		AmbWindComp->SetVolumeMultiplier(0.18f * MasterVolume * AmbienceVolume);
+		AmbWindComp->SetVolumeMultiplier(0.34f * MasterVolume * AmbienceVolume);
 	}
 	if (BossMusicBaseComp)
 	{
-		BossMusicBaseComp->SetVolumeMultiplier(0.30f * MasterVolume * MusicVolume);
+		BossMusicBaseComp->SetVolumeMultiplier(0.34f * MasterVolume * MusicVolume);
 	}
 	if (BossMusicPercComp)
 	{
-		BossMusicPercComp->SetVolumeMultiplier(0.28f * MasterVolume * MusicVolume);
+		BossMusicPercComp->SetVolumeMultiplier(0.30f * MasterVolume * MusicVolume);
 	}
 	SavePlayerProgress();
 }
@@ -355,8 +355,8 @@ void AAshboundPlayerController::StartAmbientAudio()
 	}
 	if (FB->AmbWindLoopSFX && !AmbWindComp)
 	{
-		AmbWindComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbWindLoopSFX, 0.18f * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, false, false);
-		if (AmbWindComp) { AmbWindComp->bIsUISound = true; AmbWindComp->FadeIn(1.5f, 0.18f * MasterVolume * AmbienceVolume); }
+		AmbWindComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbWindLoopSFX, 0.34f * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, false, false);
+		if (AmbWindComp) { AmbWindComp->bIsUISound = true; AmbWindComp->FadeIn(1.2f, 0.34f * MasterVolume * AmbienceVolume); }
 	}
 	if (FB->AmbCrowsSFX && !GetWorld()->GetTimerManager().IsTimerActive(CrowAmbTimerHandle))
 	{
@@ -374,7 +374,7 @@ void AAshboundPlayerController::PlayRandomCrowCall()
 	{
 		if (const UCombatStateComponent* State = PlayerChar->GetCombatStateComponent(); State && State->FeedbackData && State->FeedbackData->AmbCrowsSFX)
 		{
-			UGameplayStatics::PlaySound2D(GetWorld(), State->FeedbackData->AmbCrowsSFX, 0.15f * MasterVolume * AmbienceVolume, FMath::FRandRange(0.94f, 1.05f));
+			UGameplayStatics::PlaySound2D(GetWorld(), State->FeedbackData->AmbCrowsSFX, 0.18f * MasterVolume * AmbienceVolume, FMath::FRandRange(0.94f, 1.05f));
 		}
 	}
 }
@@ -403,13 +403,13 @@ void AAshboundPlayerController::StartBossMusic()
 	}
 	if (FB->BossMusicLoopSFX)
 	{
-		BossMusicBaseComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicLoopSFX, 0.30f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
-		if (BossMusicBaseComp) { BossMusicBaseComp->bIsUISound = true; BossMusicBaseComp->FadeIn(1.2f, 0.30f * MasterVolume * MusicVolume); }
+		BossMusicBaseComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicLoopSFX, 0.34f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
+		if (BossMusicBaseComp) { BossMusicBaseComp->bIsUISound = true; BossMusicBaseComp->FadeIn(1.2f, 0.34f * MasterVolume * MusicVolume); }
 	}
 	if (FB->BossMusicPercSFX)
 	{
-		BossMusicPercComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicPercSFX, 0.28f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
-		if (BossMusicPercComp) { BossMusicPercComp->bIsUISound = true; BossMusicPercComp->FadeIn(1.8f, 0.28f * MasterVolume * MusicVolume); }
+		BossMusicPercComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicPercSFX, 0.30f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
+		if (BossMusicPercComp) { BossMusicPercComp->bIsUISound = true; BossMusicPercComp->FadeIn(1.8f, 0.30f * MasterVolume * MusicVolume); }
 	}
 	bBossMusicActive = (BossMusicBaseComp != nullptr || BossMusicPercComp != nullptr);
 }

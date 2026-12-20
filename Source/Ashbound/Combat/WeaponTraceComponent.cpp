@@ -105,30 +105,30 @@ void UWeaponTraceComponent::BeginSwingTrace(FName InAttackId, const UAnimSequenc
 						: State->FeedbackData->KatanaWhooshSFX.Get());
 				if (SwingSFX)
 				{
-					const float Pitch = bHammer ? FMath::FRandRange(0.95f, 1.03f)
+					const float Pitch = bHammer ? FMath::FRandRange(0.94f, 1.02f)
 						: (bAxe ? FMath::FRandRange(0.95f, 1.04f) : FMath::FRandRange(0.95f, 1.06f));
 					UGameplayStatics::PlaySoundAtLocation(
 						GetWorld(),
 						SwingSFX,
 						Owner->GetActorLocation(),
-						(bHammer ? 0.92f : 0.85f) * State->SFXVolumeScale,
+						(bHammer ? 1.15f : (bAxe ? 1.05f : 0.98f)) * State->SFXVolumeScale,
 						Pitch,
 						0.0f,
 						State->FeedbackData->CombatAttenuation.Get());
 				}
-				// Subtle studio vocal effort on heavy/signature swings (or occasional light swings).
+				// Very restrained studio vocal breath strictly on charged/signature swings (never spam on light swings!).
 				if (State->FeedbackData->SwingEffortSFX)
 				{
 					const FString Aid = InAttackId.ToString();
-					const bool bHeavyEffort = Aid.Contains(TEXT("Heavy")) || Aid.Contains(TEXT("Charge")) || Aid.Contains(TEXT("SprintSlash")) || Aid.Contains(TEXT("Whirlwind")) || Aid.Contains(TEXT("Aerial")) || Aid.Contains(TEXT("Cleaver"));
-					if (bHeavyEffort || FMath::FRand() < 0.25f)
+					const bool bHeavyEffort = Aid.Contains(TEXT("Charge")) || Aid.Contains(TEXT("Whirlwind")) || Aid.Contains(TEXT("Aerial")) || Aid.Contains(TEXT("Cleaver"));
+					if (bHeavyEffort && FMath::FRand() < 0.45f)
 					{
 						UGameplayStatics::PlaySoundAtLocation(
 							GetWorld(),
 							State->FeedbackData->SwingEffortSFX,
 							Owner->GetActorLocation(),
-							(bHeavyEffort ? 0.62f : 0.42f) * State->SFXVolumeScale,
-							FMath::FRandRange(0.95f, 1.05f),
+							0.22f * State->SFXVolumeScale,
+							FMath::FRandRange(0.94f, 1.03f),
 							0.0f,
 							State->FeedbackData->CombatAttenuation.Get());
 					}

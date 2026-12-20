@@ -38,8 +38,23 @@
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
+#include "Engine/Texture2D.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "Engine/PostProcessVolume.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "EngineUtils.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionFresnel.h"
 #include "MaterialShared.h"
+#include "Sound/SoundWave.h"
+#include "Sound/SoundBase.h"
+#include "FileHelpers.h"
+#include "NiagaraActor.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
@@ -789,7 +804,7 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 	UNiagaraSystem* NSAshEmbers = BuildCleanNiagara(TEXT("NS_AshEmbers"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_AshEmbers"), FLinearColor(2.20f, 0.90f, 0.25f), 2.6f, true);
 	UNiagaraSystem* NSDodgeDust = BuildCleanNiagara(TEXT("NS_DodgeDust"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_DodgeDust"), FLinearColor(0.65f, 0.62f, 0.58f), 2.0f, true);
 	UNiagaraSystem* NSWallClank = BuildCleanNiagara(TEXT("NS_WallClank"), TEXT("/Game/Ashbound/VFX/NS_DeflectSpark.NS_DeflectSpark"), TEXT("M_VFX_WallClank"), FLinearColor(2.40f, 1.95f, 1.05f), 3.0f, true);
-	UNiagaraSystem* NSAmbientAsh = BuildCleanNiagara(TEXT("NS_AmbientAsh"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_AmbientAsh"), FLinearColor(0.85f, 0.92f, 1.15f), 2.4f, true);
+	UNiagaraSystem* NSAmbientAsh = BuildCleanNiagara(TEXT("NS_AmbientAsh"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_AmbientAsh"), FLinearColor(0.28f, 0.24f, 0.20f), 2.8f, true);
 	UNiagaraSystem* NSDeathblow = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Ashbound/VFX/NS_FleshHit.NS_FleshHit"));
 
 	// Audit base VFX systems too so we verify ZERO broken materials exist anywhere!
@@ -872,7 +887,7 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 		else if (bIsSevarog)
 		{
 			if (SV_Swing) DA->SwingEffortSFX = SV_Swing;
-			if (SV_PainHeavy || SV_Pain) DA->HurtEffortSFX = SV_PainHeavy ? SV_PainHeavy : SV_Pain;
+			if (SV_Pain || SV_PainHeavy) DA->HurtEffortSFX = SV_Pain ? SV_Pain : SV_PainHeavy;
 			if (SV_Pain) DA->EnemyGruntSFX = SV_Pain;
 			if (SV_Roar) DA->BossRoarSFX = SV_Roar;
 			if (SV_Death) DA->DeathEffortSFX = SV_Death;
@@ -899,9 +914,190 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 		DA->AxeHitCameraShake = UAshboundAxeHitCameraShake::StaticClass();
 		DA->HammerSlamCameraShake = UAshboundHammerSlamCameraShake::StaticClass();
 		DA->WallClankCameraShake = UAshboundWallClankCameraShake::StaticClass();
-		DA->MarkPackageDirty();
-		SavePkg(DA);
-		UE_LOG(LogTemp, Display, TEXT("[Upgrade] Wired DataAsset: %s"), P);
+		if (SavePkg(DA))
+		{
+			UE_LOG(LogTemp, Display, TEXT("[Upgrade] Wired DataAsset: %s"), P);
+		}
+	}
+
+	// 7. Strip broken AudioModulation/Submix/Attenuation refs from /Game/Audio/AshboundAmb/* -> ZERO LoadErrors!
+	for (const TCHAR* AmbPkg : {
+		TEXT("/Game/Audio/AshboundAmb/sfx_Ambient_SpookyTrees_01.sfx_Ambient_SpookyTrees_01"),
+		TEXT("/Game/Audio/AshboundAmb/sfx_Ambient_DistCrows.sfx_Ambient_DistCrows"),
+		TEXT("/Game/Audio/AshboundAmb/mx_Village_Basses_Layer2_DIS_4-4_80bpm_59bar+2tails_l.mx_Village_Basses_Layer2_DIS_4-4_80bpm_59bar+2tails_l"),
+		TEXT("/Game/Audio/AshboundAmb/mx_Village_Perc_Layer3_DIS_4-4_80bpm_59bar+2tails_l.mx_Village_Perc_Layer3_DIS_4-4_80bpm_59bar+2tails_l"),
+		TEXT("/Game/Audio/AshboundAmb/mx_Village_Enter_Sign_Stinger.mx_Village_Enter_Sign_Stinger") })
+	{
+		if (USoundWave* SW = LoadObject<USoundWave>(nullptr, AmbPkg))
+		{
+			SW->AttenuationSettings = nullptr;
+			SW->SoundSubmixObject = nullptr;
+			SW->SoundSubmixSends.Empty();
+			SW->ModulationSettings.VolumeModulationDestination.Modulators.Empty();
+			SW->ModulationSettings.PitchModulationDestination.Modulators.Empty();
+			SW->ModulationSettings.HighpassModulationDestination.Modulators.Empty();
+			SW->ModulationSettings.LowpassModulationDestination.Modulators.Empty();
+			SW->MarkPackageDirty();
+			SW->PostEditChange();
+			if (!SavePkg(SW))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[Upgrade] Failed to save cleaned SoundWave %s"), *SW->GetPathName());
+			}
+			else
+			{
+				UE_LOG(LogTemp, Display, TEXT("[Upgrade] Cleaned broken modulation/submix refs on %s"), *SW->GetName());
+			}
+		}
+	}
+
+	// 8. Re-import crisp engraved weapon icons + photographic cratered moon texture!
+	auto ImportPng = [](const FString& SrcFile, const FString& DestFolder, const FString& AssetName, bool bUI) -> UTexture2D*
+	{
+		if (!FPaths::FileExists(SrcFile)) { return nullptr; }
+		UAssetImportTask* Task = NewObject<UAssetImportTask>();
+		Task->Filename = SrcFile;
+		Task->DestinationPath = DestFolder;
+		Task->DestinationName = AssetName;
+		Task->bAutomated = true;
+		Task->bReplaceExisting = true;
+		Task->bSave = true;
+		IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+		AssetTools.ImportAssetTasks({ Task });
+		if (Task->GetObjects().IsEmpty())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Upgrade] Failed to import texture %s"), *SrcFile);
+			return nullptr;
+		}
+		if (UTexture2D* Tex = Cast<UTexture2D>(Task->GetObjects()[0]))
+		{
+			if (bUI)
+			{
+				Tex->LODGroup = TEXTUREGROUP_UI;
+				Tex->SRGB = true;
+				Tex->NeverStream = true;
+				Tex->CompressionSettings = TC_EditorIcon;
+				Tex->UpdateResource();
+				Tex->MarkPackageDirty();
+				SavePkg(Tex);
+			}
+			UE_LOG(LogTemp, Display, TEXT("[Upgrade] Imported texture %s (%dx%d)"), *AssetName, Tex->GetSizeX(), Tex->GetSizeY());
+			return Tex;
+		}
+		return nullptr;
+	};
+	ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_Icon_Sword.png"), TEXT("/Game/Ashbound/UI/Icons"), TEXT("T_Icon_Sword"), true);
+	ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_Icon_WarHammer.png"), TEXT("/Game/Ashbound/UI/Icons"), TEXT("T_Icon_WarHammer"), true);
+	ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_Icon_Axe.png"), TEXT("/Game/Ashbound/UI/Icons"), TEXT("T_Icon_Axe"), true);
+	UTexture2D* MoonTex = ImportPng(TEXT("C:/Dev/Ashbound_Sources/aaa_art/T_AAA_Moon.png"), TEXT("/Game/Ashbound/Materials"), TEXT("T_AAA_Moon"), false);
+
+	// 9. Fix Map Check usage flags on M_StoneFloor & M_BossSanctumFloor!
+	for (const TCHAR* FloorMatPath : {
+		TEXT("/Game/Ashbound/Materials/M_StoneFloor.M_StoneFloor"),
+		TEXT("/Game/Ashbound/Materials/M_BossSanctumFloor.M_BossSanctumFloor") })
+	{
+		if (UMaterial* FM = LoadObject<UMaterial>(nullptr, FloorMatPath))
+		{
+			FM->SetMaterialUsage(MATUSAGE_InstancedStaticMeshes);
+			FM->SetMaterialUsage(MATUSAGE_StaticLighting);
+			FM->SetMaterialUsage(MATUSAGE_Nanite);
+			FM->MarkPackageDirty();
+			FM->PostEditChange();
+			LogMaterialCompileStatus(FM);
+			SavePkg(FM);
+		}
+	}
+
+	// 10. Create photographic Moon material (M_AAA_Moon) & soft flickering amber Lantern Core (M_AAA_LanternFlame)!
+	UMaterial* MoonMat = nullptr;
+	if (MoonTex)
+	{
+		const FString MoonPkgPath = TEXT("/Game/Ashbound/Materials/M_AAA_Moon");
+		MoonMat = LoadObject<UMaterial>(nullptr, TEXT("/Game/Ashbound/Materials/M_AAA_Moon.M_AAA_Moon"));
+		if (!MoonMat)
+		{
+			UPackage* MPkg = CreatePackage(*MoonPkgPath);
+			MoonMat = NewObject<UMaterial>(MPkg, TEXT("M_AAA_Moon"), RF_Public | RF_Standalone);
+			FAssetRegistryModule::AssetCreated(MoonMat);
+		}
+		MoonMat->PreEditChange(nullptr);
+		if (UMaterialEditorOnlyData* Ed = MoonMat->GetEditorOnlyData())
+		{
+			Ed->ExpressionCollection.Expressions.Empty();
+			Ed->EmissiveColor.Expression = nullptr;
+			auto* TS = NewObject<UMaterialExpressionTextureSample>(MoonMat);
+			TS->Texture = MoonTex;
+			MoonMat->GetExpressionCollection().AddExpression(TS);
+			auto* Boost = NewObject<UMaterialExpressionConstant3Vector>(MoonMat);
+			Boost->Constant = FLinearColor(1.35f, 1.45f, 1.65f);
+			MoonMat->GetExpressionCollection().AddExpression(Boost);
+			auto* Mul = NewObject<UMaterialExpressionMultiply>(MoonMat);
+			Mul->A.Connect(0, TS);
+			Mul->B.Connect(0, Boost);
+			MoonMat->GetExpressionCollection().AddExpression(Mul);
+			Ed->EmissiveColor.Connect(0, Mul);
+		}
+		MoonMat->BlendMode = BLEND_Additive;
+		MoonMat->TwoSided = true;
+		MoonMat->SetShadingModel(MSM_Unlit);
+		MoonMat->MarkPackageDirty();
+		MoonMat->PostEditChange();
+		LogMaterialCompileStatus(MoonMat);
+		if (!SavePkg(MoonMat))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Upgrade] Failed to save M_AAA_Moon"));
+		}
+	}
+
+	UMaterial* LanternMat = LoadObject<UMaterial>(nullptr, TEXT("/Game/Ashbound/Materials/M_AAA_LanternFlame.M_AAA_LanternFlame"));
+	if (!LanternMat)
+	{
+		UPackage* LPkg = CreatePackage(TEXT("/Game/Ashbound/Materials/M_AAA_LanternFlame"));
+		LanternMat = NewObject<UMaterial>(LPkg, TEXT("M_AAA_LanternFlame"), RF_Public | RF_Standalone);
+		FAssetRegistryModule::AssetCreated(LanternMat);
+	}
+	LanternMat->PreEditChange(nullptr);
+	if (UMaterialEditorOnlyData* Ed = LanternMat->GetEditorOnlyData())
+	{
+		Ed->ExpressionCollection.Expressions.Empty();
+		Ed->EmissiveColor.Expression = nullptr;
+		auto* Fr = NewObject<UMaterialExpressionFresnel>(LanternMat);
+		Fr->Exponent = 1.6f;
+		Fr->BaseReflectFraction = 0.0f;
+		LanternMat->GetExpressionCollection().AddExpression(Fr);
+		auto* Inv = NewObject<UMaterialExpressionOneMinus>(LanternMat);
+		Inv->Input.Connect(0, Fr);
+		LanternMat->GetExpressionCollection().AddExpression(Inv);
+		auto* CoreCol = NewObject<UMaterialExpressionConstant3Vector>(LanternMat);
+		CoreCol->Constant = FLinearColor(2.2f, 0.72f, 0.14f);
+		LanternMat->GetExpressionCollection().AddExpression(CoreCol);
+		auto* Mul = NewObject<UMaterialExpressionMultiply>(LanternMat);
+		Mul->A.Connect(0, CoreCol);
+		Mul->B.Connect(0, Inv);
+		LanternMat->GetExpressionCollection().AddExpression(Mul);
+		Ed->EmissiveColor.Connect(0, Mul);
+	}
+	LanternMat->BlendMode = BLEND_Additive;
+	LanternMat->SetShadingModel(MSM_Unlit);
+	LanternMat->MarkPackageDirty();
+	LanternMat->PostEditChange();
+	LogMaterialCompileStatus(LanternMat);
+	if (!SavePkg(LanternMat))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[Upgrade] Failed to save M_AAA_LanternFlame"));
+	}
+
+	// 11. Log Greystone_Dragonlord bones containing shield/sword/weapon/back so bone-hiding is exact!
+	if (USkeletalMesh* DL = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Dragonlord/Meshes/Greystone_Dragonlord.Greystone_Dragonlord")))
+	{
+		const FReferenceSkeleton& Ref = DL->GetRefSkeleton();
+		for (int32 i = 0; i < Ref.GetNum(); ++i)
+		{
+			const FString BN = Ref.GetBoneName(i).ToString();
+			if (BN.Contains(TEXT("shield"), ESearchCase::IgnoreCase) || BN.Contains(TEXT("sword"), ESearchCase::IgnoreCase) || BN.Contains(TEXT("weapon"), ESearchCase::IgnoreCase))
+			{
+				UE_LOG(LogTemp, Display, TEXT("[Upgrade][BONE] Greystone_Dragonlord bone[%d] = %s"), i, *BN);
+			}
+		}
 	}
 
 	UE_LOG(LogTemp, Display, TEXT("=== ASHBOUND UPGRADE COMMANDLET DONE ==="));

@@ -45,7 +45,7 @@ public:
 	float FallbackBladeLength = 105.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "WeaponTrace|VFX")
-	bool bEnableBladeTrail = true;
+	bool bEnableBladeTrail = false;
 
 	UPROPERTY(BlueprintAssignable, Category = "WeaponTrace|Events")
 	FOnBladeHitActor OnBladeHitActor;
