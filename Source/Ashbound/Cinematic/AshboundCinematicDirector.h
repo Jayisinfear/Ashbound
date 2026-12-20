@@ -169,7 +169,9 @@ private:
 	FVector SavedPlayerLoc = FVector::ZeroVector;
 	FVector SavedWardenLoc = FVector::ZeroVector;
 	bool bMovedActorsForStaging = false;
+	bool bBossRotationSaved = false;
 	bool bSkipBindingsInitialized = false;
+	TMap<TWeakObjectPtr<ACharacter>, FVector> CachedRestFaceFwdComp;
 
 	void EnsureWidgetsAndCamera();
 	void LoadLipSyncDatabase();
@@ -181,6 +183,8 @@ private:
 	void SetAllEnemiesCinematicPaused(bool bPaused);
 	void ClearAllFaceStates();
 	void TriggerSpeakerLipSync(const FAshboundCineShot& Shot);
+	void CaptureRestFaceForward(ACharacter* Char);
+	void UpdateSpeakerGazeToCamera(const FAshboundCineShot& Shot, const FVector& CamPos, bool bSnapImmediate);
 	FVector GetActorHeadWorldLocation(AActor* Actor, float FallbackZ = 158.0f) const;
 	FVector GetActorBasisForward(ECineActorRole TargetRole) const;
 	AActor* GetRoleActor(ECineActorRole TargetRole) const;

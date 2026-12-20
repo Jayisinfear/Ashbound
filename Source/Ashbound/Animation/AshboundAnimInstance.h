@@ -35,6 +35,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
 	void SetCutsceneListening(bool bActive, FRotator LookRot = FRotator::ZeroRotator);
 
+	/** Updates live component-space head-bone delta so the speaker looks directly into the camera. */
+	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
+	void SetCutsceneGazeTarget(bool bActive, FRotator CompSpaceHeadDelta, bool bSnapImmediate = false);
+
+	UFUNCTION(BlueprintPure, Category = "Animation|Face")
+	FRotator GetAppliedHeadRot() const { return FaceHeadRot; }
+
 	/** Forces a specific mouth-open/blink alpha for automated close-up visual verification. */
 	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
 	void SetManualFacePreview(bool bEnable, float OpenAlpha, float WideAlpha, float BlinkAlpha);
@@ -150,6 +157,7 @@ private:
 	// Dialogue lip-sync & expressive acting state
 	bool bLipSyncActive = false;
 	bool bCutsceneListening = false;
+	bool bCutsceneGazeActive = false;
 	bool bManualFacePreview = false;
 	float ManualOpenAlpha = 0.0f;
 	float ManualWideAlpha = 0.0f;
@@ -162,6 +170,7 @@ private:
 	float BlinkCooldown = 2.4f;
 	float BlinkTimer = -1.0f;
 	FRotator TargetHeadLook = FRotator::ZeroRotator;
+	FRotator SavedListeningHeadLook = FRotator::ZeroRotator;
 	TArray<float> LipAmpCurve;
 	TArray<float> LipBrightCurve;
 	UPROPERTY(Transient)

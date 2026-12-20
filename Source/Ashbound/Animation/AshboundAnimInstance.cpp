@@ -64,12 +64,16 @@ void UAshboundAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	}
 
 	// Subtle upper-body idle breathing & guard/strafe posture sway (consumed by AnimGraph ModifyBone node).
-	BreathClock += DeltaSeconds;
+	const float BoundedDelta = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
+	BreathClock += BoundedDelta;
 	const float BreathFreq = bIsLockedOn ? 2.6f : 1.7f;
 	const float BreathAmp = bIsLockedOn ? 1.8f : 1.1f;
 	UpperBodyBreathPitch = FMath::Sin(BreathClock * BreathFreq) * BreathAmp;
 	UpperBodyBreathRot = FRotator(UpperBodyBreathPitch, 0.0f, 0.0f);
-	GuardArmBlend = FMath::FInterpTo(GuardArmBlend, (bIsGuarding || bIsLockedOn) ? 1.0f : 0.0f, FMath::Max(DeltaSeconds, 0.001f), 8.0f);
+	if (BoundedDelta > 0.0f)
+	{
+		GuardArmBlend = FMath::FInterpTo(GuardArmBlend, (bIsGuarding || bIsLockedOn) ? 1.0f : 0.0f, BoundedDelta, 8.0f);
+	}
 
 	UpdateFacialAnimation(DeltaSeconds);
 }
@@ -81,7 +85,10 @@ void UAshboundAnimInstance::PlayDialogueLipSync(const TArray<float>& AmpCurve, c
 	LipSampleFPS = FMath::Max(1.0f, SampleFPS);
 	LipSyncDuration = FMath::Max(0.05f, DurationSec);
 	LipSyncElapsed = 0.0f;
-	TargetHeadLook = BaseHeadLook;
+	if (!bCutsceneGazeActive)
+	{
+		TargetHeadLook = BaseHeadLook;
+	}
 	bLipSyncActive = (LipAmpCurve.Num() > 0);
 	bManualFacePreview = false;
 }
@@ -89,6 +96,7 @@ void UAshboundAnimInstance::PlayDialogueLipSync(const TArray<float>& AmpCurve, c
 void UAshboundAnimInstance::StopDialogueLipSync()
 {
 	bLipSyncActive = false;
+	bCutsceneGazeActive = false;
 	bManualFacePreview = false;
 	LipSyncElapsed = 0.0f;
 	LipAmpCurve.Reset();
@@ -99,9 +107,27 @@ void UAshboundAnimInstance::StopDialogueLipSync()
 void UAshboundAnimInstance::SetCutsceneListening(bool bActive, FRotator LookRot)
 {
 	bCutsceneListening = bActive;
-	if (!bLipSyncActive)
+	SavedListeningHeadLook = bActive ? LookRot : FRotator::ZeroRotator;
+	if (!bLipSyncActive && !bCutsceneGazeActive)
 	{
-		TargetHeadLook = bActive ? LookRot : FRotator::ZeroRotator;
+		TargetHeadLook = SavedListeningHeadLook;
+	}
+}
+
+void UAshboundAnimInstance::SetCutsceneGazeTarget(bool bActive, FRotator CompSpaceHeadDelta, bool bSnapImmediate)
+{
+	bCutsceneGazeActive = bActive;
+	if (bActive)
+	{
+		TargetHeadLook = CompSpaceHeadDelta;
+		if (bSnapImmediate)
+		{
+			FaceHeadRot = CompSpaceHeadDelta;
+		}
+	}
+	else
+	{
+		TargetHeadLook = bCutsceneListening ? SavedListeningHeadLook : FRotator::ZeroRotator;
 	}
 }
 
@@ -148,10 +174,11 @@ void UAshboundAnimInstance::UpdateFacialAnimation(float DeltaSeconds)
 		}
 	}
 
-	const bool bShouldDrive = bManualFacePreview || bLipSyncActive || bCutsceneListening || SmoothLipAmp > 0.015f;
+	const bool bShouldDrive = bManualFacePreview || bLipSyncActive || bCutsceneListening || bCutsceneGazeActive || SmoothLipAmp > 0.015f;
 	bEnableFaceAnim = bShouldDrive && !bIsDead && !bIsBossOwner;
 	if (!bEnableFaceAnim)
 	{
+		static const FRotator NeutralHeadCompRot = FRotationMatrix::MakeFromYX(FVector(0.0f, 1.0f, 0.0f), FVector(0.0f, 0.0f, 1.0f)).Rotator();
 		CurrentLipAmp = 0.0f;
 		SmoothLipAmp = 0.0f;
 		FaceJawRot = FRotator::ZeroRotator;
@@ -161,7 +188,7 @@ void UAshboundAnimInstance::UpdateFacialAnimation(float DeltaSeconds)
 		FaceBrowLRot = FRotator::ZeroRotator;
 		FaceBrowRRot = FRotator::ZeroRotator;
 		FaceBlinkRot = FRotator::ZeroRotator;
-		FaceHeadRot = FRotator::ZeroRotator;
+		FaceHeadRot = NeutralHeadCompRot;
 		return;
 	}
 
@@ -216,11 +243,28 @@ void UAshboundAnimInstance::UpdateFacialAnimation(float DeltaSeconds)
 	// Upper eyelid close rotation around local X (Roll) — strictly active during natural blink cycles!
 	FaceBlinkRot = FRotator(0.0f, 0.0f, BlinkAlpha * 28.0f * JawOpenSign);
 
-	// Subtle alive head micro-nod while speaking + gentle gaze toward partner.
-	const float SpeakNod = bLipSyncActive ? (SmoothLipAmp * 3.8f + FMath::Sin(BreathClock * 3.1f) * 1.1f) : (FMath::Sin(BreathClock * 1.4f) * 0.65f);
-	const float SpeakSway = bLipSyncActive ? (FMath::Sin(BreathClock * 1.9f) * 1.8f) : 0.0f;
-	const FRotator DesiredHead(TargetHeadLook.Pitch + SpeakNod, TargetHeadLook.Yaw + SpeakSway, TargetHeadLook.Roll);
-	FaceHeadRot = FMath::RInterpTo(FaceHeadRot, DesiredHead, Dt, 6.0f);
+	// Canonical component-space upright forward pose for Paragon Greystone & Kwang heads (+Y nose, +X up).
+	static const FRotator NeutralHeadCompRot = FRotationMatrix::MakeFromYX(FVector(0.0f, 1.0f, 0.0f), FVector(0.0f, 0.0f, 1.0f)).Rotator();
+
+	if (bCutsceneGazeActive)
+	{
+		if (SafeDelta > 0.0f)
+		{
+			FaceHeadRot = FMath::RInterpTo(FaceHeadRot, TargetHeadLook, Dt, 12.0f);
+		}
+	}
+	else if (bCutsceneListening || bManualFacePreview)
+	{
+		const FRotator DesiredHead = TargetHeadLook.IsNearlyZero() ? NeutralHeadCompRot : TargetHeadLook;
+		if (SafeDelta > 0.0f)
+		{
+			FaceHeadRot = FMath::RInterpTo(FaceHeadRot, DesiredHead, Dt, 8.0f);
+		}
+	}
+	else
+	{
+		FaceHeadRot = NeutralHeadCompRot;
+	}
 }
 
 void UAshboundAnimInstance::UpdateFootIKGameThread(float DeltaSeconds)

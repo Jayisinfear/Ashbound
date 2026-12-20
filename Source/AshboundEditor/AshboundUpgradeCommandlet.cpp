@@ -674,12 +674,46 @@ namespace
 			UE_LOG(LogTemp, Warning, TEXT("[Upgrade][FACE] AnimGraph not found in %s"), Label);
 			return false;
 		}
-		// Idempotent guard: skip if ASHBOUND_FACE_V1 already wired.
+		// Idempotent guard: if ASHBOUND_FACE_V1 already wired, ensure 'head' uses BMM_Replace for zero-oscillation camera gaze!
 		for (UEdGraphNode* N : AnimGraph->Nodes)
 		{
 			if (N && N->NodeComment.Contains(TEXT("ASHBOUND_FACE_V1")))
 			{
-				UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] %s already has ASHBOUND_FACE_V1 wired."), Label);
+				bool bFoundHeadNode = false;
+				bool bUpdatedHead = false;
+				for (UEdGraphNode* MBN : AnimGraph->Nodes)
+				{
+					if (UAnimGraphNode_ModifyBone* MB = Cast<UAnimGraphNode_ModifyBone>(MBN))
+					{
+						if (MB->Node.BoneToModify.BoneName == TEXT("head"))
+						{
+							bFoundHeadNode = true;
+							if (MB->Node.RotationMode != EBoneModificationMode::BMM_Replace ||
+								MB->Node.RotationSpace != EBoneControlSpace::BCS_ComponentSpace)
+							{
+								MB->Node.RotationMode = EBoneModificationMode::BMM_Replace;
+								MB->Node.RotationSpace = EBoneControlSpace::BCS_ComponentSpace;
+								bUpdatedHead = true;
+							}
+						}
+					}
+				}
+				if (!bFoundHeadNode)
+				{
+					UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s has ASHBOUND_FACE_V1 marker but is missing 'head' ModifyBone node!"), Label);
+					return false;
+				}
+				if (bUpdatedHead)
+				{
+					FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
+					FKismetEditorUtilities::CompileBlueprint(ABP);
+					const bool bCompiledOk = (ABP->Status != BS_Error);
+					const bool bSavedOk = bCompiledOk && SavePkg(ABP);
+					UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] Switched %s 'head' ModifyBone to BMM_Replace (compiled=%d saved=%d)."),
+						Label, bCompiledOk ? 1 : 0, bSavedOk ? 1 : 0);
+					return bSavedOk;
+				}
+				UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] %s already has ASHBOUND_FACE_V1 wired (head=ReplaceExisting)."), Label);
 				return true;
 			}
 		}
@@ -851,7 +885,10 @@ namespace
 			else
 			{
 				MB->Node.TranslationMode = EBoneModificationMode::BMM_Ignore;
-				MB->Node.RotationMode = EBoneModificationMode::BMM_Additive;
+				// Closed-form ReplaceExisting on 'head' cancels idle wandering and prevents 1-frame look-at oscillation!
+				MB->Node.RotationMode = (FCString::Strcmp(C.Bone, TEXT("head")) == 0)
+					? EBoneModificationMode::BMM_Replace
+					: EBoneModificationMode::BMM_Additive;
 				MB->Node.RotationSpace = C.Space;
 			}
 			MB->Node.AlphaInputType = EAnimAlphaInputType::Bool;
