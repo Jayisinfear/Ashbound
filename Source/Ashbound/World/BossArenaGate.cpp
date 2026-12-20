@@ -134,14 +134,20 @@ void ABossArenaGate::OnEntryBeginOverlap(
 		}
 		// Dramatic fog-wall walk-through stride + subtle FOV pull & rumble as the gate seals behind you!
 		PlayerChar->TriggerFogGateWalkThrough(0.95f);
-		if (APlayerController* PC = Cast<APlayerController>(PlayerChar->GetController()))
-		{
-			PC->ClientStartCameraShake(UAshboundWallClankCameraShake::StaticClass(), 0.75f);
-		}
-		BossAI->ActivateEncounter(PlayerChar);
 		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(PlayerChar->GetController()))
 		{
+			PC->ClientStartCameraShake(UAshboundWallClankCameraShake::StaticClass(), 0.75f);
+			if (PC->TryPlayBossIntroCutscene(LinkedBoss))
+			{
+				// BossAI activation + music kick in automatically when Act III finishes or skips!
+				return;
+			}
+			BossAI->ActivateEncounter(PlayerChar);
 			PC->StartBossMusic();
+		}
+		else
+		{
+			BossAI->ActivateEncounter(PlayerChar);
 		}
 	}
 }

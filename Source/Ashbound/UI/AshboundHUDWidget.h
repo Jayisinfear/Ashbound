@@ -27,6 +27,9 @@ class ASHBOUND_API UAshboundHUDWidget : public UUserWidget
 	GENERATED_BODY()
 
 public:
+	UFUNCTION(BlueprintCallable, Category = "HUD|Cinematic")
+	void SetCinematicMode(bool bActive);
+
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
@@ -134,6 +137,7 @@ private:
 	bool bPlayerTrailInitialized = false;
 	bool bLastStaminaMode = true;
 	bool bDestroyed = false;
+	bool bCinematicHidden = false;
 
 	float PlayerTrailPercent = 1.0f;
 	float PlayerStamTrailPercent = 1.0f;

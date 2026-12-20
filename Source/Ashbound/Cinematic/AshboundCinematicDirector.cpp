@@ -1,0 +1,1178 @@
+#include "Cinematic/AshboundCinematicDirector.h"
+#include "Cinematic/AshboundCinematicWidget.h"
+#include "AshboundCharacter.h"
+#include "AshboundPlayerController.h"
+#include "AI/AshboundEnemy.h"
+#include "AI/AshboundBossCharacter.h"
+#include "AI/CombatAIComponent.h"
+#include "AIController.h"
+#include "Animation/AshboundAnimInstance.h"
+#include "Combat/PostureComponent.h"
+#include "Combat/CombatStateComponent.h"
+#include "UI/AshboundHUDWidget.h"
+#include "World/AshboundWorldSubsystem.h"
+#include "CineCameraActor.h"
+#include "CineCameraComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/AudioComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Engine/World.h"
+
+namespace AshboundCineConst
+{
+	static const TCHAR* AllDialogueIds[] = {
+		TEXT("DLG_Act1_01_Warden_Honor"),
+		TEXT("DLG_Act1_02_Kael_BoldWords"),
+		TEXT("DLG_Act1_03_Warden_Mercy"),
+		TEXT("DLG_Act1_04_Kael_NoBack"),
+		TEXT("DLG_Act2_01_Kael_Committed"),
+		TEXT("DLG_Act2_02_Sev_ThenCome"),
+		TEXT("DLG_Act3_01_Sev_AllTake"),
+		TEXT("DLG_Act3_02_Kael_NoBoast"),
+		TEXT("DLG_Act3_03_Sev_Oblivion"),
+		TEXT("DLG_Act3_04_Kael_Stand"),
+		TEXT("DLG_P2_Sev_DoNotDie"),
+		TEXT("DLG_Death_Sev_ForNow")
+	};
+}
+
+AAshboundCinematicDirector::AAshboundCinematicDirector()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bTickEvenWhenPaused = true;
+
+	USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	RootComponent = Root;
+
+	KeyFillLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("KeyFillLight"));
+	KeyFillLight->SetupAttachment(Root);
+	KeyFillLight->SetIntensity(0.0f);
+	KeyFillLight->SetAttenuationRadius(480.0f);
+	KeyFillLight->SetCastShadows(false);
+	KeyFillLight->SetSoftSourceRadius(24.0f);
+	KeyFillLight->SetVisibility(false);
+}
+
+void AAshboundCinematicDirector::BeginPlay()
+{
+	Super::BeginPlay();
+	LoadLipSyncDatabase();
+	OwningPC = Cast<AAshboundPlayerController>(GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr);
+	EnsureWidgetsAndCamera();
+}
+
+void AAshboundCinematicDirector::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (IsCutscenePlaying())
+	{
+		FinishCutscene(true);
+	}
+	if (ActiveVOComp)
+	{
+		ActiveVOComp->Stop();
+		ActiveVOComp->DestroyComponent();
+		ActiveVOComp = nullptr;
+	}
+	if (CineWidget)
+	{
+		CineWidget->RemoveFromParent();
+		CineWidget = nullptr;
+	}
+	if (IsValid(CineCamera))
+	{
+		CineCamera->Destroy();
+		CineCamera = nullptr;
+	}
+	Super::EndPlay(EndPlayReason);
+}
+
+void AAshboundCinematicDirector::EnsureWidgetsAndCamera()
+{
+	if (!OwningPC.IsValid() && GetWorld())
+	{
+		OwningPC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController());
+	}
+	if (!CineCamera && GetWorld())
+	{
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		CineCamera = GetWorld()->SpawnActor<ACineCameraActor>(ACineCameraActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SP);
+		if (CineCamera)
+		{
+			if (UCineCameraComponent* CC = CineCamera->GetCineCameraComponent())
+			{
+				// Classic 35mm widescreen cinema filmback for dramatic shallow-DoF portraits!
+				FCameraFilmbackSettings FB;
+				FB.SensorWidth = 36.0f;
+				FB.SensorHeight = 20.25f;
+				CC->SetFilmback(FB);
+				CC->LensSettings.MinFocalLength = 18.0f;
+				CC->LensSettings.MaxFocalLength = 135.0f;
+				CC->LensSettings.MinFStop = 1.4f;
+				CC->FocusSettings.FocusMethod = ECameraFocusMethod::Manual;
+				CC->FocusSettings.bDrawDebugFocusPlane = false;
+				CC->bConstrainAspectRatio = false; // Letterbox bars are rendered cleanly via Slate widget!
+				CC->PostProcessSettings.bOverride_MotionBlurAmount = true;
+				CC->PostProcessSettings.MotionBlurAmount = 0.08f;
+			}
+		}
+	}
+	if (!CineWidget && OwningPC.IsValid() && OwningPC->IsLocalPlayerController())
+	{
+		CineWidget = CreateWidget<UAshboundCinematicWidget>(OwningPC.Get(), UAshboundCinematicWidget::StaticClass());
+		if (CineWidget)
+		{
+			CineWidget->AddToViewport(40);
+			CineWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+	}
+}
+
+void AAshboundCinematicDirector::LoadLipSyncDatabase()
+{
+	LipSyncMap.Reset();
+	const FString FilePath = FPaths::Combine(FPaths::ProjectDir(), TEXT("Data/Dialogue_LipSync.txt"));
+	FString RawText;
+	if (!FFileHelper::LoadFileToString(RawText, *FilePath))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Cinematic] Could not load lip-sync data at %s"), *FilePath);
+		return;
+	}
+	TArray<FString> Lines;
+	RawText.ParseIntoArrayLines(Lines, true);
+	auto ParseFloatStrict = [](const FString& Token, float& OutVal) -> bool
+	{
+		const FString Trimmed = Token.TrimStartAndEnd();
+		return !Trimmed.IsEmpty() && LexTryParseString(OutVal, *Trimmed) && FMath::IsFinite(OutVal);
+	};
+	for (const FString& Line : Lines)
+	{
+		TArray<FString> Cols;
+		Line.ParseIntoArray(Cols, TEXT("|"), false);
+		if (Cols.Num() < 7)
+		{
+			continue;
+		}
+		FLipSyncClipData Data;
+		Data.LineId = FName(*Cols[0].TrimStartAndEnd());
+		if (Data.LineId.IsNone() ||
+			!ParseFloatStrict(Cols[1], Data.DurationSec) || Data.DurationSec <= 0.0f ||
+			!ParseFloatStrict(Cols[2], Data.SpeechStartSec) ||
+			!ParseFloatStrict(Cols[3], Data.SpeechEndSec) ||
+			!ParseFloatStrict(Cols[4], Data.SampleFPS) || Data.SampleFPS <= 0.0f)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Cinematic] Skipping malformed lip-sync header row: %s"), *Cols[0]);
+			continue;
+		}
+		Data.SpeechStartSec = FMath::Clamp(Data.SpeechStartSec, 0.0f, Data.DurationSec);
+		Data.SpeechEndSec = FMath::Clamp(Data.SpeechEndSec, Data.SpeechStartSec, Data.DurationSec);
+
+		TArray<FString> AmpTokens, BrtTokens;
+		Cols[5].ParseIntoArrayWS(AmpTokens);
+		Cols[6].ParseIntoArrayWS(BrtTokens);
+		bool bRowValid = AmpTokens.Num() > 0;
+		Data.Amp.Reserve(AmpTokens.Num());
+		for (const FString& T : AmpTokens)
+		{
+			float V = 0.0f;
+			if (!ParseFloatStrict(T, V)) { bRowValid = false; break; }
+			Data.Amp.Add(FMath::Clamp(V, 0.0f, 1.0f));
+		}
+		Data.Bright.Reserve(Data.Amp.Num());
+		for (int32 i = 0; bRowValid && i < Data.Amp.Num(); ++i)
+		{
+			float V = 0.25f;
+			if (BrtTokens.IsValidIndex(i) && !ParseFloatStrict(BrtTokens[i], V)) { bRowValid = false; break; }
+			Data.Bright.Add(FMath::Clamp(V, 0.0f, 1.0f));
+		}
+		if (bRowValid)
+		{
+			LipSyncMap.Add(Data.LineId, MoveTemp(Data));
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Cinematic] Skipping malformed lip-sync sample row: %s"), *Cols[0]);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("[Cinematic] Loaded %d lip-sync dialogue curves."), LipSyncMap.Num());
+}
+
+bool AAshboundCinematicDirector::ValidateDialogueAssets(TArray<FString>& OutErrors) const
+{
+	bool bAllOk = true;
+	for (const TCHAR* IdStr : AshboundCineConst::AllDialogueIds)
+	{
+		const FName LineId(IdStr);
+		if (!LipSyncMap.Contains(LineId))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Missing lip-sync curve for %s"), IdStr));
+			bAllOk = false;
+		}
+		else if (LipSyncMap[LineId].Amp.Num() < 10)
+		{
+			OutErrors.Add(FString::Printf(TEXT("Too few lip-sync samples for %s (%d)"), IdStr, LipSyncMap[LineId].Amp.Num()));
+			bAllOk = false;
+		}
+		if (!LoadDialogueWave(LineId))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Missing USoundWave asset for %s"), IdStr));
+			bAllOk = false;
+		}
+	}
+	return bAllOk;
+}
+
+USoundBase* AAshboundCinematicDirector::LoadDialogueWave(FName LineId) const
+{
+	const FString Path = FString::Printf(TEXT("/Game/Ashbound/Audio/Dialogue/%s.%s"), *LineId.ToString(), *LineId.ToString());
+	return LoadObject<USoundBase>(nullptr, *Path);
+}
+
+float AAshboundCinematicDirector::GetVoiceVolume() const
+{
+	return OwningPC.IsValid() ? FMath::Clamp(OwningPC->GetDialogueMasterGain(), 0.0f, 1.0f) : 1.0f;
+}
+
+void AAshboundCinematicDirector::ResolveCastActors()
+{
+	if (!GetWorld())
+	{
+		return;
+	}
+	PlayerActor = Cast<AAshboundCharacter>(UGameplayStatics::GetPlayerPawn(GetWorld(), 0));
+	LeadWardenActor.Reset();
+	BossActor.Reset();
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		TArray<AAshboundEnemy*> Enemies;
+		Reg->GetRegisteredEnemies(Enemies);
+		float BestDistToPlayer = BIG_NUMBER;
+		const FVector PlayerLoc = PlayerActor.IsValid() ? PlayerActor->GetActorLocation() : FVector(-1620.0f, 0.0f, 100.0f);
+		for (AAshboundEnemy* E : Enemies)
+		{
+			if (!IsValid(E)) { continue; }
+			if (AAshboundBossCharacter* B = Cast<AAshboundBossCharacter>(E))
+			{
+				BossActor = B;
+			}
+			else
+			{
+				const UPostureComponent* P = E->GetPostureComponent();
+				if (P && P->IsAlive())
+				{
+					// Prefer BP_AshboundDummy0 or closest living courtyard warden!
+					const bool bIsLead = E->GetName().Contains(TEXT("Dummy0"));
+					const float D = bIsLead ? -1.0f : FVector::DistSquared(E->GetActorLocation(), PlayerLoc);
+					if (D < BestDistToPlayer)
+					{
+						BestDistToPlayer = D;
+						LeadWardenActor = E;
+					}
+				}
+			}
+		}
+	}
+}
+
+bool AAshboundCinematicDirector::HasPlayedCutscene(EAshboundCutsceneId CutsceneId) const
+{
+	return PlayedCutscenes.Contains(CutsceneId);
+}
+
+void AAshboundCinematicDirector::ResetStoryFlags()
+{
+	PlayedCutscenes.Reset();
+}
+
+void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId CutsceneId, TArray<FAshboundCineShot>& OutShots) const
+{
+	OutShots.Reset();
+
+	if (CutsceneId == EAshboundCutsceneId::Act1_CourtyardOath)
+	{
+		// Shot 1: Wide over-Kael's-shoulder establishing shot toward Warden Jin beneath warm courtyard lanterns.
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act1_01_Warden_Honor");
+			S.SpeakerName = FText::FromString(TEXT("Warden Jin"));
+			S.SubtitleText = FText::FromString(TEXT("Will you fight honorably?"));
+			S.SpeakerRole = ECineActorRole::Warden;
+			S.FocusRole = ECineActorRole::Warden;
+			S.CamLocalStart = FVector(370.0f, -125.0f, 34.0f);
+			S.CamLocalEnd = FVector(285.0f, -80.0f, 18.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -18.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -10.0f);
+			S.FocalLengthStart = 38.0f;
+			S.FocalLengthEnd = 48.0f;
+			S.Aperture = 3.2f;
+			S.PreDelaySec = 0.42f;
+			S.PostHoldSec = 0.40f;
+			S.FillLightIntensity = 1850.0f;
+			S.FillLightColor = FLinearColor(1.0f, 0.85f, 0.65f);
+			S.FillLocalOffset = FVector(105.0f, 65.0f, 32.0f);
+			OutShots.Add(S);
+		}
+		// Shot 2: Medium close-up on Kael's FULL 3/4 face (Y < 0 clears his hair & shows both eyes + chin + mouth!).
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act1_02_Kael_BoldWords");
+			S.SpeakerName = FText::FromString(TEXT("Kael, The Oathsworn"));
+			S.SubtitleText = FText::FromString(TEXT("Bold words. Have you the skill to match?"));
+			S.SpeakerRole = ECineActorRole::Player;
+			S.FocusRole = ECineActorRole::Player;
+			S.CamLocalStart = FVector(142.0f, -44.0f, 6.0f);
+			S.CamLocalEnd = FVector(118.0f, -32.0f, 2.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -6.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -4.0f);
+			S.FocalLengthStart = 55.0f;
+			S.FocalLengthEnd = 64.0f;
+			S.Aperture = 2.8f;
+			S.PreDelaySec = 0.12f;
+			S.PostHoldSec = 0.35f;
+			S.FillLightIntensity = 2100.0f;
+			S.FillLightColor = FLinearColor(1.0f, 0.86f, 0.66f);
+			S.FillLocalOffset = FVector(95.0f, -58.0f, 28.0f);
+			OutShots.Add(S);
+		}
+		// Shot 3: Reverse medium close-up on Warden Jin (both glowing eyes, crisp jaw & lips, balanced DoF).
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act1_03_Warden_Mercy");
+			S.SpeakerName = FText::FromString(TEXT("Warden Jin"));
+			S.SubtitleText = FText::FromString(TEXT("I prefer mercy. The sword does not."));
+			S.SpeakerRole = ECineActorRole::Warden;
+			S.FocusRole = ECineActorRole::Warden;
+			S.CamLocalStart = FVector(148.0f, -46.0f, 8.0f);
+			S.CamLocalEnd = FVector(122.0f, -34.0f, 4.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -6.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -4.0f);
+			S.FocalLengthStart = 56.0f;
+			S.FocalLengthEnd = 66.0f;
+			S.Aperture = 2.8f;
+			S.PreDelaySec = 0.10f;
+			S.PostHoldSec = 0.30f;
+			S.FillLightIntensity = 2200.0f;
+			S.FillLightColor = FLinearColor(0.84f, 0.90f, 1.0f);
+			S.FillLocalOffset = FVector(95.0f, -55.0f, 28.0f);
+			OutShots.Add(S);
+		}
+		// Shot 4: Low heroic push-in on Kael before cutting straight into gameplay!
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act1_04_Kael_NoBack");
+			S.SpeakerName = FText::FromString(TEXT("Kael, The Oathsworn"));
+			S.SubtitleText = FText::FromString(TEXT("No turning back."));
+			S.SpeakerRole = ECineActorRole::Player;
+			S.FocusRole = ECineActorRole::Player;
+			S.CamLocalStart = FVector(158.0f, -48.0f, -14.0f);
+			S.CamLocalEnd = FVector(128.0f, -30.0f, -6.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -7.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.FocalLengthStart = 50.0f;
+			S.FocalLengthEnd = 60.0f;
+			S.Aperture = 2.8f;
+			S.PreDelaySec = 0.10f;
+			S.PostHoldSec = 0.55f;
+			S.FillLightIntensity = 1950.0f;
+			S.FillLightColor = FLinearColor(1.0f, 0.80f, 0.56f);
+			S.FillLocalOffset = FVector(95.0f, 55.0f, 22.0f);
+			OutShots.Add(S);
+		}
+	}
+	else if (CutsceneId == EAshboundCutsceneId::Act2_ToriiThreshold)
+	{
+		// Shot 1: Heroic 3/4 portrait of Kael looking East toward the crimson Torii arch.
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act2_01_Kael_Committed");
+			S.SpeakerName = FText::FromString(TEXT("Kael, The Oathsworn"));
+			S.SubtitleText = FText::FromString(TEXT("We are committed."));
+			S.SpeakerRole = ECineActorRole::Player;
+			S.FocusRole = ECineActorRole::Player;
+			S.CamLocalStart = FVector(152.0f, -46.0f, 4.0f);
+			S.CamLocalEnd = FVector(126.0f, -32.0f, 2.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -6.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -4.0f);
+			S.FocalLengthStart = 52.0f;
+			S.FocalLengthEnd = 62.0f;
+			S.Aperture = 2.8f;
+			S.PreDelaySec = 0.35f;
+			S.PostHoldSec = 0.40f;
+			S.FillLightIntensity = 2050.0f;
+			S.FillLightColor = FLinearColor(1.0f, 0.84f, 0.64f);
+			S.FillLocalOffset = FVector(90.0f, -60.0f, 26.0f);
+			OutShots.Add(S);
+		}
+		// Shot 2: Sweeping dolly through the crimson Torii framing towering Sevarog under the moonlit sanctum!
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act2_02_Sev_ThenCome");
+			S.SpeakerName = FText::FromString(TEXT("Sevarog, Reaper of Ash"));
+			S.SubtitleText = FText::FromString(TEXT("Then come."));
+			S.SpeakerRole = ECineActorRole::Boss;
+			S.FocusRole = ECineActorRole::Boss;
+			S.bUseBossAccent = true;
+			S.bUseWorldAnchor = true;
+			S.WorldCamStart = FVector(-140.0f, 75.0f, 155.0f);
+			S.WorldCamEnd = FVector(380.0f, 46.0f, 158.0f);
+			S.WorldLookStart = FVector(1080.0f, 0.0f, 198.0f);
+			S.WorldLookEnd = FVector(1080.0f, 0.0f, 204.0f);
+			S.FocalLengthStart = 36.0f;
+			S.FocalLengthEnd = 52.0f;
+			S.Aperture = 3.5f;
+			S.PreDelaySec = 0.35f;
+			S.PostHoldSec = 0.90f;
+			S.FillLightIntensity = 3000.0f;
+			S.FillLightColor = FLinearColor(0.28f, 0.92f, 0.56f);
+			S.FillLocalOffset = FVector(150.0f, 95.0f, 75.0f);
+			OutShots.Add(S);
+		}
+	}
+	else if (CutsceneId == EAshboundCutsceneId::Act3_SanctumConfrontation)
+	{
+		// Shot 1: Low-angle ominous reveal framing Sevarog's FULL silhouette + warhammer head!
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act3_01_Sev_AllTake");
+			S.SpeakerName = FText::FromString(TEXT("Sevarog, Reaper of Ash"));
+			S.SubtitleText = FText::FromString(TEXT("All they have, I shall take."));
+			S.SpeakerRole = ECineActorRole::Boss;
+			S.FocusRole = ECineActorRole::Boss;
+			S.bUseBossAccent = true;
+			S.bDriveBossArmorMorph = true;
+			S.BossMorphStart = 0.0f;
+			S.BossMorphEnd = 0.35f;
+			S.CamLocalStart = FVector(415.0f, -52.0f, -34.0f);
+			S.CamLocalEnd = FVector(310.0f, -24.0f, -8.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -20.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -4.0f);
+			S.FocalLengthStart = 34.0f;
+			S.FocalLengthEnd = 46.0f;
+			S.Aperture = 3.2f;
+			S.PreDelaySec = 0.45f;
+			S.PostHoldSec = 0.35f;
+			S.FillLightIntensity = 3200.0f;
+			S.FillLightColor = FLinearColor(0.26f, 0.92f, 0.55f);
+			S.FillLocalOffset = FVector(145.0f, 105.0f, 78.0f);
+			OutShots.Add(S);
+		}
+		// Shot 2: Defiant medium close-up on Kael's FULL 3/4 face answering Sevarog!
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act3_02_Kael_NoBoast");
+			S.SpeakerName = FText::FromString(TEXT("Kael, The Oathsworn"));
+			S.SubtitleText = FText::FromString(TEXT("Heroes do not boast."));
+			S.SpeakerRole = ECineActorRole::Player;
+			S.FocusRole = ECineActorRole::Player;
+			S.CamLocalStart = FVector(146.0f, -44.0f, 6.0f);
+			S.CamLocalEnd = FVector(120.0f, -30.0f, 2.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -6.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.FocalLengthStart = 56.0f;
+			S.FocalLengthEnd = 66.0f;
+			S.Aperture = 2.8f;
+			S.PreDelaySec = 0.12f;
+			S.PostHoldSec = 0.30f;
+			S.FillLightIntensity = 2150.0f;
+			S.FillLightColor = FLinearColor(1.0f, 0.86f, 0.66f);
+			S.FillLocalOffset = FVector(92.0f, -58.0f, 28.0f);
+			OutShots.Add(S);
+		}
+		// Shot 3: Sevarog flares his armor crown open (morph 0.35 -> 1.0) + emerald rim push!
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act3_03_Sev_Oblivion");
+			S.SpeakerName = FText::FromString(TEXT("Sevarog, Reaper of Ash"));
+			S.SubtitleText = FText::FromString(TEXT("Then you face oblivion."));
+			S.SpeakerRole = ECineActorRole::Boss;
+			S.FocusRole = ECineActorRole::Boss;
+			S.bUseBossAccent = true;
+			S.bDriveBossArmorMorph = true;
+			S.BossMorphStart = 0.35f;
+			S.BossMorphEnd = 1.0f;
+			S.CamLocalStart = FVector(285.0f, 82.0f, 10.0f);
+			S.CamLocalEnd = FVector(220.0f, 52.0f, 20.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -4.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, 4.0f);
+			S.FocalLengthStart = 50.0f;
+			S.FocalLengthEnd = 62.0f;
+			S.Aperture = 2.8f;
+			S.PreDelaySec = 0.15f;
+			S.PostHoldSec = 0.35f;
+			S.FillLightIntensity = 4200.0f;
+			S.FillLightColor = FLinearColor(0.22f, 0.98f, 0.56f);
+			S.FillLocalOffset = FVector(135.0f, -80.0f, 72.0f);
+			OutShots.Add(S);
+		}
+		// Shot 4: Kael holds his ground -> slam cut straight into the boss duel!
+		{
+			FAshboundCineShot S;
+			S.LineId = TEXT("DLG_Act3_04_Kael_Stand");
+			S.SpeakerName = FText::FromString(TEXT("Kael, The Oathsworn"));
+			S.SubtitleText = FText::FromString(TEXT("Come on, coward. Here I stand."));
+			S.SpeakerRole = ECineActorRole::Player;
+			S.FocusRole = ECineActorRole::Player;
+			S.CamLocalStart = FVector(154.0f, -46.0f, -10.0f);
+			S.CamLocalEnd = FVector(124.0f, -30.0f, -2.0f);
+			S.LookOffsetStart = FVector(0.0f, 0.0f, -6.0f);
+			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.FocalLengthStart = 52.0f;
+			S.FocalLengthEnd = 64.0f;
+			S.Aperture = 2.8f;
+			S.PreDelaySec = 0.12f;
+			S.PostHoldSec = 0.50f;
+			S.FillLightIntensity = 2200.0f;
+			S.FillLightColor = FLinearColor(1.0f, 0.84f, 0.62f);
+			S.FillLocalOffset = FVector(92.0f, 55.0f, 24.0f);
+			OutShots.Add(S);
+		}
+	}
+}
+
+bool AAshboundCinematicDirector::PlayCutscene(EAshboundCutsceneId CutsceneId, bool bForceReplay)
+{
+	if (CutsceneId == EAshboundCutsceneId::None || !GetWorld())
+	{
+		return false;
+	}
+	if (!bForceReplay && PlayedCutscenes.Contains(CutsceneId))
+	{
+		return false;
+	}
+	if (IsCutscenePlaying())
+	{
+		return false;
+	}
+
+	EnsureWidgetsAndCamera();
+	ResolveCastActors();
+	BuildShotsForCutscene(CutsceneId, ActiveShots);
+	if (ActiveShots.IsEmpty() || !CineCamera || !OwningPC.IsValid())
+	{
+		return false;
+	}
+	// If Act I has no living warden left, gracefully skip instead of staring at thin air.
+	if (CutsceneId == EAshboundCutsceneId::Act1_CourtyardOath && !LeadWardenActor.IsValid())
+	{
+		return false;
+	}
+	if ((CutsceneId == EAshboundCutsceneId::Act2_ToriiThreshold || CutsceneId == EAshboundCutsceneId::Act3_SanctumConfrontation) && !BossActor.IsValid())
+	{
+		return false;
+	}
+
+	bDebugFrozen = false;
+	bFloatingSubActive = false;
+	ActiveCutscene = CutsceneId;
+	PlayedCutscenes.Add(CutsceneId);
+	CurrentShotIdx = 0;
+	FadeInTimer = 0.35f;
+
+	// Save actor transforms and orient speakers cleanly toward one another so faces always catch key light!
+	bMovedActorsForStaging = false;
+	if (PlayerActor.IsValid())
+	{
+		SavedPlayerLoc = PlayerActor->GetActorLocation();
+		SavedPlayerRot = PlayerActor->GetActorRotation();
+		bPreCutscenePlayerInvBlock = PlayerActor->IsInventoryOpen();
+		PlayerActor->ClearLockOn();
+		PlayerActor->SetInventoryOpen(true);
+		if (UCharacterMovementComponent* CMC = PlayerActor->GetCharacterMovement())
+		{
+			CMC->StopMovementImmediately();
+		}
+		if (USkeletalMeshComponent* SM = PlayerActor->GetMesh())
+		{
+			if (UAnimInstance* AI = SM->GetAnimInstance())
+			{
+				AI->StopAllMontages(0.15f);
+			}
+		}
+	}
+	if (LeadWardenActor.IsValid())
+	{
+		SavedWardenLoc = LeadWardenActor->GetActorLocation();
+		SavedWardenRot = LeadWardenActor->GetActorRotation();
+	}
+	if (BossActor.IsValid())
+	{
+		SavedBossRot = BossActor->GetActorRotation();
+	}
+
+	if (CutsceneId == EAshboundCutsceneId::Act1_CourtyardOath && PlayerActor.IsValid() && LeadWardenActor.IsValid())
+	{
+		// Face Kael <-> Warden Jin directly toward each other for clean shot/reverse-shot framing!
+		const FVector ToWarden = (LeadWardenActor->GetActorLocation() - PlayerActor->GetActorLocation()).GetSafeNormal2D();
+		if (!ToWarden.IsNearlyZero())
+		{
+			PlayerActor->SetActorRotation(ToWarden.Rotation());
+			LeadWardenActor->SetActorRotation((-ToWarden).Rotation());
+			bMovedActorsForStaging = true;
+		}
+	}
+	else if (CutsceneId == EAshboundCutsceneId::Act3_SanctumConfrontation && PlayerActor.IsValid() && BossActor.IsValid())
+	{
+		// Stage Kael just inside the Torii facing towering Sevarog!
+		const FVector ToBoss = (BossActor->GetActorLocation() - PlayerActor->GetActorLocation()).GetSafeNormal2D();
+		if (!ToBoss.IsNearlyZero())
+		{
+			PlayerActor->SetActorRotation(ToBoss.Rotation());
+			BossActor->SetActorRotation((-ToBoss).Rotation());
+			bMovedActorsForStaging = true;
+		}
+	}
+	else if (CutsceneId == EAshboundCutsceneId::Act2_ToriiThreshold && PlayerActor.IsValid() && BossActor.IsValid())
+	{
+		const FVector ToBoss = (BossActor->GetActorLocation() - PlayerActor->GetActorLocation()).GetSafeNormal2D();
+		if (!ToBoss.IsNearlyZero())
+		{
+			PlayerActor->SetActorRotation(ToBoss.Rotation());
+			BossActor->SetActorRotation((-ToBoss).Rotation());
+			bMovedActorsForStaging = true;
+		}
+	}
+
+	SetAllEnemiesCinematicPaused(true);
+
+	if (OwningPC->IsLocalPlayerController())
+	{
+		OwningPC->SetDialogueAudioDuck(true);
+		OwningPC->SetViewTargetWithBlend(CineCamera, 0.0f);
+	}
+	OwningPC->SetCinematicHUDHidden(true);
+
+	if (CineWidget)
+	{
+		CineWidget->SetSubtitleOnlyMode(false);
+		CineWidget->SetLetterboxTarget(1.0f);
+		CineWidget->SetShowSkipHint(true);
+		CineWidget->SetFadeAlpha(0.75f);
+	}
+	if (KeyFillLight)
+	{
+		KeyFillLight->SetVisibility(true);
+	}
+
+	// Bind Space / Escape once cleanly without wiping unrelated InputComponent bindings.
+	if (OwningPC.IsValid())
+	{
+		EnableInput(OwningPC.Get());
+		if (InputComponent && !bSkipBindingsInitialized)
+		{
+			FInputKeyBinding& SpaceBind = InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &AAshboundCinematicDirector::HandleSkipInput);
+			SpaceBind.bConsumeInput = true;
+			FInputKeyBinding& EscBind = InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AAshboundCinematicDirector::HandleSkipInput);
+			EscBind.bConsumeInput = true;
+			bSkipBindingsInitialized = true;
+		}
+	}
+
+	BeginShot(0);
+	return true;
+}
+
+void AAshboundCinematicDirector::HandleSkipInput()
+{
+	if (IsCutscenePlaying() && !bDebugFrozen)
+	{
+		SkipCutscene();
+	}
+}
+
+void AAshboundCinematicDirector::SkipCutscene()
+{
+	if (!IsCutscenePlaying())
+	{
+		return;
+	}
+	// If Act III was skipped mid-flare, ensure Boss armor morph resets cleanly for Phase I duel start.
+	if (ActiveCutscene == EAshboundCutsceneId::Act3_SanctumConfrontation && BossActor.IsValid())
+	{
+		BossActor->SetArmorMorphStage(0.0f, 0.0f);
+	}
+	FinishCutscene(true);
+}
+
+void AAshboundCinematicDirector::BeginShot(int32 Index)
+{
+	if (!ActiveShots.IsValidIndex(Index))
+	{
+		FinishCutscene(false);
+		return;
+	}
+	CurrentShotIdx = Index;
+	ShotElapsed = 0.0f;
+	bShotVOLaunched = false;
+
+	const FAshboundCineShot& Shot = ActiveShots[Index];
+	float AudioDur = Shot.MinDurationSec;
+	if (const FLipSyncClipData* Lip = LipSyncMap.Find(Shot.LineId))
+	{
+		AudioDur = FMath::Max(AudioDur, Lip->SpeechEndSec + 0.55f);
+	}
+	if (USoundBase* W = LoadDialogueWave(Shot.LineId))
+	{
+		AudioDur = FMath::Max(AudioDur, W->GetDuration() - 0.15f);
+	}
+	ShotTotalDuration = Shot.PreDelaySec + AudioDur + Shot.PostHoldSec;
+
+	if (ActiveVOComp)
+	{
+		// Soft J/L-cut fade so Sevarog's cathedral reverb lingers naturally into Kael's close-up!
+		ActiveVOComp->FadeOut(0.35f, 0.0f);
+		ActiveVOComp = nullptr;
+	}
+
+	// Put non-speaking face characters into subtle listening mode so they breathe & blink alive!
+	ClearAllFaceStates();
+	if (PlayerActor.IsValid())
+	{
+		if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(PlayerActor->GetMesh() ? PlayerActor->GetMesh()->GetAnimInstance() : nullptr))
+		{
+			AI->SetCutsceneListening(true, FRotator::ZeroRotator);
+		}
+	}
+	if (LeadWardenActor.IsValid())
+	{
+		if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(LeadWardenActor->GetMesh() ? LeadWardenActor->GetMesh()->GetAnimInstance() : nullptr))
+		{
+			AI->SetCutsceneListening(true, FRotator::ZeroRotator);
+		}
+	}
+
+	if (CineWidget)
+	{
+		CineWidget->SetSubtitle(Shot.SpeakerName, Shot.SubtitleText, Shot.bUseBossAccent);
+	}
+
+	UpdateShotCameraAndLighting(Shot, 0.0f);
+}
+
+void AAshboundCinematicDirector::TriggerSpeakerLipSync(const FAshboundCineShot& Shot)
+{
+	if (USoundBase* Wave = LoadDialogueWave(Shot.LineId))
+	{
+		ActiveVOComp = UGameplayStatics::SpawnSound2D(GetWorld(), Wave, GetVoiceVolume(), 1.0f, 0.0f, nullptr, false, true);
+		if (ActiveVOComp)
+		{
+			ActiveVOComp->bIsUISound = true;
+		}
+	}
+	if (const FLipSyncClipData* Lip = LipSyncMap.Find(Shot.LineId))
+	{
+		AActor* Speaker = GetRoleActor(Shot.SpeakerRole);
+		if (ACharacter* Char = Cast<ACharacter>(Speaker))
+		{
+			if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(Char->GetMesh() ? Char->GetMesh()->GetAnimInstance() : nullptr))
+			{
+				AI->PlayDialogueLipSync(Lip->Amp, Lip->Bright, Lip->SampleFPS, Lip->DurationSec, FRotator::ZeroRotator);
+			}
+		}
+	}
+}
+
+AActor* AAshboundCinematicDirector::GetRoleActor(ECineActorRole TargetRole) const
+{
+	switch (TargetRole)
+	{
+	case ECineActorRole::Player: return PlayerActor.Get();
+	case ECineActorRole::Warden: return LeadWardenActor.Get();
+	case ECineActorRole::Boss:   return BossActor.Get();
+	default: return nullptr;
+	}
+}
+
+FVector AAshboundCinematicDirector::GetActorBasisForward(ECineActorRole TargetRole) const
+{
+	if (const AActor* A = GetRoleActor(TargetRole))
+	{
+		const FVector Fwd = A->GetActorForwardVector().GetSafeNormal2D();
+		if (!Fwd.IsNearlyZero()) { return Fwd; }
+	}
+	return FVector(1.0f, 0.0f, 0.0f);
+}
+
+FVector AAshboundCinematicDirector::GetActorHeadWorldLocation(AActor* Actor, float FallbackZ) const
+{
+	if (!Actor)
+	{
+		return FVector(0.0f, 0.0f, FallbackZ);
+	}
+	if (const ACharacter* Char = Cast<ACharacter>(Actor))
+	{
+		if (const USkeletalMeshComponent* SM = Char->GetMesh())
+		{
+			if (SM->DoesSocketExist(TEXT("head")))
+			{
+				return SM->GetSocketLocation(TEXT("head"));
+			}
+		}
+	}
+	return Actor->GetActorLocation() + FVector(0.0f, 0.0f, FallbackZ * 0.45f);
+}
+
+void AAshboundCinematicDirector::UpdateShotCameraAndLighting(const FAshboundCineShot& Shot, float Alpha)
+{
+	if (!CineCamera)
+	{
+		return;
+	}
+	const float EaseA = FMath::InterpEaseInOut(0.0f, 1.0f, FMath::Clamp(Alpha, 0.0f, 1.0f), 1.85f);
+
+	FVector CamPos = FVector::ZeroVector;
+	FVector LookPos = FVector::ZeroVector;
+
+	if (Shot.bUseWorldAnchor)
+	{
+		CamPos = FMath::Lerp(Shot.WorldCamStart, Shot.WorldCamEnd, EaseA);
+		LookPos = FMath::Lerp(Shot.WorldLookStart, Shot.WorldLookEnd, EaseA);
+	}
+	else
+	{
+		AActor* Focus = GetRoleActor(Shot.FocusRole);
+		const FVector Fwd = GetActorBasisForward(Shot.FocusRole);
+		const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+		const float FallbackH = (Shot.FocusRole == ECineActorRole::Boss) ? 195.0f : 158.0f;
+		const FVector HeadPos = GetActorHeadWorldLocation(Focus, FallbackH);
+
+		const FVector LocalCam = FMath::Lerp(Shot.CamLocalStart, Shot.CamLocalEnd, EaseA);
+		const FVector LocalLook = FMath::Lerp(Shot.LookOffsetStart, Shot.LookOffsetEnd, EaseA);
+		CamPos = HeadPos + Fwd * LocalCam.X + Right * LocalCam.Y + FVector::UpVector * LocalCam.Z;
+		LookPos = HeadPos + Fwd * LocalLook.X + Right * LocalLook.Y + FVector::UpVector * LocalLook.Z;
+	}
+
+	// Subtle Steadicam handheld breathing drift so frames feel alive like real film photography!
+	const float T = GetWorld() ? GetWorld()->GetTimeSeconds() : ShotElapsed;
+	const FVector Drift = bDebugFrozen ? FVector::ZeroVector : FVector(
+		FMath::Sin(T * 1.15f) * 0.55f,
+		FMath::Cos(T * 0.87f) * 0.70f,
+		FMath::Sin(T * 1.48f) * 0.45f);
+	CamPos += Drift;
+
+	const FRotator LookRot = (LookPos - CamPos).Rotation();
+	CineCamera->SetActorLocationAndRotation(CamPos, LookRot);
+
+	if (UCineCameraComponent* CC = CineCamera->GetCineCameraComponent())
+	{
+		CC->CurrentFocalLength = FMath::Lerp(Shot.FocalLengthStart, Shot.FocalLengthEnd, EaseA);
+		CC->CurrentAperture = Shot.Aperture;
+		CC->FocusSettings.ManualFocusDistance = FMath::Max(25.0f, FVector::Dist(CamPos, LookPos));
+	}
+
+	// Sculpt active speaker's face with soft key/rim bounce light!
+	if (KeyFillLight)
+	{
+		AActor* LightTarget = GetRoleActor(Shot.SpeakerRole != ECineActorRole::None ? Shot.SpeakerRole : Shot.FocusRole);
+		if (LightTarget && Shot.FillLightIntensity > 1.0f)
+		{
+			const FVector Fwd = GetActorBasisForward(Shot.SpeakerRole != ECineActorRole::None ? Shot.SpeakerRole : Shot.FocusRole);
+			const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+			const FVector HeadPos = GetActorHeadWorldLocation(LightTarget, Shot.SpeakerRole == ECineActorRole::Boss ? 195.0f : 158.0f);
+			const FVector LightPos = HeadPos + Fwd * Shot.FillLocalOffset.X + Right * Shot.FillLocalOffset.Y + FVector::UpVector * Shot.FillLocalOffset.Z;
+			KeyFillLight->SetWorldLocation(LightPos);
+			KeyFillLight->SetLightColor(Shot.FillLightColor);
+			KeyFillLight->SetIntensity(Shot.FillLightIntensity);
+			KeyFillLight->SetVisibility(true);
+		}
+		else
+		{
+			KeyFillLight->SetVisibility(false);
+		}
+	}
+
+	// Sevarog armor-crown morph flare during Act III!
+	if (Shot.bDriveBossArmorMorph && BossActor.IsValid())
+	{
+		const float MorphW = FMath::Lerp(Shot.BossMorphStart, Shot.BossMorphEnd, EaseA);
+		BossActor->SetArmorMorphStage(MorphW, MorphW);
+	}
+}
+
+void AAshboundCinematicDirector::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	const float RealDt = FMath::Clamp(DeltaSeconds, 0.0f, 0.08f);
+	if (CineWidget)
+	{
+		CineWidget->TickAnimation(RealDt);
+	}
+
+	if (bFloatingSubActive)
+	{
+		FloatingSubTimer -= RealDt;
+		if (FloatingSubTimer <= 0.0f)
+		{
+			bFloatingSubActive = false;
+			if (CineWidget && !IsCutscenePlaying())
+			{
+				CineWidget->ClearSubtitle();
+			}
+		}
+	}
+
+	if (!IsCutscenePlaying() || bDebugFrozen)
+	{
+		return;
+	}
+
+	if (FadeInTimer > 0.0f)
+	{
+		FadeInTimer = FMath::Max(0.0f, FadeInTimer - RealDt);
+		if (CineWidget)
+		{
+			CineWidget->SetFadeAlpha((FadeInTimer / 0.35f) * 0.75f);
+		}
+	}
+
+	if (!ActiveShots.IsValidIndex(CurrentShotIdx))
+	{
+		FinishCutscene(false);
+		return;
+	}
+
+	const FAshboundCineShot& Shot = ActiveShots[CurrentShotIdx];
+	ShotElapsed += RealDt;
+
+	if (!bShotVOLaunched && ShotElapsed >= Shot.PreDelaySec)
+	{
+		bShotVOLaunched = true;
+		TriggerSpeakerLipSync(Shot);
+	}
+
+	const float NormA = (ShotTotalDuration > 0.05f) ? FMath::Clamp(ShotElapsed / ShotTotalDuration, 0.0f, 1.0f) : 1.0f;
+	UpdateShotCameraAndLighting(Shot, NormA);
+
+	if (ShotElapsed >= ShotTotalDuration)
+	{
+		if (CurrentShotIdx + 1 < ActiveShots.Num())
+		{
+			BeginShot(CurrentShotIdx + 1);
+		}
+		else
+		{
+			FinishCutscene(false);
+		}
+	}
+}
+
+void AAshboundCinematicDirector::FinishCutscene(bool bWasSkipped)
+{
+	const EAshboundCutsceneId FinishedId = ActiveCutscene;
+	ActiveCutscene = EAshboundCutsceneId::None;
+	bDebugFrozen = false;
+
+	if (ActiveVOComp)
+	{
+		ActiveVOComp->Stop();
+		ActiveVOComp->DestroyComponent();
+		ActiveVOComp = nullptr;
+	}
+	ClearAllFaceStates();
+
+	if (KeyFillLight)
+	{
+		KeyFillLight->SetVisibility(false);
+	}
+	if (CineWidget)
+	{
+		CineWidget->ClearSubtitle();
+		CineWidget->SetShowSkipHint(false);
+		CineWidget->SetLetterboxTarget(0.0f);
+		CineWidget->SetFadeAlpha(0.0f);
+	}
+
+	DisableInput(OwningPC.Get());
+	if (OwningPC.IsValid())
+	{
+		OwningPC->SetDialogueAudioDuck(false);
+		OwningPC->SetCinematicHUDHidden(false);
+		if (PlayerActor.IsValid())
+		{
+			OwningPC->SetViewTargetWithBlend(PlayerActor.Get(), bWasSkipped ? 0.25f : 0.55f, VTBlend_Cubic);
+		}
+	}
+	if (PlayerActor.IsValid())
+	{
+		PlayerActor->SetInventoryOpen(bPreCutscenePlayerInvBlock);
+	}
+	SetAllEnemiesCinematicPaused(false);
+
+	// Restore NPC rotations cleanly; intentionally keep Kael facing the opponent in Act I/III for immediate duel sightlines.
+	if (bMovedActorsForStaging)
+	{
+		if (LeadWardenActor.IsValid())
+		{
+			LeadWardenActor->SetActorRotation(SavedWardenRot);
+		}
+		if (BossActor.IsValid())
+		{
+			BossActor->SetActorRotation(SavedBossRot);
+		}
+		if (FinishedId == EAshboundCutsceneId::Act2_ToriiThreshold && PlayerActor.IsValid())
+		{
+			PlayerActor->SetActorRotation(SavedPlayerRot);
+		}
+	}
+	bMovedActorsForStaging = false;
+
+	UE_LOG(LogTemp, Display, TEXT("[Cinematic] Finished cutscene %d (skipped=%d)"), static_cast<int32>(FinishedId), bWasSkipped ? 1 : 0);
+	OnCutsceneFinished.Broadcast(FinishedId);
+}
+
+void AAshboundCinematicDirector::PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent)
+{
+	if (IsCutscenePlaying() || !GetWorld())
+	{
+		return;
+	}
+	EnsureWidgetsAndCamera();
+	if (USoundBase* Wave = LoadDialogueWave(LineId))
+	{
+		UGameplayStatics::PlaySound2D(GetWorld(), Wave, GetVoiceVolume() * 0.92f, 1.0f);
+	}
+	float Dur = 3.8f;
+	if (const FLipSyncClipData* Lip = LipSyncMap.Find(LineId))
+	{
+		Dur = FMath::Max(Lip->SpeechEndSec + 0.85f, 2.8f);
+	}
+	if (CineWidget)
+	{
+		CineWidget->SetSubtitleOnlyMode(true);
+		CineWidget->SetSubtitle(SpeakerName, SubtitleText, bIsBossAccent);
+	}
+	FloatingSubTimer = Dur;
+	bFloatingSubActive = true;
+}
+
+void AAshboundCinematicDirector::SetAllEnemiesCinematicPaused(bool bPaused)
+{
+	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+	{
+		TArray<AAshboundEnemy*> Enemies;
+		Reg->GetRegisteredEnemies(Enemies);
+		for (AAshboundEnemy* E : Enemies)
+		{
+			if (!IsValid(E)) { continue; }
+			if (UCombatAIComponent* AI = E->GetCombatAIComponent())
+			{
+				AI->SetCinematicPaused(bPaused);
+			}
+			if (bPaused)
+			{
+				if (AAIController* AIC = Cast<AAIController>(E->GetController()))
+				{
+					AIC->StopMovement();
+				}
+				if (UCharacterMovementComponent* CMC = E->GetCharacterMovement())
+				{
+					CMC->StopMovementImmediately();
+				}
+			}
+		}
+	}
+}
+
+void AAshboundCinematicDirector::ClearAllFaceStates()
+{
+	if (PlayerActor.IsValid())
+	{
+		if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(PlayerActor->GetMesh() ? PlayerActor->GetMesh()->GetAnimInstance() : nullptr))
+		{
+			AI->StopDialogueLipSync();
+			AI->SetCutsceneListening(false);
+		}
+	}
+	if (LeadWardenActor.IsValid())
+	{
+		if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(LeadWardenActor->GetMesh() ? LeadWardenActor->GetMesh()->GetAnimInstance() : nullptr))
+		{
+			AI->StopDialogueLipSync();
+			AI->SetCutsceneListening(false);
+		}
+	}
+}
+
+void AAshboundCinematicDirector::DebugFreezeShot(EAshboundCutsceneId CutsceneId, int32 ShotIndex, float NormalizedTime, float ForcedJawOpen)
+{
+	if (IsCutscenePlaying() && !bDebugFrozen)
+	{
+		FinishCutscene(true);
+	}
+	EnsureWidgetsAndCamera();
+	ResolveCastActors();
+	BuildShotsForCutscene(CutsceneId, ActiveShots);
+	if (!ActiveShots.IsValidIndex(ShotIndex) || !CineCamera)
+	{
+		return;
+	}
+	if (!bMovedActorsForStaging)
+	{
+		if (PlayerActor.IsValid())
+		{
+			SavedPlayerRot = PlayerActor->GetActorRotation();
+			bPreCutscenePlayerInvBlock = PlayerActor->IsInventoryOpen();
+			PlayerActor->SetInventoryOpen(true);
+		}
+		if (LeadWardenActor.IsValid()) { SavedWardenRot = LeadWardenActor->GetActorRotation(); }
+		if (BossActor.IsValid()) { SavedBossRot = BossActor->GetActorRotation(); }
+		bMovedActorsForStaging = true;
+	}
+	ActiveCutscene = CutsceneId;
+	bDebugFrozen = true;
+	CurrentShotIdx = ShotIndex;
+	SetAllEnemiesCinematicPaused(true);
+
+	const float ClampedT = FMath::Clamp(NormalizedTime, 0.0f, 1.0f);
+	if (CutsceneId == EAshboundCutsceneId::Act1_CourtyardOath && PlayerActor.IsValid() && LeadWardenActor.IsValid())
+	{
+		const FVector ToW = (LeadWardenActor->GetActorLocation() - PlayerActor->GetActorLocation()).GetSafeNormal2D();
+		if (!ToW.IsNearlyZero())
+		{
+			PlayerActor->SetActorRotation(ToW.Rotation());
+			LeadWardenActor->SetActorRotation((-ToW).Rotation());
+		}
+	}
+	else if (BossActor.IsValid() && PlayerActor.IsValid())
+	{
+		const FVector ToB = (BossActor->GetActorLocation() - PlayerActor->GetActorLocation()).GetSafeNormal2D();
+		if (!ToB.IsNearlyZero())
+		{
+			PlayerActor->SetActorRotation(ToB.Rotation());
+			BossActor->SetActorRotation((-ToB).Rotation());
+		}
+	}
+
+	const FAshboundCineShot& Shot = ActiveShots[ShotIndex];
+	if (ForcedJawOpen >= 0.0f)
+	{
+		if (ACharacter* Spk = Cast<ACharacter>(GetRoleActor(Shot.SpeakerRole)))
+		{
+			if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(Spk->GetMesh() ? Spk->GetMesh()->GetAnimInstance() : nullptr))
+			{
+				AI->SetManualFacePreview(true, FMath::Clamp(ForcedJawOpen, 0.0f, 1.0f), 0.35f, 0.0f);
+			}
+		}
+	}
+
+	if (OwningPC.IsValid())
+	{
+		OwningPC->SetCinematicHUDHidden(true);
+		OwningPC->SetViewTargetWithBlend(CineCamera, 0.0f);
+	}
+	if (CineWidget)
+	{
+		CineWidget->SetSubtitleOnlyMode(false);
+		CineWidget->SetFadeAlpha(0.0f);
+		CineWidget->SetLetterboxTarget(1.0f);
+		CineWidget->TickAnimation(1.0f);
+		CineWidget->SetShowSkipHint(true);
+		CineWidget->SetSubtitle(Shot.SpeakerName, Shot.SubtitleText, Shot.bUseBossAccent);
+		CineWidget->TickAnimation(1.0f);
+	}
+	UpdateShotCameraAndLighting(Shot, ClampedT);
+}

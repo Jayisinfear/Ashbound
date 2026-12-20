@@ -28,6 +28,10 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Boss|Events")
 	FOnBossPhaseChanged OnBossPhaseChanged;
 
+	/** Drives Sevarog's built-in armor-crown morph targets (0..1) for cutscenes and Phase II escalation. */
+	UFUNCTION(BlueprintCallable, Category = "Boss")
+	void SetArmorMorphStage(float Stage2Weight, float Stage3Weight);
+
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<class UNiagaraComponent> Phase2AuraComp;

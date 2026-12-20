@@ -16,6 +16,7 @@ class UAshboundMenuWidget;
 class ASculptorsIdol;
 class UAudioComponent;
 class UAshboundSaveGame;
+enum class EAshboundCutsceneId : uint8;
 
 UCLASS(abstract)
 class AAshboundPlayerController : public APlayerController
@@ -49,6 +50,33 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Audio")
 	void StopBossMusic();
+
+	UFUNCTION(BlueprintCallable, Category = "Audio")
+	void SetDialogueAudioDuck(bool bDuck);
+
+	UFUNCTION(BlueprintPure, Category = "Audio")
+	float GetDialogueMasterGain() const { return MasterVolume; }
+
+	UFUNCTION(BlueprintCallable, Category = "Cinematic")
+	void SetCinematicHUDHidden(bool bHideHUD);
+
+	UFUNCTION(BlueprintCallable, Category = "Cinematic")
+	bool TryPlayBossIntroCutscene(AActor* LinkedBoss);
+
+	UFUNCTION(BlueprintCallable, Category = "Cinematic")
+	void PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent = true);
+
+	UFUNCTION(BlueprintPure, Category = "Cinematic")
+	bool IsCutscenePlaying() const;
+
+	UFUNCTION(Exec)
+	void PlayCutscene(int32 ActNum);
+
+	UFUNCTION(Exec)
+	void FreezeCutsceneShot(int32 ActNum, int32 ShotIdx, float NormT = 0.45f, float JawOpen = -1.0f);
+
+	UFUNCTION(Exec)
+	void SkipActiveCutscene();
 
 	UFUNCTION(BlueprintCallable, Category = "Save")
 	void SavePlayerProgress();
@@ -108,12 +136,18 @@ protected:
 	UPROPERTY(EditAnywhere, Config, Category = "Input|Touch Controls")
 	bool bForceTouchControls = false;
 
+	UPROPERTY(Transient)
+	TObjectPtr<class AAshboundCinematicDirector> CinematicDirector;
+
 	bool bInventoryVisible = false;
 	bool bMenuVisible = false;
 	bool bBossMusicActive = false;
 	bool bBossDefeatedSaved = false;
 	bool bSaveLoaded = false;
 	bool bSuppressSave = false;
+	bool bAct1PendingAfterTitle = true;
+	bool bAct2Scheduled = false;
+	TWeakObjectPtr<AActor> PendingBossAfterAct3;
 	EPlayerWeaponType LoadedWeapon = EPlayerWeaponType::Sword;
 	EPlayerArmorType LoadedArmor = EPlayerArmorType::KnightPlate;
 	int32 LoadedAshRunes = 0;
@@ -125,9 +159,12 @@ protected:
 	float SFXVolume = 1.0f;
 	float AmbienceVolume = 0.70f;
 	float MusicVolume = 0.65f;
+	float DialogueDuckScale = 1.0f;
 	int32 GraphicsPreset = 1;
 
 	FTimerHandle CrowAmbTimerHandle;
+	FTimerHandle Act2RevealTimerHandle;
+	FTimerHandle CourtyardWatchTimerHandle;
 
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -140,6 +177,10 @@ private:
 	void LoadPlayerSave();
 	void StartAmbientAudio();
 	void PlayRandomCrowCall();
+	void EnsureCinematicDirector();
+	void CheckCourtyardCleared();
+	void TriggerAct2Cutscene();
+	void HandleCutsceneFinished(EAshboundCutsceneId FinishedId);
 	void PlayUIToggleSound(bool bOpening);
 	void HandleEscapePressed();
 	void HandleMenuRestAtGrace();

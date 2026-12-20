@@ -15,6 +15,7 @@
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/PointLight.h"
+#include "AshboundPlayerController.h"
 #include "Kismet/GameplayStatics.h"
 
 AAshboundBossCharacter::AAshboundBossCharacter()
@@ -59,8 +60,15 @@ void AAshboundBossCharacter::BeginPlay()
 
 	if (GetMesh())
 	{
-		// Hide Sevarog's unsimulated back/arm cloth tendril chains whose baked bones flare straight out as spiky black triangles.
-		for (const TCHAR* ClothBone : { TEXT("spine_cloth_bk_l_01"), TEXT("spine_cloth_bk_r_01"), TEXT("upperarm_cloth_l_01"), TEXT("upperarm_cloth_r_01") })
+		// Hide ALL unsimulated stiff cloth tendril chains on Sevarog so zero black spikes flare across the frame.
+		for (const TCHAR* ClothBone : {
+			TEXT("spine_cloth_bk_l_01"), TEXT("spine_cloth_bk_r_01"),
+			TEXT("spine_cloth_fr_l_01"), TEXT("spine_cloth_fr_r_01"),
+			TEXT("spine_cloth_l_01"), TEXT("spine_cloth_r_01"),
+			TEXT("upperarm_cloth_l_01"), TEXT("upperarm_cloth_r_01"),
+			TEXT("lowerarm_cloth_fr_l_01"), TEXT("lowerarm_cloth_fr_r_01"),
+			TEXT("head_cloth_big_l_01"), TEXT("head_cloth_big_r_01"),
+			TEXT("head_cloth_small_l_01"), TEXT("head_cloth_small_r_01") })
 		{
 			GetMesh()->HideBoneByName(ClothBone, PBO_None);
 		}
@@ -200,6 +208,13 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 			}
 		}
 	}
+	if (GetWorld())
+	{
+		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+		{
+			PC->PlayFloatingVoiceBeat(TEXT("DLG_Death_Sev_ForNow"), BossDisplayName, FText::FromString(TEXT("For now...")), true);
+		}
+	}
 }
 
 void AAshboundBossCharacter::Tick(float DeltaSeconds)
@@ -286,6 +301,7 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 	BossDeathElapsed = 0.0f;
 	bPhase2AtmosphereActive = false;
 	Phase2AtmosphereBlend = 0.0f;
+	SetArmorMorphStage(0.0f, 0.0f);
 	if (bCapturedArenaAtmosphere)
 	{
 		ApplyArenaAtmosphereBlend(0.0f);
@@ -310,6 +326,16 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 	OnBossPhaseChanged.Broadcast(1);
 }
 
+void AAshboundBossCharacter::SetArmorMorphStage(float Stage2Weight, float Stage3Weight)
+{
+	if (USkeletalMeshComponent* SkelMesh = GetMesh())
+	{
+		SkelMesh->SetMorphTarget(TEXT("geo_stage_2_Morph"), FMath::Clamp(Stage2Weight, 0.0f, 1.0f));
+		SkelMesh->SetMorphTarget(TEXT("geo_stage_2_spine_Morph"), FMath::Clamp(Stage2Weight, 0.0f, 1.0f));
+		SkelMesh->SetMorphTarget(TEXT("geo_stage_3_Morph"), FMath::Clamp(Stage3Weight, 0.0f, 1.0f));
+	}
+}
+
 void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, int32 MaxNodes)
 {
 	if (MaxNodes >= 2 && RemainingNodes <= 1 && CombatAIComp && CombatAIComp->GetCurrentPhase() < 2)
@@ -319,6 +345,7 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 		CombatAIComp->QueuePhase2TransitionOpener();
 		CaptureArenaAtmosphere();
 		bPhase2AtmosphereActive = true;
+		SetArmorMorphStage(1.0f, 1.0f);
 		// Phase 2 dramatic visual & audio escalation: Niagara emerald-ash aura + moonlight shift + burst + roar!
 		if (CombatStateComp && CombatStateComp->FeedbackData && GetMesh())
 		{
@@ -365,6 +392,13 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 						: TSubclassOf<UCameraShakeBase>(UAshboundHammerSlamCameraShake::StaticClass());
 					PC->ClientStartCameraShake(Shake, 1.65f);
 				}
+			}
+		}
+		if (GetWorld())
+		{
+			if (AAshboundPlayerController* APC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+			{
+				APC->PlayFloatingVoiceBeat(TEXT("DLG_P2_Sev_DoNotDie"), BossDisplayName, FText::FromString(TEXT("I do not die.")), true);
 			}
 		}
 		OnBossPhaseChanged.Broadcast(2);

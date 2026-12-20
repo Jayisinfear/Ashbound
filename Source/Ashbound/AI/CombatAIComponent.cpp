@@ -9,6 +9,7 @@
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PawnMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
@@ -56,7 +57,7 @@ void UCombatAIComponent::BeginPlay()
 
 void UCombatAIComponent::HandleOwnHitResolved(EResolveHitOutcome Outcome, AActor* Attacker, FVector HitLocation)
 {
-	if (!CombatStateComp || !PostureComp || !PostureComp->IsAlive())
+	if (bCinematicPaused || !CombatStateComp || !PostureComp || !PostureComp->IsAlive())
 	{
 		return;
 	}
@@ -197,7 +198,7 @@ void UCombatAIComponent::AcquireTarget()
 
 void UCombatAIComponent::OnIncomingDanger(AActor* DangerSource, EPerilousType PerilousType)
 {
-	if (!CombatStateComp || !PostureComp || !PostureComp->IsAlive() || !GetOwner())
+	if (bCinematicPaused || !CombatStateComp || !PostureComp || !PostureComp->IsAlive() || !GetOwner())
 	{
 		return;
 	}
@@ -244,11 +245,41 @@ void UCombatAIComponent::OnIncomingDanger(AActor* DangerSource, EPerilousType Pe
 	}
 }
 
+void UCombatAIComponent::SetCinematicPaused(bool bPaused)
+{
+	if (bCinematicPaused == bPaused)
+	{
+		return;
+	}
+	bCinematicPaused = bPaused;
+	if (bPaused)
+	{
+		bPendingCounterRiposte = false;
+		AIGuardReleaseTime = 0.0;
+		if (CombatStateComp)
+		{
+			CombatStateComp->StopGuard();
+			CombatStateComp->InterruptCurrentAction();
+		}
+		if (APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+		{
+			if (AAIController* AIC = Cast<AAIController>(OwnerPawn->GetController()))
+			{
+				AIC->StopMovement();
+			}
+			if (UPawnMovementComponent* Movement = OwnerPawn->GetMovementComponent())
+			{
+				Movement->StopMovementImmediately();
+			}
+		}
+	}
+}
+
 void UCombatAIComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	if (!CombatStateComp || !PostureComp || !PostureComp->IsAlive() || !GetOwner())
+	if (bCinematicPaused || !CombatStateComp || !PostureComp || !PostureComp->IsAlive() || !GetOwner())
 	{
 		return;
 	}

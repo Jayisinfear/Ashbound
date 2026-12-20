@@ -21,6 +21,10 @@
 #include "UI/AshboundHUDWidget.h"
 #include "UI/AshboundInventoryWidget.h"
 #include "UI/AshboundMenuWidget.h"
+#include "Cinematic/AshboundCinematicDirector.h"
+#include "AI/AshboundEnemy.h"
+#include "AI/CombatAIComponent.h"
+#include "Combat/PostureComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Ashbound.h"
@@ -68,8 +72,14 @@ void AAshboundPlayerController::BeginPlay()
 			ActiveMenuWidget->AddToViewport(30);
 			ActiveMenuWidget->SetVisibility(ESlateVisibility::Visible);
 			bMenuVisible = true;
+			bAct1PendingAfterTitle = true;
 			UpdatePlayerInputBlock();
 			ApplyUIMode(ActiveMenuWidget, true);
+		}
+		EnsureCinematicDirector();
+		if (GetWorld())
+		{
+			GetWorld()->GetTimerManager().SetTimer(CourtyardWatchTimerHandle, this, &AAshboundPlayerController::CheckCourtyardCleared, 0.65f, true, 1.5f);
 		}
 	}
 
@@ -92,6 +102,14 @@ void AAshboundPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason
 	if (GetWorld())
 	{
 		GetWorld()->GetTimerManager().ClearTimer(CrowAmbTimerHandle);
+		GetWorld()->GetTimerManager().ClearTimer(Act2RevealTimerHandle);
+		GetWorld()->GetTimerManager().ClearTimer(CourtyardWatchTimerHandle);
+	}
+	if (IsValid(CinematicDirector))
+	{
+		CinematicDirector->OnCutsceneFinished.RemoveAll(this);
+		CinematicDirector->Destroy();
+		CinematicDirector = nullptr;
 	}
 	if (AmbWindComp) { AmbWindComp->Stop(); AmbWindComp->DestroyComponent(); AmbWindComp = nullptr; }
 	if (BossMusicBaseComp) { BossMusicBaseComp->Stop(); BossMusicBaseComp->DestroyComponent(); BossMusicBaseComp = nullptr; }
@@ -254,6 +272,12 @@ void AAshboundPlayerController::RematchBoss()
 			}
 		}
 	}
+	bAct2Scheduled = false;
+	bAct1PendingAfterTitle = true;
+	if (CinematicDirector)
+	{
+		CinematicDirector->ResetStoryFlags();
+	}
 	StopBossMusic();
 	SavePlayerProgress();
 	CloseMenu();
@@ -288,6 +312,12 @@ void AAshboundPlayerController::StartNewGame()
 	{
 		ActiveMenuWidget->SetBossDefeatedFlag(false);
 	}
+	bAct2Scheduled = false;
+	bAct1PendingAfterTitle = true;
+	if (CinematicDirector)
+	{
+		CinematicDirector->ResetStoryFlags();
+	}
 	StopBossMusic();
 	SavePlayerProgress();
 	CloseMenu();
@@ -309,17 +339,229 @@ void AAshboundPlayerController::ApplyAudioSettings(float InMaster, float InSFX, 
 	}
 	if (AmbWindComp)
 	{
-		AmbWindComp->SetVolumeMultiplier(0.34f * MasterVolume * AmbienceVolume);
+		AmbWindComp->SetVolumeMultiplier(0.48f * DialogueDuckScale * MasterVolume * AmbienceVolume);
 	}
 	if (BossMusicBaseComp)
 	{
-		BossMusicBaseComp->SetVolumeMultiplier(0.34f * MasterVolume * MusicVolume);
+		BossMusicBaseComp->SetVolumeMultiplier(0.34f * DialogueDuckScale * MasterVolume * MusicVolume);
 	}
 	if (BossMusicPercComp)
 	{
-		BossMusicPercComp->SetVolumeMultiplier(0.30f * MasterVolume * MusicVolume);
+		BossMusicPercComp->SetVolumeMultiplier(0.30f * DialogueDuckScale * MasterVolume * MusicVolume);
 	}
 	SavePlayerProgress();
+}
+
+void AAshboundPlayerController::SetDialogueAudioDuck(bool bDuck)
+{
+	DialogueDuckScale = bDuck ? 0.30f : 1.0f;
+	if (AmbWindComp)
+	{
+		AmbWindComp->AdjustVolume(0.45f, 0.48f * DialogueDuckScale * MasterVolume * AmbienceVolume);
+	}
+	if (BossMusicBaseComp)
+	{
+		BossMusicBaseComp->AdjustVolume(0.45f, 0.34f * DialogueDuckScale * MasterVolume * MusicVolume);
+	}
+	if (BossMusicPercComp)
+	{
+		BossMusicPercComp->AdjustVolume(0.45f, 0.30f * DialogueDuckScale * MasterVolume * MusicVolume);
+	}
+}
+
+void AAshboundPlayerController::EnsureCinematicDirector()
+{
+	if (IsValid(CinematicDirector) || !GetWorld() || !IsLocalPlayerController())
+	{
+		return;
+	}
+	FActorSpawnParameters SP;
+	SP.Owner = this;
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	CinematicDirector = GetWorld()->SpawnActor<AAshboundCinematicDirector>(AAshboundCinematicDirector::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SP);
+	if (CinematicDirector)
+	{
+		CinematicDirector->OnCutsceneFinished.AddUObject(this, &AAshboundPlayerController::HandleCutsceneFinished);
+	}
+}
+
+void AAshboundPlayerController::SetCinematicHUDHidden(bool bHideHUD)
+{
+	if (ActiveHUDWidget)
+	{
+		ActiveHUDWidget->SetCinematicMode(bHideHUD);
+	}
+}
+
+bool AAshboundPlayerController::IsCutscenePlaying() const
+{
+	return IsValid(CinematicDirector) && CinematicDirector->IsCutscenePlaying();
+}
+
+bool AAshboundPlayerController::TryPlayBossIntroCutscene(AActor* LinkedBoss)
+{
+	EnsureCinematicDirector();
+	if (!IsValid(CinematicDirector) || !LinkedBoss)
+	{
+		return false;
+	}
+	if (CinematicDirector->HasPlayedCutscene(EAshboundCutsceneId::Act3_SanctumConfrontation))
+	{
+		return false;
+	}
+	PendingBossAfterAct3 = LinkedBoss;
+	if (CinematicDirector->PlayCutscene(EAshboundCutsceneId::Act3_SanctumConfrontation, false))
+	{
+		return true;
+	}
+	PendingBossAfterAct3.Reset();
+	return false;
+}
+
+void AAshboundPlayerController::PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent)
+{
+	EnsureCinematicDirector();
+	if (IsValid(CinematicDirector))
+	{
+		CinematicDirector->PlayFloatingVoiceBeat(LineId, SpeakerName, SubtitleText, bIsBossAccent);
+	}
+}
+
+void AAshboundPlayerController::HandleCutsceneFinished(EAshboundCutsceneId FinishedId)
+{
+	if (FinishedId == EAshboundCutsceneId::Act3_SanctumConfrontation)
+	{
+		const UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this);
+		const ABossArenaGate* Gate = Reg ? Reg->GetArenaGate() : nullptr;
+		if (Gate && Gate->IsEncounterActive())
+		{
+			if (AAshboundBossCharacter* Boss = Cast<AAshboundBossCharacter>(PendingBossAfterAct3.Get()))
+			{
+				const UPostureComponent* BP = Boss->GetPostureComponent();
+				if (BP && BP->IsAlive())
+				{
+					if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
+					{
+						if (UCombatAIComponent* BossAI = Boss->GetCombatAIComponent())
+						{
+							BossAI->ActivateEncounter(PlayerChar);
+						}
+					}
+					StartBossMusic();
+				}
+			}
+		}
+		PendingBossAfterAct3.Reset();
+	}
+}
+
+void AAshboundPlayerController::CheckCourtyardCleared()
+{
+	if (bAct2Scheduled || bMenuVisible || IsCutscenePlaying() || bBossDefeatedSaved || !GetWorld())
+	{
+		return;
+	}
+	EnsureCinematicDirector();
+	if (!IsValid(CinematicDirector) || CinematicDirector->HasPlayedCutscene(EAshboundCutsceneId::Act2_ToriiThreshold))
+	{
+		return;
+	}
+	UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this);
+	if (!Reg) { return; }
+	TArray<AAshboundEnemy*> Enemies;
+	Reg->GetRegisteredEnemies(Enemies);
+	int32 CourtyardFound = 0;
+	int32 CourtyardAlive = 0;
+	bool bBossAlive = false;
+	for (AAshboundEnemy* E : Enemies)
+	{
+		if (!IsValid(E)) { continue; }
+		const UPostureComponent* P = E->GetPostureComponent();
+		if (!P) { continue; }
+		if (Cast<AAshboundBossCharacter>(E))
+		{
+			if (P->IsAlive()) { bBossAlive = true; }
+		}
+		else
+		{
+			++CourtyardFound;
+			if (P->IsAlive()) { ++CourtyardAlive; }
+		}
+	}
+	if (const AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()); !PlayerChar || PlayerChar->GetActorLocation().X > 80.0f)
+	{
+		return;
+	}
+	if (CourtyardFound > 0 && CourtyardAlive == 0 && bBossAlive)
+	{
+		bAct2Scheduled = true;
+		GetWorld()->GetTimerManager().SetTimer(Act2RevealTimerHandle, this, &AAshboundPlayerController::TriggerAct2Cutscene, 1.15f, false);
+	}
+}
+
+void AAshboundPlayerController::TriggerAct2Cutscene()
+{
+	if (bMenuVisible || IsCutscenePlaying())
+	{
+		bAct2Scheduled = false;
+		return;
+	}
+	if (const AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
+	{
+		if (const UPostureComponent* P = PlayerChar->GetPostureComponent(); P && !P->IsAlive())
+		{
+			bAct2Scheduled = false;
+			return;
+		}
+		// Only trigger the Torii reveal while still west of the fog gate!
+		if (PlayerChar->GetActorLocation().X > 80.0f)
+		{
+			bAct2Scheduled = false;
+			return;
+		}
+	}
+	EnsureCinematicDirector();
+	if (IsValid(CinematicDirector))
+	{
+		CinematicDirector->PlayCutscene(EAshboundCutsceneId::Act2_ToriiThreshold, false);
+	}
+}
+
+void AAshboundPlayerController::PlayCutscene(int32 ActNum)
+{
+	if (bMenuVisible) { CloseMenu(); }
+	EnsureCinematicDirector();
+	if (!IsValid(CinematicDirector)) { return; }
+	EAshboundCutsceneId Id = EAshboundCutsceneId::Act1_CourtyardOath;
+	if (ActNum == 2) { Id = EAshboundCutsceneId::Act2_ToriiThreshold; }
+	else if (ActNum == 3) { Id = EAshboundCutsceneId::Act3_SanctumConfrontation; }
+	CinematicDirector->PlayCutscene(Id, true);
+}
+
+void AAshboundPlayerController::FreezeCutsceneShot(int32 ActNum, int32 ShotIdx, float NormT, float JawOpen)
+{
+	if (bMenuVisible)
+	{
+		bMenuVisible = false;
+		bAct1PendingAfterTitle = false;
+		SetPause(false);
+		if (ActiveMenuWidget) { ActiveMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
+		ApplyUIMode(nullptr, false);
+	}
+	EnsureCinematicDirector();
+	if (!IsValid(CinematicDirector)) { return; }
+	EAshboundCutsceneId Id = EAshboundCutsceneId::Act1_CourtyardOath;
+	if (ActNum == 2) { Id = EAshboundCutsceneId::Act2_ToriiThreshold; }
+	else if (ActNum == 3) { Id = EAshboundCutsceneId::Act3_SanctumConfrontation; }
+	CinematicDirector->DebugFreezeShot(Id, ShotIdx, NormT, JawOpen);
+}
+
+void AAshboundPlayerController::SkipActiveCutscene()
+{
+	if (IsValid(CinematicDirector))
+	{
+		CinematicDirector->SkipCutscene();
+	}
 }
 
 void AAshboundPlayerController::ApplyGraphicsPreset(int32 PresetIndex)
@@ -355,8 +597,8 @@ void AAshboundPlayerController::StartAmbientAudio()
 	}
 	if (FB->AmbWindLoopSFX && !AmbWindComp)
 	{
-		AmbWindComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbWindLoopSFX, 0.34f * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, false, false);
-		if (AmbWindComp) { AmbWindComp->bIsUISound = true; AmbWindComp->FadeIn(1.2f, 0.34f * MasterVolume * AmbienceVolume); }
+		AmbWindComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->AmbWindLoopSFX, 0.48f * DialogueDuckScale * MasterVolume * AmbienceVolume, 1.0f, 0.0f, nullptr, false, false);
+		if (AmbWindComp) { AmbWindComp->bIsUISound = true; AmbWindComp->FadeIn(1.2f, 0.48f * DialogueDuckScale * MasterVolume * AmbienceVolume); }
 	}
 	if (FB->AmbCrowsSFX && !GetWorld()->GetTimerManager().IsTimerActive(CrowAmbTimerHandle))
 	{
@@ -586,6 +828,7 @@ void AAshboundPlayerController::CloseMenu()
 	{
 		return;
 	}
+	const bool bWasTitle = ActiveMenuWidget && ActiveMenuWidget->GetCurrentMode() == EAshboundMenuMode::Title;
 	bMenuVisible = false;
 	SetPause(false);
 	if (ActiveMenuWidget)
@@ -598,6 +841,15 @@ void AAshboundPlayerController::CloseMenu()
 		ApplyUIMode(nullptr, false);
 	}
 	PlayUIToggleSound(false);
+	if (bWasTitle && bAct1PendingAfterTitle)
+	{
+		bAct1PendingAfterTitle = false;
+		EnsureCinematicDirector();
+		if (IsValid(CinematicDirector))
+		{
+			CinematicDirector->PlayCutscene(EAshboundCutsceneId::Act1_CourtyardOath, false);
+		}
+	}
 }
 
 void AAshboundPlayerController::HandleMenuRestAtGrace()
@@ -609,6 +861,12 @@ void AAshboundPlayerController::HandleMenuRestAtGrace()
 		return;
 	}
 	Idol->RestAtIdol(PlayerChar);
+	bAct2Scheduled = false;
+	bAct1PendingAfterTitle = true;
+	if (CinematicDirector)
+	{
+		CinematicDirector->ResetStoryFlags();
+	}
 	StopBossMusic();
 	SavePlayerProgress();
 	CloseMenu();
@@ -653,6 +911,11 @@ void AAshboundPlayerController::OnUnPossess()
 
 void AAshboundPlayerController::HandleEscapePressed()
 {
+	if (IsCutscenePlaying())
+	{
+		SkipActiveCutscene();
+		return;
+	}
 	if (bInventoryVisible)
 	{
 		CloseInventory();

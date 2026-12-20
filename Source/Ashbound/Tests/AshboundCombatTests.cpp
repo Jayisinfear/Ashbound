@@ -26,8 +26,13 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "InputMappingContext.h"
+#include "Cinematic/AshboundCinematicDirector.h"
+#include "Sound/SoundBase.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAshboundResolveHitTest,
@@ -615,6 +620,52 @@ bool FAshboundUpgradesIntegrityTest::RunTest(const FString& Parameters)
 		TestNotNull(TEXT("FootstepStoneSFX wired"), FB->FootstepStoneSFX.Get());
 		TestNotNull(TEXT("WallClankSFX wired"), FB->WallClankSFX.Get());
 		TestNotNull(TEXT("BossFeintGlintSFX wired"), FB->BossFeintGlintSFX.Get());
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAshboundCutsceneIntegrityTest,
+	"Ashbound.Combat.CutsceneIntegrity",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAshboundCutsceneIntegrityTest::RunTest(const FString& Parameters)
+{
+	// 1. Validate lip-sync database has all 12 mastered dialogue curves with finite 60 fps amplitudes.
+	const FString LipPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("Data/Dialogue_LipSync.txt"));
+	FString Raw;
+	TestTrue(TEXT("Dialogue_LipSync.txt exists and loads"), FFileHelper::LoadFileToString(Raw, *LipPath));
+	TArray<FString> Lines;
+	Raw.ParseIntoArrayLines(Lines, true);
+	TestEqual(TEXT("Dialogue_LipSync.txt has 12 dialogue lines"), Lines.Num(), 12);
+
+	for (const FString& L : Lines)
+	{
+		TArray<FString> Cols;
+		L.ParseIntoArray(Cols, TEXT("|"), false);
+		TestTrue(TEXT("Lip-sync line has 7 pipe-separated columns"), Cols.Num() >= 7);
+		if (Cols.Num() >= 7)
+		{
+			const FString Id = Cols[0].TrimStartAndEnd();
+			const float Dur = FCString::Atof(*Cols[1]);
+			TestTrue(FString::Printf(TEXT("%s duration > 1s"), *Id), Dur > 1.0f);
+			TArray<FString> Amps;
+			Cols[5].ParseIntoArrayWS(Amps);
+			TestTrue(FString::Printf(TEXT("%s has >= 60 amplitude samples"), *Id), Amps.Num() >= 60);
+			const FString WavPath = FString::Printf(TEXT("/Game/Ashbound/Audio/Dialogue/%s.%s"), *Id, *Id);
+			TestNotNull(FString::Printf(TEXT("%s USoundWave loads"), *Id), LoadObject<USoundBase>(nullptr, *WavPath));
+		}
+	}
+
+	// 2. Validate UAshboundAnimInstance manual jaw preview & lip-sync driving behave safely (with valid SkeletalMeshComponent outer!).
+	USkeletalMeshComponent* TempSkel = NewObject<USkeletalMeshComponent>(GetTransientPackage());
+	UAshboundAnimInstance* TestAnim = TempSkel ? NewObject<UAshboundAnimInstance>(TempSkel) : nullptr;
+	TestNotNull(TEXT("UAshboundAnimInstance created"), TestAnim);
+	if (TestAnim)
+	{
+		TestAnim->SetManualFacePreview(true, 1.0f, 0.5f, 0.0f);
+		TestAnim->SetCutsceneListening(true);
+		TestEqual(TEXT("JawOpenSign calibrated positive for Paragon skeletons"), TestAnim->JawOpenSign, 1.0f);
 	}
 	return !HasAnyErrors();
 }

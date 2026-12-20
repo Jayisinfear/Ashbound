@@ -74,6 +74,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AI|State")
 	void ResetAI();
 
+	UFUNCTION(BlueprintCallable, Category = "AI|State")
+	void SetCinematicPaused(bool bPaused);
+
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<UCombatStateComponent> CombatStateComp;
@@ -85,6 +88,7 @@ private:
 	FRandomStream RngStream;
 	int32 CurrentPhase = 1;
 	bool bEncounterActivated = true;
+	bool bCinematicPaused = false;
 	bool bPendingCounterRiposte = false;
 	bool bWasAttackingLastTick = false;
 	FName LastStartedAttackId = NAME_None;

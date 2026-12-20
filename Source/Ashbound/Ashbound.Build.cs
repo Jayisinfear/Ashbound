@@ -23,7 +23,8 @@ public class Ashbound : ModuleRules
 			"UMG",
 			"Slate",
 			"SlateCore",
-			"EngineCameras"
+			"EngineCameras",
+			"CinematicCamera"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });

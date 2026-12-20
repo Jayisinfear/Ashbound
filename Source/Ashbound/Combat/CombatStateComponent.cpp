@@ -1888,7 +1888,8 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 	{
 		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FeedbackData->DodgeDustVFX, Location - FVector(0.0f, 0.0f, 55.0f), FRotator::ZeroRotator, FVector(0.85f));
 	}
-	// Restrained, grounded Souls vocal pain cue (low volume, >= 2.4s cooldown, 35% chance) so weapon impacts dominate!
+	// Restrained, grounded pain cues: bosses use a 3.6s cooldown and 25% chance;
+	// other characters use a 2.8s cooldown and 28% chance.
 	if ((Outcome == EResolveHitOutcome::Hit || Outcome == EResolveHitOutcome::JumpKickCountered) && OwnerCharacter)
 	{
 		USoundBase* VocalSFX = OwnerCharacter->IsPlayerControlled()
@@ -2065,7 +2066,8 @@ void UCombatStateComponent::HandleActorDied(AActor* DeadActor)
 	{
 		if (FeedbackData && FeedbackData->DeathEffortSFX && !Cast<AAshboundBossCharacter>(OwnerCharacter))
 		{
-			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathEffortSFX, OwnerCharacter->GetActorLocation(), 0.24f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.02f), 0.0f, FeedbackData->CombatAttenuation.Get());
+			// Kwang's Paragon death cue is mastered hot; keep it subtle underneath the blade impact!
+			UGameplayStatics::PlaySoundAtLocation(GetWorld(), FeedbackData->DeathEffortSFX, OwnerCharacter->GetActorLocation(), 0.08f * SFXVolumeScale, FMath::FRandRange(0.95f, 1.02f), 0.0f, FeedbackData->CombatAttenuation.Get());
 		}
 		if (!OwnerCharacter->IsPlayerControlled())
 		{

@@ -24,6 +24,27 @@ public:
 	/** Runs world FootIK line traces and pelvis grounding strictly on the game thread (thread-safe!). */
 	void UpdateFootIKGameThread(float DeltaSeconds);
 
+	/** Starts 60 fps real-audio lip-sync & expressive facial bone playback for a dialogue line. */
+	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
+	void PlayDialogueLipSync(const TArray<float>& AmpCurve, const TArray<float>& BrightCurve, float SampleFPS, float DurationSec, FRotator BaseHeadLook = FRotator::ZeroRotator);
+
+	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
+	void StopDialogueLipSync();
+
+	/** Keeps subtle blinking & listening head orientation alive while another character speaks. */
+	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
+	void SetCutsceneListening(bool bActive, FRotator LookRot = FRotator::ZeroRotator);
+
+	/** Forces a specific mouth-open/blink alpha for automated close-up visual verification. */
+	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
+	void SetManualFacePreview(bool bEnable, float OpenAlpha, float WideAlpha, float BlinkAlpha);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Face")
+	float JawOpenSign = 1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Face")
+	float JawMaxAngleDeg = 16.0f;
+
 protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Animation|Locomotion")
 	float GroundSpeed = 0.0f;
@@ -88,12 +109,61 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Animation|Secondary")
 	float GuardArmBlend = 0.0f;
 
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	bool bEnableFaceAnim = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FRotator FaceJawRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FVector FaceLipLowerLoc = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FVector FaceLipCornerLLoc = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FVector FaceLipCornerRLoc = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FRotator FaceBrowLRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FRotator FaceBrowRRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FRotator FaceBlinkRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	FRotator FaceHeadRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
+	float CurrentLipAmp = 0.0f;
+
 private:
 	void CacheOwnerReferences();
+	void UpdateFacialAnimation(float DeltaSeconds);
 	float BreathClock = 0.0f;
 	float BaseMeshRelZ = -96.0f;
 	bool bCapturedBaseMeshZ = false;
 	bool bIsBossOwner = false;
+
+	// Dialogue lip-sync & expressive acting state
+	bool bLipSyncActive = false;
+	bool bCutsceneListening = false;
+	bool bManualFacePreview = false;
+	float ManualOpenAlpha = 0.0f;
+	float ManualWideAlpha = 0.0f;
+	float ManualBlinkAlpha = 0.0f;
+	float LipSyncElapsed = 0.0f;
+	float LipSyncDuration = 0.0f;
+	float LipSampleFPS = 60.0f;
+	float SmoothLipAmp = 0.0f;
+	float SmoothLipBright = 0.0f;
+	float BlinkCooldown = 2.4f;
+	float BlinkTimer = -1.0f;
+	FRotator TargetHeadLook = FRotator::ZeroRotator;
+	TArray<float> LipAmpCurve;
+	TArray<float> LipBrightCurve;
 	UPROPERTY(Transient)
 	TObjectPtr<ACharacter> CachedCharacter;
 

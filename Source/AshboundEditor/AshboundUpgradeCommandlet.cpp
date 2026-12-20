@@ -646,6 +646,270 @@ namespace
 		return true;
 	}
 
+	bool UpgradeFacialAnimGraph(const TCHAR* ABPPath, const TCHAR* Label)
+	{
+		UAnimBlueprint* ABP = LoadObject<UAnimBlueprint>(nullptr, ABPPath);
+		if (!ABP)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Upgrade][FACE] %s not found at %s"), Label, ABPPath);
+			return false;
+		}
+		if (!ABP->ParentClass || !ABP->ParentClass->IsChildOf(UAshboundAnimInstance::StaticClass()))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Upgrade][FACE] %s parent class is %s (expected UAshboundAnimInstance) — skipping!"),
+				Label, *GetNameSafe(ABP->ParentClass));
+			return false;
+		}
+		UEdGraph* AnimGraph = nullptr;
+		for (UEdGraph* G : ABP->FunctionGraphs)
+		{
+			if (G && G->GetFName() == TEXT("AnimGraph"))
+			{
+				AnimGraph = G;
+				break;
+			}
+		}
+		if (!AnimGraph)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Upgrade][FACE] AnimGraph not found in %s"), Label);
+			return false;
+		}
+		// Idempotent guard: skip if ASHBOUND_FACE_V1 already wired.
+		for (UEdGraphNode* N : AnimGraph->Nodes)
+		{
+			if (N && N->NodeComment.Contains(TEXT("ASHBOUND_FACE_V1")))
+			{
+				UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] %s already has ASHBOUND_FACE_V1 wired."), Label);
+				return true;
+			}
+		}
+
+		// Transactional splice point: prefer right before an existing ComponentToLocalSpace (ABP_Greystone),
+		// otherwise wrap right before Inertialization or Root with fresh L2C/C2L nodes (ABP_Kwang).
+		bool bNeedsSpaceWrap = true;
+		UEdGraphPin* TargetInPin = nullptr;
+		UEdGraphNode* AnchorNode = nullptr;
+		for (UEdGraphNode* N : AnimGraph->Nodes)
+		{
+			if (UAnimGraphNode_ComponentToLocalSpace* ExistingC2L = Cast<UAnimGraphNode_ComponentToLocalSpace>(N))
+			{
+				if (UEdGraphPin* C2LIn = FindPosePin(ExistingC2L, EGPD_Input); C2LIn && C2LIn->LinkedTo.Num() > 0)
+				{
+					TargetInPin = C2LIn;
+					AnchorNode = ExistingC2L;
+					bNeedsSpaceWrap = false;
+					break;
+				}
+			}
+		}
+		if (!TargetInPin)
+		{
+			UAnimGraphNode_Root* RootNode = FBlueprintEditorUtils::GetAnimGraphRoot(AnimGraph);
+			if (!RootNode) return false;
+			UEdGraphPin* RootIn = FindPosePin(RootNode, EGPD_Input);
+			if (!RootIn || RootIn->LinkedTo.Num() == 0) return false;
+			TargetInPin = RootIn;
+			AnchorNode = RootNode;
+			if (UAnimGraphNode_Inertialization* Inert = Cast<UAnimGraphNode_Inertialization>(RootIn->LinkedTo[0]->GetOwningNode()))
+			{
+				if (UEdGraphPin* InertIn = FindPosePin(Inert, EGPD_Input); InertIn && InertIn->LinkedTo.Num() > 0)
+				{
+					TargetInPin = InertIn;
+					AnchorNode = Inert;
+				}
+			}
+		}
+		UEdGraphPin* UpstreamOut = TargetInPin->LinkedTo[0];
+		const UEdGraphSchema* Schema = AnimGraph->GetSchema();
+		if (!UpstreamOut || !Schema)
+		{
+			return false;
+		}
+		// Pre-validate all required UAshboundAnimInstance properties (names + types) and target skeleton bones before breaking ANY link!
+		for (FName PN : { FName(TEXT("bEnableFaceAnim")), FName(TEXT("FaceJawRot")), FName(TEXT("FaceLipLowerLoc")),
+			FName(TEXT("FaceLipCornerLLoc")), FName(TEXT("FaceLipCornerRLoc")),
+			FName(TEXT("FaceBrowLRot")), FName(TEXT("FaceBrowRRot")),
+			FName(TEXT("FaceBlinkRot")), FName(TEXT("FaceHeadRot")) })
+		{
+			if (!UAshboundAnimInstance::StaticClass()->FindPropertyByName(PN))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] Missing property %s on UAshboundAnimInstance! Aborting splice."), *PN.ToString());
+				return false;
+			}
+		}
+		if (USkeleton* Skel = ABP->TargetSkeleton)
+		{
+			const FReferenceSkeleton& RefSkel = Skel->GetReferenceSkeleton();
+			for (const TCHAR* ReqBone : { TEXT("C_jaw"), TEXT("C_lip_lower_mid"), TEXT("L_lip_corner"), TEXT("R_lip_corner"),
+				TEXT("L_brow_mid"), TEXT("R_brow_mid"), TEXT("L_eye_lid_upper_mid"), TEXT("R_eye_lid_upper_mid"), TEXT("head") })
+			{
+				if (RefSkel.FindBoneIndex(ReqBone) == INDEX_NONE)
+				{
+					UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s missing bone '%s'! Aborting splice."), Label, ReqBone);
+					return false;
+				}
+			}
+		}
+
+		TArray<UEdGraphNode*> CreatedNodes;
+		bool bSpliceOk = true;
+		auto SpawnVar = [&](FName VarName, int32 X, int32 Y) -> UEdGraphPin*
+		{
+			FProperty* Prop = UAshboundAnimInstance::StaticClass()->FindPropertyByName(VarName);
+			if (!Prop) return nullptr;
+			UBlueprintVariableNodeSpawner* Spawner = UBlueprintVariableNodeSpawner::CreateFromMemberOrParam(
+				UK2Node_VariableGet::StaticClass(), Prop, nullptr, UAshboundAnimInstance::StaticClass());
+			if (!Spawner) return nullptr;
+			UEdGraphNode* N = Spawner->Invoke(AnimGraph, IBlueprintNodeBinder::FBindingSet(), FVector2D(X, Y));
+			if (N) { CreatedNodes.Add(N); }
+			if (UK2Node_VariableGet* G = Cast<UK2Node_VariableGet>(N)) return G->GetValuePin();
+			return nullptr;
+		};
+		auto FindBoolAlphaPin = [](UEdGraphNode* Node) -> UEdGraphPin*
+		{
+			if (!Node) return nullptr;
+			if (UEdGraphPin* P = Node->FindPin(TEXT("bAlphaBoolEnabled"))) return P;
+			if (UEdGraphPin* P = Node->FindPin(TEXT("AlphaBoolEnabled"))) return P;
+			return Node->FindPin(TEXT("Alpha"));
+		};
+
+		const int32 BaseX = AnchorNode->NodePosX + 20;
+		const int32 BaseY = AnchorNode->NodePosY + 340;
+		int32 CurX = BaseX;
+
+		TargetInPin->BreakAllPinLinks();
+		UEdGraphPin* ChainOut = UpstreamOut;
+
+		auto AppendPose = [&](UEdGraphNode* Node, const TCHAR* LinkName) -> bool
+		{
+			if (Node) { CreatedNodes.Add(Node); }
+			UEdGraphPin* InPin = FindPosePin(Node, EGPD_Input);
+			UEdGraphPin* OutPin = FindPosePin(Node, EGPD_Output);
+			const bool bOk = (ChainOut && InPin && OutPin && Schema->TryCreateConnection(ChainOut, InPin));
+			if (!bOk)
+			{
+				UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s failed link %s!"), Label, LinkName);
+				bSpliceOk = false;
+				return false;
+			}
+			ChainOut = OutPin;
+			return true;
+		};
+
+		if (bNeedsSpaceWrap)
+		{
+			FGraphNodeCreator<UAnimGraphNode_LocalToComponentSpace> L2CCreator(*AnimGraph);
+			UAnimGraphNode_LocalToComponentSpace* L2C = L2CCreator.CreateNode();
+			L2C->NodePosX = CurX; L2C->NodePosY = BaseY;
+			L2CCreator.Finalize();
+			AppendPose(L2C, TEXT("L2C"));
+			CurX += 180;
+		}
+
+		struct FFaceBoneCfg
+		{
+			const TCHAR* Bone;
+			FName PropName;
+			bool bIsTranslation;
+			EBoneControlSpace Space;
+		};
+		const FFaceBoneCfg Bones[] = {
+			{ TEXT("C_jaw"),               TEXT("FaceJawRot"),        false, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("C_lip_lower_mid"),     TEXT("FaceLipLowerLoc"),   true,  EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("L_lip_corner"),        TEXT("FaceLipCornerLLoc"), true,  EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("R_lip_corner"),        TEXT("FaceLipCornerRLoc"), true,  EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("L_brow_mid"),          TEXT("FaceBrowLRot"),      false, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("R_brow_mid"),          TEXT("FaceBrowRRot"),      false, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("L_eye_lid_upper_mid"), TEXT("FaceBlinkRot"),      false, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("R_eye_lid_upper_mid"), TEXT("FaceBlinkRot"),      false, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("head"),                TEXT("FaceHeadRot"),       false, EBoneControlSpace::BCS_ComponentSpace },
+		};
+
+		UEdGraphPin* SharedEnablePin = SpawnVar(TEXT("bEnableFaceAnim"), BaseX - 60, BaseY + 250);
+		if (!SharedEnablePin)
+		{
+			bSpliceOk = false;
+		}
+		for (int32 i = 0; i < UE_ARRAY_COUNT(Bones); ++i)
+		{
+			const FFaceBoneCfg& C = Bones[i];
+			FGraphNodeCreator<UAnimGraphNode_ModifyBone> Creator(*AnimGraph);
+			UAnimGraphNode_ModifyBone* MB = Creator.CreateNode();
+			MB->NodePosX = CurX; MB->NodePosY = BaseY;
+			if (i == 0)
+			{
+				MB->NodeComment = TEXT("ASHBOUND_FACE_V1");
+			}
+			MB->Node.BoneToModify = FBoneReference(C.Bone);
+			MB->Node.ScaleMode = EBoneModificationMode::BMM_Ignore;
+			if (C.bIsTranslation)
+			{
+				MB->Node.TranslationMode = EBoneModificationMode::BMM_Additive;
+				MB->Node.TranslationSpace = C.Space;
+				MB->Node.RotationMode = EBoneModificationMode::BMM_Ignore;
+			}
+			else
+			{
+				MB->Node.TranslationMode = EBoneModificationMode::BMM_Ignore;
+				MB->Node.RotationMode = EBoneModificationMode::BMM_Additive;
+				MB->Node.RotationSpace = C.Space;
+			}
+			MB->Node.AlphaInputType = EAnimAlphaInputType::Bool;
+			MB->Node.bAlphaBoolEnabled = false;
+			MB->Node.AlphaBoolBlend.BlendInTime = 0.08f;
+			MB->Node.AlphaBoolBlend.BlendOutTime = 0.14f;
+			Creator.Finalize();
+
+			AppendPose(MB, C.Bone);
+			UEdGraphPin* ValPin = SpawnVar(C.PropName, CurX, BaseY + 170);
+			UEdGraphPin* DstPin = MB->FindPin(C.bIsTranslation ? TEXT("Translation") : TEXT("Rotation"));
+			if (!ValPin || !DstPin || !Schema->TryCreateConnection(ValPin, DstPin))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s failed var link %s -> %s"), Label, *C.PropName.ToString(), C.Bone);
+				bSpliceOk = false;
+			}
+			if (UEdGraphPin* AlphaPin = FindBoolAlphaPin(MB); !SharedEnablePin || !AlphaPin || !Schema->TryCreateConnection(SharedEnablePin, AlphaPin))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s failed enable link on %s"), Label, C.Bone);
+				bSpliceOk = false;
+			}
+			CurX += 240;
+		}
+
+		if (bNeedsSpaceWrap)
+		{
+			FGraphNodeCreator<UAnimGraphNode_ComponentToLocalSpace> C2LCreator(*AnimGraph);
+			UAnimGraphNode_ComponentToLocalSpace* C2L = C2LCreator.CreateNode();
+			C2L->NodePosX = CurX; C2L->NodePosY = BaseY;
+			C2LCreator.Finalize();
+			AppendPose(C2L, TEXT("C2L"));
+		}
+
+		const bool bFinalOk = bSpliceOk && ChainOut && Schema->TryCreateConnection(ChainOut, TargetInPin);
+		if (!bFinalOk)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s failed splice — rolling back all inserted nodes!"), Label);
+			TargetInPin->BreakAllPinLinks();
+			for (UEdGraphNode* N : CreatedNodes)
+			{
+				if (N) { AnimGraph->RemoveNode(N); }
+			}
+			Schema->TryCreateConnection(UpstreamOut, TargetInPin);
+			return false;
+		}
+		FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
+		FKismetEditorUtilities::CompileBlueprint(ABP);
+		const bool bCompiledOk = (ABP->Status != BS_Error);
+		const bool bSavedOk = bCompiledOk && SavePkg(ABP);
+		if (!bCompiledOk || !bSavedOk)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s compile/save failed (compiled=%d saved=%d)"), Label, bCompiledOk ? 1 : 0, bSavedOk ? 1 : 0);
+			return false;
+		}
+		UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] Wired 9 facial lip-sync/blink/brow/head ModifyBone nodes into %s!"), Label);
+		return true;
+	}
+
 	void UpgradeDirectionalDodges()
 	{
 		UIKRetargeter* Rtg = LoadObject<UIKRetargeter>(nullptr, TEXT("/Game/Ashbound/Mixamo/RTG_UEFN_ToGreystone.RTG_UEFN_ToGreystone"));
@@ -752,6 +1016,40 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 	// 2. Wire real TwoBoneIK + spine_02 breathing directly into ABP_Greystone AnimGraph!
 	UpgradeGreystoneAnimGraph();
 
+	// 2b. Wire 9 facial lip-sync / blink / brow / head-nod ModifyBone nodes into BOTH Greystone & Kwang!
+	UpgradeFacialAnimGraph(TEXT("/Game/Ashbound/Animations/Greystone/ABP_Greystone.ABP_Greystone"), TEXT("ABP_Greystone"));
+	UpgradeFacialAnimGraph(TEXT("/Game/Ashbound/Animations/Kwang/ABP_Kwang.ABP_Kwang"), TEXT("ABP_Kwang"));
+
+	// 2c. Import all 12 mastered real human-acted Paragon dialogue WAVs!
+	const TCHAR* DialogueIds[] = {
+		TEXT("DLG_Act1_01_Warden_Honor"),
+		TEXT("DLG_Act1_02_Kael_BoldWords"),
+		TEXT("DLG_Act1_03_Warden_Mercy"),
+		TEXT("DLG_Act1_04_Kael_NoBack"),
+		TEXT("DLG_Act2_01_Kael_Committed"),
+		TEXT("DLG_Act2_02_Sev_ThenCome"),
+		TEXT("DLG_Act3_01_Sev_AllTake"),
+		TEXT("DLG_Act3_02_Kael_NoBoast"),
+		TEXT("DLG_Act3_03_Sev_Oblivion"),
+		TEXT("DLG_Act3_04_Kael_Stand"),
+		TEXT("DLG_P2_Sev_DoNotDie"),
+		TEXT("DLG_Death_Sev_ForNow")
+	};
+	int32 ImportedDlg = 0;
+	for (const TCHAR* DId : DialogueIds)
+	{
+		const FString DPath = FString::Printf(TEXT("C:/Dev/Ashbound_Sources/audio/dialogue_mastered/%s.wav"), DId);
+		if (USoundWave* W = ImportWav(DPath, TEXT("/Game/Ashbound/Audio/Dialogue"), DId, /*bForceReimport=*/true))
+		{
+			W->bLooping = false;
+			W->Volume = 1.0f;
+			W->MarkPackageDirty();
+			SavePkg(W);
+			++ImportedDlg;
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("[Upgrade][DLG] Imported %d/%d mastered human-acted dialogue WAVs."), ImportedDlg, static_cast<int32>(UE_ARRAY_COUNT(DialogueIds)));
+
 	// 3. Retarget authentic UEFN directional dodges -> AM_GS_Dodge_Back/Left/Right!
 	UpgradeDirectionalDodges();
 
@@ -798,15 +1096,22 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 	UE_LOG(LogTemp, Display, TEXT("[Upgrade] Paragon cues loaded: GS=%d/%d/%d KW=%d/%d/%d SV=%d/%d/%d/%d/%d"),
 		!!GS_Swing, !!GS_Pain, !!GS_Death, !!KW_Swing, !!KW_Pain, !!KW_Death, !!SV_Swing, !!SV_Pain, !!SV_PainHeavy, !!SV_Roar, !!SV_Death);
 
-	// 5. Rebuild pure native Niagara VFX with FIXED float2 UV radial additive unlit materials (ZERO black particles!).
-	UNiagaraSystem* NSSwordTrail = BuildCleanNiagara(TEXT("NS_SwordTrail"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_SwordTrail"), FLinearColor(1.35f, 1.50f, 1.85f), 2.8f, true);
-	UNiagaraSystem* NSHammerTrail = BuildCleanNiagara(TEXT("NS_HammerTrail"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_HammerTrail"), FLinearColor(1.75f, 1.05f, 0.35f), 2.6f, true);
-	UNiagaraSystem* NSHammerSlam = BuildCleanNiagara(TEXT("NS_HammerSlam"), TEXT("/Game/Ashbound/VFX/NS_Firecracker.NS_Firecracker"), TEXT("M_VFX_HammerSlam"), FLinearColor(2.20f, 1.15f, 0.32f), 2.4f, true);
-	UNiagaraSystem* NSBossAura = BuildCleanNiagara(TEXT("NS_BossPhase2Aura"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_BossPhase2Aura"), FLinearColor(0.28f, 1.65f, 0.85f), 2.2f, true);
-	UNiagaraSystem* NSAshEmbers = BuildCleanNiagara(TEXT("NS_AshEmbers"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_AshEmbers"), FLinearColor(2.20f, 0.90f, 0.25f), 2.6f, true);
-	UNiagaraSystem* NSDodgeDust = BuildCleanNiagara(TEXT("NS_DodgeDust"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_DodgeDust"), FLinearColor(0.65f, 0.62f, 0.58f), 2.0f, true);
-	UNiagaraSystem* NSWallClank = BuildCleanNiagara(TEXT("NS_WallClank"), TEXT("/Game/Ashbound/VFX/NS_DeflectSpark.NS_DeflectSpark"), TEXT("M_VFX_WallClank"), FLinearColor(2.40f, 1.95f, 1.05f), 3.0f, true);
-	UNiagaraSystem* NSAmbientAsh = BuildCleanNiagara(TEXT("NS_AmbientAsh"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_AmbientAsh"), FLinearColor(0.28f, 0.24f, 0.20f), 2.8f, true);
+	// 5. Rebuild pure native Niagara VFX with FIXED float2 UV radial additive unlit materials (ZERO black particles / ZERO white snow-droplet blowout!).
+	UNiagaraSystem* NSSwordTrail = BuildCleanNiagara(TEXT("NS_SwordTrail"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_SwordTrail"), FLinearColor(1.05f, 1.15f, 1.38f), 3.0f, true);
+	UNiagaraSystem* NSHammerTrail = BuildCleanNiagara(TEXT("NS_HammerTrail"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_HammerTrail"), FLinearColor(1.55f, 0.62f, 0.08f), 2.8f, true);
+	UNiagaraSystem* NSHammerSlam = BuildCleanNiagara(TEXT("NS_HammerSlam"), TEXT("/Game/Ashbound/VFX/NS_Firecracker.NS_Firecracker"), TEXT("M_VFX_HammerSlam"), FLinearColor(1.85f, 0.58f, 0.06f), 2.6f, true);
+	UNiagaraSystem* NSBossAura = BuildCleanNiagara(TEXT("NS_BossPhase2Aura"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_BossPhase2Aura"), FLinearColor(0.18f, 1.15f, 0.58f), 2.4f, true);
+	UNiagaraSystem* NSAshEmbers = BuildCleanNiagara(TEXT("NS_AshEmbers"), TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent"), TEXT("M_VFX_AshEmbers"), FLinearColor(1.90f, 0.52f, 0.06f), 2.8f, true);
+	UNiagaraSystem* NSDodgeDust = BuildCleanNiagara(TEXT("NS_DodgeDust"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_DodgeDust"), FLinearColor(0.46f, 0.42f, 0.36f), 2.2f, true);
+	UNiagaraSystem* NSWallClank = BuildCleanNiagara(TEXT("NS_WallClank"), TEXT("/Game/Ashbound/VFX/NS_DeflectSpark.NS_DeflectSpark"), TEXT("M_VFX_WallClank"), FLinearColor(1.85f, 0.72f, 0.12f), 3.2f, true);
+	UNiagaraSystem* NSAmbientAsh = BuildCleanNiagara(TEXT("NS_AmbientAsh"), TEXT("/Game/Ashbound/VFX/NS_BlockSpark.NS_BlockSpark"), TEXT("M_VFX_AmbientAsh"), FLinearColor(0.32f, 0.18f, 0.08f), 3.0f, true);
+	// Warm saturated spark colors on base systems so ACES tonemapper keeps hot steel gold/amber instead of clipping to white snow dots!
+	CreateRadialNiagaraMat(TEXT("M_VFX_GoldSpark"), FLinearColor(1.95f, 0.68f, 0.08f), 3.0f);
+	CreateRadialNiagaraMat(TEXT("M_VFX_SilverBlock"), FLinearColor(1.25f, 0.88f, 0.42f), 3.0f);
+	CreateRadialNiagaraMat(TEXT("M_VFX_BloodCrimson"), FLinearColor(1.45f, 0.10f, 0.04f), 2.8f);
+	CreateRadialNiagaraMat(TEXT("M_VFX_FlameFire"), FLinearColor(2.00f, 0.55f, 0.06f), 2.6f);
+	CreateRadialNiagaraMat(TEXT("M_VFX_Firecracker"), FLinearColor(1.85f, 0.74f, 0.12f), 2.8f);
+	CreateRadialNiagaraMat(TEXT("M_VFX_PerilousRed"), FLinearColor(2.10f, 0.08f, 0.04f), 2.8f);
 	UNiagaraSystem* NSDeathblow = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Ashbound/VFX/NS_FleshHit.NS_FleshHit"));
 
 	// Audit base VFX systems too so we verify ZERO broken materials exist anywhere!
@@ -1157,11 +1462,11 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 			FogMat->GetExpressionCollection().AddExpression(MistClp);
 
 			auto* DarkCol = NewObject<UMaterialExpressionConstant3Vector>(FogMat);
-			DarkCol->Constant = FLinearColor(0.035f, 0.042f, 0.058f);
+			DarkCol->Constant = FLinearColor(0.06f, 0.08f, 0.13f);
 			FogMat->GetExpressionCollection().AddExpression(DarkCol);
 
 			auto* WispCol = NewObject<UMaterialExpressionConstant3Vector>(FogMat);
-			WispCol->Constant = FLinearColor(0.26f, 0.30f, 0.38f);
+			WispCol->Constant = FLinearColor(0.36f, 0.45f, 0.62f);
 			FogMat->GetExpressionCollection().AddExpression(WispCol);
 
 			auto* LerpCol = NewObject<UMaterialExpressionLinearInterpolate>(FogMat);
@@ -1208,7 +1513,7 @@ int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 
 			auto* OpScaled = NewObject<UMaterialExpressionMultiply>(FogMat);
 			OpScaled->A.Connect(0, OpRaw);
-			OpScaled->ConstB = 0.68f;
+			OpScaled->ConstB = 0.78f;
 			FogMat->GetExpressionCollection().AddExpression(OpScaled);
 
 			auto* EmMul = NewObject<UMaterialExpressionMultiply>(FogMat);

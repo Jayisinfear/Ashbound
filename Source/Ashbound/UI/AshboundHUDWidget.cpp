@@ -495,6 +495,28 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	}
 }
 
+void UAshboundHUDWidget::SetCinematicMode(bool bActive)
+{
+	bCinematicHidden = bActive;
+	const ESlateVisibility Vis = bActive ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible;
+	for (UWidget* W : { static_cast<UWidget*>(VitalsClusterRoot), static_cast<UWidget*>(QuickSlotsRoot), static_cast<UWidget*>(AshClusterRoot) })
+	{
+		if (W) { W->SetVisibility(Vis); }
+	}
+	if (bActive)
+	{
+		if (TargetClusterRoot) { TargetClusterRoot->SetVisibility(ESlateVisibility::Collapsed); }
+		if (LockOnReticle) { LockOnReticle->SetVisibility(ESlateVisibility::Collapsed); }
+		if (GrappleIndicatorText) { GrappleIndicatorText->SetVisibility(ESlateVisibility::Collapsed); }
+		if (PerilousKanjiBanner) { PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed); }
+		if (DeathblowPrompt) { DeathblowPrompt->SetVisibility(ESlateVisibility::Collapsed); }
+		if (VictoryBannerText) { VictoryBannerText->SetVisibility(ESlateVisibility::Collapsed); }
+		if (ScreenFadeOverlay) { ScreenFadeOverlay->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f)); }
+		ScreenFadeAlpha = 0.0f;
+		for (UWidget* M : MiniBarRoots) { if (M) { M->SetVisibility(ESlateVisibility::Collapsed); } }
+	}
+}
+
 void UAshboundHUDWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
@@ -702,7 +724,7 @@ void UAshboundHUDWidget::HandleIncomingAttackTelegraph(AActor* Attacker, FName A
 void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
-	if (bDestroyed) { return; }
+	if (bDestroyed || bCinematicHidden) { return; }
 
 	CacheAndBindPlayer();
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
@@ -796,9 +818,10 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			const bool bVictoryFade = VictoryBannerText && VictoryBannerText->GetVisibility() != ESlateVisibility::Collapsed;
 			const bool bLowHP = !bDeadFade && !bVictoryFade && HPct < 0.28f;
 			const float LowHpPulse = bLowHP ? (0.06f + 0.06f * (0.5f + 0.5f * FMath::Sin(static_cast<float>(Now) * 5.2f))) : 0.0f;
-			const float TargetAlpha = bDeadFade ? 0.42f : (bVictoryFade ? 0.18f : LowHpPulse);
+			const float TargetAlpha = bDeadFade ? 0.42f : (bVictoryFade ? 0.24f : LowHpPulse);
 			ScreenFadeAlpha = FMath::FInterpTo(ScreenFadeAlpha, TargetAlpha, InDeltaTime, bLowHP ? 6.0f : 2.2f);
-			const FLinearColor Tint = bVictoryFade ? FLinearColor(0.28f, 0.22f, 0.06f, ScreenFadeAlpha) : FLinearColor(0.26f, 0.015f, 0.015f, ScreenFadeAlpha);
+			// Dark obsidian-charcoal vignette during victory so DEMIGOD FELLED gold lettering gleams sharply (no muddy yellow haze!).
+			const FLinearColor Tint = bVictoryFade ? FLinearColor(0.015f, 0.012f, 0.010f, ScreenFadeAlpha) : FLinearColor(0.26f, 0.015f, 0.015f, ScreenFadeAlpha);
 			ScreenFadeOverlay->SetBrushColor(Tint);
 		}
 
