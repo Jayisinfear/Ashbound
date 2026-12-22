@@ -187,12 +187,14 @@ public:
 		};
 		auto Diamond = [&](FVector2D CenterPos, float R, FLinearColor OutlineCol, FLinearColor FillCol, int32 L)
 		{
+			const FVector2f FirstPt(CenterPos.X, CenterPos.Y - (R + 2.0f));
 			TArray<FVector2f> OuterPts;
-			OuterPts.Add(FVector2f(CenterPos.X, CenterPos.Y - (R + 2.0f)));
+			OuterPts.Reserve(5);
+			OuterPts.Add(FirstPt);
 			OuterPts.Add(FVector2f(CenterPos.X + (R + 2.0f), CenterPos.Y));
 			OuterPts.Add(FVector2f(CenterPos.X, CenterPos.Y + (R + 2.0f)));
 			OuterPts.Add(FVector2f(CenterPos.X - (R + 2.0f), CenterPos.Y));
-			OuterPts.Add(OuterPts[0]);
+			OuterPts.Add(FirstPt);
 			Box(CenterPos - FVector2D(R, R), FVector2D(2 * R, 2 * R), White, FillCol, L + 1);
 			FSlateDrawElement::MakeLines(Out, L + 2, G.ToPaintGeometry(), OuterPts, ESlateDrawEffect::None, OutlineCol, true, 2.0f);
 		};
@@ -476,7 +478,18 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 			if (!bNearExisting)
 			{
 				FAshboundMapPoint Grace;
-				Grace.Name = FText::FromString(FString::Printf(TEXT("Site of Grace %d"), IdolCounter++));
+				FString GraceLabel;
+				double BestDist = 6500.0;
+				for (const FAshboundMapPoint& Ref : Points)
+				{
+					const double D = FVector2D::Distance(Ref.Position, Pos);
+					if (D < BestDist)
+					{
+						BestDist = D;
+						GraceLabel = Ref.Name.ToString() + TEXT(" Grace");
+					}
+				}
+				Grace.Name = FText::FromString(GraceLabel.IsEmpty() ? FString::Printf(TEXT("Sanctuary Grace %d"), IdolCounter++) : GraceLabel);
 				Grace.Type = TEXT("grace");
 				Grace.Position = Pos;
 				Grace.bFastTravelAllowed = true;

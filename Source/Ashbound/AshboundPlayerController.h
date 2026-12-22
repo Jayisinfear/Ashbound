@@ -248,6 +248,11 @@ protected:
 	void FocusReviewGuardian(class AAshboundBossCharacter* Guardian);
 	TWeakObjectPtr<class ACameraActor> ReviewArtCamera;
 	void TickRouteReview(float DeltaSeconds);
+	void TickFullAudit(float DeltaSeconds);
+	bool bFullAudit = false;
+	int32 FullAuditStage = 0;
+	int32 FullAuditShotStage = -1;
+	double FullAuditStageStart = 0.0;
 	bool bRouteReview = false;
 	int32 RouteReviewStage = 0;
 	int32 RouteReviewCaptureStage = -1;

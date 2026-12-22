@@ -59,7 +59,7 @@ AAshboundBossCharacter::AAshboundBossCharacter()
 void AAshboundBossCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-	ApplyRimOverlay(1.0f);
+	ApplyRimOverlay(0.14f);
 
 	if (GetMesh())
 	{
@@ -223,7 +223,7 @@ void AAshboundBossCharacter::ApplyGuardianVisualProfile(const FGuardianBossProfi
 	Phase2Stage2Morph = FMath::Clamp(Profile.Phase2Stage2Morph, 0.0f, 1.0f);
 	Phase2Stage3Morph = FMath::Clamp(Profile.Phase2Stage3Morph, 0.0f, 1.0f);
 
-	ApplyRimOverlay(bPhase2VisualsActive ? 2.1f : 1.15f);
+	ApplyRimOverlay(bPhase2VisualsActive ? 0.30f : 0.14f);
 	EnsureGuardianAuraLight();
 	UpdateAuraLightVisual();
 	SetArmorMorphStage(bPhase2VisualsActive ? Phase2Stage2Morph : BaseStage2Morph,
@@ -259,7 +259,7 @@ void AAshboundBossCharacter::TriggerAwakenFlourish()
 	AwakenLightTimer = 1.2f;
 	EnsureGuardianAuraLight();
 	UpdateAuraLightVisual();
-	ApplyRimOverlay(1.85f);
+	ApplyRimOverlay(0.26f);
 	if (CombatStateComp && CombatStateComp->FeedbackData && GetWorld())
 	{
 		if (CombatStateComp->FeedbackData->AshEmbersVFX)
@@ -420,7 +420,7 @@ void AAshboundBossCharacter::Tick(float DeltaSeconds)
 		UpdateAuraLightVisual();
 		if (AwakenLightTimer <= 0.0f)
 		{
-			ApplyRimOverlay(bPhase2VisualsActive ? 2.1f : 1.15f);
+			ApplyRimOverlay(bPhase2VisualsActive ? 0.30f : 0.14f);
 		}
 	}
 
@@ -509,7 +509,7 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 	Phase2AtmosphereBlend = 0.0f;
 	AwakenLightTimer = 0.0f;
 	SetArmorMorphStage(BaseStage2Morph, BaseStage3Morph);
-	ApplyRimOverlay(GuardianAuraLight ? 1.15f : 1.0f);
+	ApplyRimOverlay(0.14f);
 	UpdateAuraLightVisual();
 	if (bCapturedArenaAtmosphere)
 	{
@@ -575,7 +575,7 @@ void AAshboundBossCharacter::HandleDeathblowNodesChanged(int32 RemainingNodes, i
 		bPhase2VisualsActive = true;
 		if (bUseArenaStoryEffects) { CaptureArenaAtmosphere(); bPhase2AtmosphereActive = true; }
 		SetArmorMorphStage(Phase2Stage2Morph, Phase2Stage3Morph);
-		ApplyRimOverlay(2.1f);
+		ApplyRimOverlay(0.30f);
 		EnsureGuardianAuraLight();
 		UpdateAuraLightVisual();
 		// Phase 2 dramatic visual & audio escalation: Niagara aura on real visible mesh + rim flare + burst + roar!

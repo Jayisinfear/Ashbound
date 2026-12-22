@@ -30,7 +30,7 @@ ASculptorsIdol::ASculptorsIdol()
 	IdolBaseMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolBaseMesh"));
 	IdolBaseMesh->SetupAttachment(RootComponent);
 	IdolBaseMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 0.0f));
-	IdolBaseMesh->SetRelativeScale3D(FVector(1.15f, 1.15f, 1.15f));
+	IdolBaseMesh->SetRelativeScale3D(FVector(2.8f, 2.8f, 2.8f));
 	IdolBaseMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	if (LanternFinder.Succeeded())
 	{
@@ -46,8 +46,8 @@ ASculptorsIdol::ASculptorsIdol()
 
 	IdolFlameMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolFlameMesh"));
 	IdolFlameMesh->SetupAttachment(RootComponent);
-	IdolFlameMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 128.0f));
-	IdolFlameMesh->SetRelativeScale3D(FVector(0.18f, 0.18f, 0.28f));
+	IdolFlameMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 66.0f));
+	IdolFlameMesh->SetRelativeScale3D(FVector(0.14f, 0.14f, 0.22f));
 	IdolFlameMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	IdolFlameMesh->SetCastShadow(false);
 	if (SphereFinder.Succeeded())
@@ -82,6 +82,19 @@ namespace
 void ASculptorsIdol::BeginPlay()
 {
 	Super::BeginPlay();
+	if (IdolBaseMesh && IdolBaseMesh->GetStaticMesh())
+	{
+		const FBox Bounds = IdolBaseMesh->GetStaticMesh()->GetBoundingBox();
+		const FVector S = IdolBaseMesh->GetRelativeScale3D();
+		if (Bounds.IsValid)
+		{
+			IdolBaseMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -Bounds.Min.Z * S.Z));
+			if (IdolFlameMesh)
+			{
+				IdolFlameMesh->SetRelativeLocation(FVector(0.0f, 0.0f, (Bounds.Max.Z - Bounds.Min.Z) * S.Z * 0.62f));
+			}
+		}
+	}
 	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 	{
 		Reg->RegisterIdol(this);

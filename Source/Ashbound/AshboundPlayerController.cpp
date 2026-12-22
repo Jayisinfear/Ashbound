@@ -150,6 +150,20 @@ void AAshboundPlayerController::BeginPlay()
 			return bRouteReview;
 		}));
 	}
+	bFullAudit = IsLocalPlayerController() && FParse::Param(FCommandLine::Get(), TEXT("AshboundFullAudit"));
+	if (bFullAudit)
+	{
+		bSuppressSave = true;
+		FullAuditStage = 0;
+		FullAuditShotStage = -1;
+		FullAuditStageStart = FPlatformTime::Seconds();
+		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] Started in %s"), *GetWorld()->GetMapName());
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float DeltaSeconds)
+		{
+			TickFullAudit(DeltaSeconds);
+			return bFullAudit;
+		}));
+	}
 	bWildlifeReviewCapture = IsLocalPlayerController() && FParse::Param(FCommandLine::Get(), TEXT("AshboundWildlifeReview"));
 	if (bWildlifeReviewCapture)
 	{
@@ -418,6 +432,183 @@ void AAshboundPlayerController::FocusReviewGuardian(AAshboundBossCharacter* Guar
 	const FVector Eye = Target + Guardian->GetActorForwardVector() * 420 + FVector(0, 0, 65);
 	ReviewArtCamera->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
 	SetViewTarget(ReviewArtCamera.Get());
+}
+
+void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
+{
+	if (!bFullAudit || !GetWorld()) { return; }
+	const double Now = FPlatformTime::Seconds();
+	const double Elapsed = Now - FullAuditStageStart;
+	APawn* P = GetPawn();
+	const FString OutDir = FPaths::ProjectSavedDir() / TEXT("FullAuditShots");
+	IFileManager::Get().MakeDirectory(*OutDir, true);
+
+	auto TakeShot = [this, &OutDir](const TCHAR* Name)
+	{
+		if (FullAuditShotStage == FullAuditStage) { return; }
+		FScreenshotRequest::RequestScreenshot(OutDir / Name, true, false);
+		FullAuditShotStage = FullAuditStage;
+		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] Shot %d: %s"), FullAuditStage, Name);
+	};
+	auto Advance = [this, Now]() { ++FullAuditStage; FullAuditStageStart = Now; };
+	auto SetAuditCam = [this](const FVector& CamLoc, const FVector& LookAt)
+	{
+		if (!ReviewArtCamera.IsValid())
+		{
+			FActorSpawnParameters SP;
+			SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ReviewArtCamera = GetWorld()->SpawnActor<ACameraActor>(CamLoc, (LookAt - CamLoc).Rotation(), SP);
+		}
+		if (ReviewArtCamera.IsValid())
+		{
+			ReviewArtCamera->SetActorLocationAndRotation(CamLoc, (LookAt - CamLoc).Rotation());
+			SetViewTarget(ReviewArtCamera.Get());
+		}
+	};
+	auto FindBoss = [this](const TCHAR* SubStr) -> AAshboundBossCharacter*
+	{
+		for (TActorIterator<AAshboundBossCharacter> It(GetWorld()); It; ++It)
+		{
+			if (It->GetActorLabel().Contains(SubStr) || It->BossDisplayName.ToString().Contains(SubStr))
+			{
+				return *It;
+			}
+		}
+		return nullptr;
+	};
+
+	if (FullAuditStage == 0)
+	{
+		if (Elapsed > 2.2) { TakeShot(TEXT("01_title_menu.png")); }
+		if (Elapsed > 3.2) { bAct1PendingAfterTitle = false; CloseMenu(); Advance(); }
+	}
+	else if (FullAuditStage == 1)
+	{
+		if (Elapsed > 1.2) { TakeShot(TEXT("02_spawn_hud_back.png")); }
+		if (Elapsed > 2.0) { Advance(); }
+	}
+	else if (FullAuditStage == 2)
+	{
+		if (P && Elapsed < 0.15)
+		{
+			const FVector Loc = P->GetActorLocation();
+			const FVector Fwd = P->GetActorForwardVector();
+			SetAuditCam(Loc + Fwd * 230.0f + FVector(0, 0, -25.0f), Loc + FVector(0, 0, -45.0f));
+		}
+		if (Elapsed > 0.7) { TakeShot(TEXT("03_legs_idle_front.png")); }
+		if (Elapsed > 1.3) { Advance(); }
+	}
+	else if (FullAuditStage == 3)
+	{
+		if (P && Elapsed < 0.15)
+		{
+			const FVector Loc = P->GetActorLocation();
+			const FVector Rgt = P->GetActorRightVector();
+			SetAuditCam(Loc + Rgt * 220.0f + FVector(0, 0, -22.0f), Loc + FVector(0, 0, -42.0f));
+		}
+		if (Elapsed > 0.7) { TakeShot(TEXT("04_legs_idle_side.png")); }
+		if (Elapsed > 1.3) { if (P) { SetViewTarget(P); } Advance(); }
+	}
+	else if (FullAuditStage == 4)
+	{
+		if (P && Elapsed < 0.85) { P->AddMovementInput(P->GetActorForwardVector(), 1.0f); }
+		if (Elapsed > 0.55) { TakeShot(TEXT("05_legs_running.png")); }
+		if (Elapsed > 1.15) { Advance(); }
+	}
+	else if (FullAuditStage == 5)
+	{
+		if (!bWorldMapVisible && Elapsed < 0.25) { ToggleWorldMap(); }
+		if (Elapsed > 0.9) { TakeShot(TEXT("06_world_map_atlas.png")); }
+		if (Elapsed > 1.6) { CloseWorldMap(); Advance(); }
+	}
+	else if (FullAuditStage == 6)
+	{
+		if (!bInventoryVisible && Elapsed < 0.25) { ToggleInventory(); }
+		if (Elapsed > 0.9) { TakeShot(TEXT("07_inventory_relics.png")); }
+		if (Elapsed > 1.6) { CloseInventory(); Advance(); }
+	}
+	else if (FullAuditStage == 7)
+	{
+		if (!bMenuVisible && Elapsed < 0.25) { OpenPauseMenu(); }
+		if (Elapsed > 0.9) { TakeShot(TEXT("08_pause_menu.png")); }
+		if (Elapsed > 1.6) { CloseMenu(); Advance(); }
+	}
+	else if (FullAuditStage == 8)
+	{
+		if (FullAuditShotStage != 108)
+		{
+			const bool bOK = FastTravelToWorldLocation(FVector2D(0.0, 0.0), FText::FromString(TEXT("Ruined Gate")));
+			UE_LOG(LogAshbound, Display, TEXT("[FullAudit] FastTravel Ruined Gate=%d Loc=%s"), bOK ? 1 : 0, P ? *P->GetActorLocation().ToString() : TEXT("null"));
+			FullAuditShotStage = 108;
+		}
+		if (Elapsed > 1.0) { TakeShot(TEXT("09_fast_travel_crossroads.png")); }
+		if (Elapsed > 1.7) { Advance(); }
+	}
+	else if (FullAuditStage == 9)
+	{
+		if (FullAuditShotStage != 109)
+		{
+			// Land safely at sanctuary entrance (never on boss skull!)
+			FastTravelToWorldLocation(FVector2D(-11650.0, 10600.0), FText::FromString(TEXT("Hollow Grove Sanctuary")));
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("VAEL")))
+			{
+				const FVector BL = B->GetActorLocation();
+				const FVector Fwd = B->GetActorForwardVector();
+				SetAuditCam(BL + Fwd * 380.0f + FVector(0, 0, 75.0f), BL + FVector(0, 0, 65.0f));
+			}
+			FullAuditShotStage = 109;
+		}
+		if (Elapsed > 1.0) { TakeShot(TEXT("10_boss_vael_grove.png")); }
+		if (Elapsed > 1.7) { Advance(); }
+	}
+	else if (FullAuditStage == 10)
+	{
+		if (FullAuditShotStage != 110)
+		{
+			FastTravelToWorldLocation(FVector2D(11550.0, -9750.0), FText::FromString(TEXT("Cinder Foundry Gate")));
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("ORUN")))
+			{
+				const FVector BL = B->GetActorLocation();
+				const FVector Fwd = B->GetActorForwardVector();
+				SetAuditCam(BL + Fwd * 420.0f + FVector(0, 0, 85.0f), BL + FVector(0, 0, 70.0f));
+			}
+			FullAuditShotStage = 110;
+		}
+		if (Elapsed > 1.0) { TakeShot(TEXT("11_boss_orun_foundry.png")); }
+		if (Elapsed > 1.7) { Advance(); }
+	}
+	else if (FullAuditStage == 11)
+	{
+		if (FullAuditShotStage != 111)
+		{
+			FastTravelToWorldLocation(FVector2D(10550.0, 11400.0), FText::FromString(TEXT("Hollow Citadel Steps")));
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("ITHREN")))
+			{
+				const FVector BL = B->GetActorLocation();
+				const FVector Fwd = B->GetActorForwardVector();
+				SetAuditCam(BL + Fwd * 440.0f + FVector(0, 0, 95.0f), BL + FVector(0, 0, 80.0f));
+			}
+			FullAuditShotStage = 111;
+		}
+		if (Elapsed > 1.0) { TakeShot(TEXT("12_boss_ithren_citadel.png")); }
+		if (Elapsed > 1.7) { Advance(); }
+	}
+	else if (FullAuditStage == 12)
+	{
+		if (FullAuditShotStage != 112)
+		{
+			SetAuditCam(FVector(-11250.0f, -10420.0f, 125.0f), FVector(-11580.0f, -10680.0f, 55.0f));
+			FullAuditShotStage = 112;
+		}
+		if (Elapsed > 0.9) { TakeShot(TEXT("13_spawn_refuge_idol.png")); }
+		if (Elapsed > 1.6) { Advance(); }
+	}
+	else
+	{
+		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] COMPLETE — 13 live-game PIE screenshots saved to %s"), *OutDir);
+		bFullAudit = false;
+		FPlatformMisc::RequestExit(false);
+	}
 }
 
 void AAshboundPlayerController::TickRouteReview(float DeltaSeconds)

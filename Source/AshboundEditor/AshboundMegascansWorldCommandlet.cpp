@@ -423,15 +423,19 @@ namespace AshboundMSWorld
 		Mat->GetExpressionCollection().AddExpression(NormOut);
 		Mat->GetEditorOnlyData()->Normal.Connect(0, NormOut);
 
-		// Grounded matte roughness (prevents harsh white lantern glare blobs on stone!)
+		// Grounded dry matte roughness + subtle specular (zero mirror leg reflections or lantern glare blobs!)
 		UMaterialExpressionConstant* RoughGround = NewObject<UMaterialExpressionConstant>(Mat);
-		RoughGround->R = 0.92f;
+		RoughGround->R = 0.96f;
 		UMaterialExpressionConstant* RoughRoad = NewObject<UMaterialExpressionConstant>(Mat);
-		RoughRoad->R = 0.86f;
+		RoughRoad->R = 0.94f;
+		UMaterialExpressionConstant* LowSpec = NewObject<UMaterialExpressionConstant>(Mat);
+		LowSpec->R = 0.14f;
 		Mat->GetExpressionCollection().AddExpression(RoughGround);
 		Mat->GetExpressionCollection().AddExpression(RoughRoad);
+		Mat->GetExpressionCollection().AddExpression(LowSpec);
 		UMaterialExpressionLinearInterpolate* FinalRough = Lerp3(RoughGround, 0, RoughRoad, 0, VC, 1);
 		Mat->GetEditorOnlyData()->Roughness.Connect(0, FinalRough);
+		Mat->GetEditorOnlyData()->Specular.Connect(0, LowSpec);
 
 		Mat->PreEditChange(nullptr);
 		Mat->PostEditChange();
@@ -726,10 +730,10 @@ namespace AshboundMSWorld
 		PlaceLocal(MossW,    FVector( 225, -185, 0), -35.0f, FVector(1.20f, 1.15f, 1.05f));
 		PlaceLocal(IvyMesh,  FVector(-215, -100, 120), 90.0f, FVector(1.45f), 0.0, false);
 
-		// Clean wrought-iron lantern beside the doorway (no blinding white light!)
+		// Clean wrought-iron lantern beside the doorway (warm inviting glow, zero white doorway blowout!)
 		const FVector LP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(135, -245, 0));
 		S.AddOnTerrain(TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_01"), LP.X, LP.Y, YawDeg, FVector(0.95f), true, true, 0, 20000, 10.0);
-		S.AddLanternLight(LP.X, LP.Y, 175.0, FLinearColor(1.0f, 0.56f, 0.20f), 2800.0f, 1050.0f);
+		S.AddLanternLight(LP.X, LP.Y, 175.0, FLinearColor(1.0f, 0.56f, 0.20f), 1400.0f, 850.0f);
 
 		// Barrels beside entrance
 		const FVector BP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(-165, -255, 0));
@@ -1108,7 +1112,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const float Scale = Rng.FRandRange(5.2f, 8.6f);
 		S.AddOnTerrain(C, CX, CY, FMath::RadiansToDegrees(Ang) + Rng.FRandRange(70.0f, 110.0f), FVector(Scale, Scale * Rng.FRandRange(0.9f, 1.25f), Scale * Rng.FRandRange(1.0f, 1.4f)), true, true, 0, 0, 620.0, false);
 	}
-	// Mid-ground organic Nordic rock formations & mossy embankments (NO square flat-top quarry blocks!)
+	// Mid-ground organic Nordic rock formations & mossy embankments (deeply sunk, upright — zero floating overhang!)
 	for (int32 I = 0; I < 56; ++I)
 	{
 		const double CX = Rng.FRandRange(-23000.0, 23000.0);
@@ -1117,7 +1121,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		if (MinDistToSite(P) < 1200.0f || MinRoadDistance(P) < 1200.0) { continue; }
 		const TCHAR* Rock = Boulders[Rng.RandHelper(UE_ARRAY_COUNT(Boulders))];
 		const float Scale = Rng.FRandRange(2.4f, 4.8f);
-		S.AddOnTerrain(Rock, CX, CY, Rng.FRandRange(0.0f, 360.0f), FVector(Scale, Scale * 1.1f, Scale * Rng.FRandRange(0.85f, 1.35f)), true, true, 0, 0, 120.0, true);
+		S.AddOnTerrain(Rock, CX, CY, Rng.FRandRange(0.0f, 360.0f), FVector(Scale, Scale * 1.1f, Scale * Rng.FRandRange(0.85f, 1.35f)), true, true, 0, 0, Scale * 185.0, false);
 	}
 
 	// 9. DENSE REAL FOREST, DEADWOOD, BOULDERS, BUSHES, FERNS & DRY GRASS (RTX 4050 culled HISMs!)
@@ -1136,19 +1140,20 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const double X = Rng.FRandRange(-24500.0, 24500.0);
 		const double Y = Rng.FRandRange(-24500.0, 24500.0);
 		const FVector2D P(X, Y);
-		if (MinDistToSite(P) < 420.0f || MinRoadDistance(P) < 700.0) { continue; }
+		if (MinDistToSite(P) < 750.0f || MinRoadDistance(P) < 780.0) { continue; }
 		const TCHAR* Log = Deadwood[Rng.RandHelper(UE_ARRAY_COUNT(Deadwood))];
-		S.AddOnTerrain(Log, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.95f, 1.85f)), true, true, 12000, 22000, 12.0, true);
+		S.AddOnTerrain(Log, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.95f, 1.85f)), true, true, 12000, 22000, 32.0, false);
 	}
 	for (int32 I = 0; I < 420; ++I)
 	{
 		const double X = Rng.FRandRange(-25000.0, 25000.0);
 		const double Y = Rng.FRandRange(-25000.0, 25000.0);
 		const FVector2D P(X, Y);
-		if (MinDistToSite(P) < 350.0f || MinRoadDistance(P) < 620.0) { continue; }
+		if (MinDistToSite(P) < 600.0f || MinRoadDistance(P) < 680.0) { continue; }
 		const bool bEmb = Rng.FRand() < 0.25f;
 		const TCHAR* Rock = bEmb ? Embankments[Rng.RandHelper(UE_ARRAY_COUNT(Embankments))] : Boulders[Rng.RandHelper(UE_ARRAY_COUNT(Boulders))];
-		S.AddOnTerrain(Rock, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.85f, 2.25f)), true, true, 16000, 30000, 20.0, true);
+		const float RS = Rng.FRandRange(0.85f, 2.25f);
+		S.AddOnTerrain(Rock, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(RS), true, true, 16000, 30000, RS * 45.0, false);
 	}
 	for (int32 I = 0; I < 1800; ++I)
 	{
@@ -1290,7 +1295,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		{
 			if (USkeletalMeshComponent* MC = Boss->GetMesh())
 			{
-				MC->SetSkeletalMesh(Skin, false);
+				MC->SetSkeletalMesh(Skin, true);
 				MC->SetRelativeScale3D(FVector(BS.Scale));
 			}
 		}
