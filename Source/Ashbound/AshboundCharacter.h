@@ -5,6 +5,7 @@
 #include "Logging/LogMacros.h"
 #include "Combat/AshboundCombatInterfaces.h"
 #include "Combat/AshboundCombatTypes.h"
+#include "World/AshboundRelicTypes.h"
 #include "AshboundCharacter.generated.h"
 
 class USpringArmComponent;
@@ -154,6 +155,7 @@ public:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void FellOutOfWorld(const UDamageType& DmgType) override;
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
 	// IAshboundDangerReceiver
@@ -225,6 +227,9 @@ public:
 	bool TryLevelUpStat(int32 StatIdx);
 
 	void ApplyStatLevels(int32 InVigor, int32 InEndurance, int32 InStrength, int32 InAshRunes);
+	void SetWorldRelic(EAshboundRelic Relic);
+	UFUNCTION(BlueprintPure, Category = "Relic")
+	EAshboundRelic GetWorldRelic() const { return WorldRelic; }
 	int32 GetRecentAshGain(float& OutRemainingAlpha) const;
 
 	/** Triggers a short cinematic fog-wall stride when entering the boss sanctum. */
@@ -267,6 +272,12 @@ protected:
 	void OnGrapplePressed();
 
 private:
+	FTransform LastExplorationSafeTransform = FTransform::Identity;
+	float ExplorationGroundCheckTimer = 0.f;
+	bool bHasExplorationSafeTransform = false;
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> RelicMesh;
+	EAshboundRelic WorldRelic = EAshboundRelic::None;
 	FVector2D LastMoveInput = FVector2D::ZeroVector;
 	TWeakObjectPtr<AActor> LockedTarget;
 	float OccludedSeconds = 0.0f;

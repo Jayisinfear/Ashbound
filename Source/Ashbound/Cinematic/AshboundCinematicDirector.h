@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Animation/AshboundAnimInstance.h"
 #include "AshboundCinematicDirector.generated.h"
 
 class ACineCameraActor;
@@ -58,6 +59,13 @@ struct FAshboundCineShot
 	// Look target offsets relative to head bone (or actor center + height if no head bone).
 	FVector LookOffsetStart = FVector(0.0f, 0.0f, 0.0f);
 	FVector LookOffsetEnd = FVector(0.0f, 0.0f, 0.0f);
+	// Authored speech reaction: a brief eye break leads a restrained head cue.
+	float ReactionStartNorm = 0.52f;
+	float ReactionDurationSec = 0.62f;
+	float ReactionNodDeg = 0.0f;
+	float ReactionTiltDeg = 0.0f;
+	float ReactionEyeYawDeg = 0.0f;
+	float ReactionHeadYawDeg = 0.0f;
 
 	float FocalLengthStart = 65.0f;
 	float FocalLengthEnd = 72.0f;
@@ -110,6 +118,7 @@ public:
 	/** Plays a non-blocking mid-fight or victory voice line with bottom cinema subtitle (no camera lock). */
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	void PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent = true);
+	void SetSubtitleScale(float Scale);
 
 	UFUNCTION(BlueprintPure, Category = "Cinematic")
 	bool IsCutscenePlaying() const { return ActiveCutscene != EAshboundCutsceneId::None; }
@@ -124,6 +133,9 @@ public:
 
 	/** Jumps directly to a specific shot/time for deterministic visual verification captures. */
 	void DebugFreezeShot(EAshboundCutsceneId CutsceneId, int32 ShotIndex, float NormalizedTime, float ForcedJawOpen = -1.0f);
+
+	/** Freezes a real 16-channel performance clip at an exact speech time (seconds) for visual verification. */
+	void DebugFreezePerformanceFrame(EAshboundCutsceneId CutsceneId, int32 ShotIndex, float SpeechTimeSec);
 
 	/** Verifies all dialogue WAVs and lip-sync envelopes exist and load cleanly. */
 	bool ValidateDialogueAssets(TArray<FString>& OutErrors) const;
@@ -149,6 +161,7 @@ private:
 	TWeakObjectPtr<AAshboundBossCharacter> BossActor;
 
 	TMap<FName, FLipSyncClipData> LipSyncMap;
+	TMap<FName, FFacePerformanceClip> PerformanceMap;
 	TSet<EAshboundCutsceneId> PlayedCutscenes;
 
 	EAshboundCutsceneId ActiveCutscene = EAshboundCutsceneId::None;
@@ -175,6 +188,7 @@ private:
 
 	void EnsureWidgetsAndCamera();
 	void LoadLipSyncDatabase();
+	void LoadPerformanceDatabase();
 	void ResolveCastActors();
 	void BuildShotsForCutscene(EAshboundCutsceneId CutsceneId, TArray<FAshboundCineShot>& OutShots) const;
 	void BeginShot(int32 Index);
@@ -185,6 +199,7 @@ private:
 	void TriggerSpeakerLipSync(const FAshboundCineShot& Shot);
 	void CaptureRestFaceForward(ACharacter* Char);
 	void UpdateSpeakerGazeToCamera(const FAshboundCineShot& Shot, const FVector& CamPos, bool bSnapImmediate);
+	void UpdateListenerGaze(const FAshboundCineShot& Shot, bool bSnapImmediate);
 	FVector GetActorHeadWorldLocation(AActor* Actor, float FallbackZ = 158.0f) const;
 	FVector GetActorBasisForward(ECineActorRole TargetRole) const;
 	AActor* GetRoleActor(ECineActorRole TargetRole) const;

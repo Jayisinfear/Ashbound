@@ -61,6 +61,7 @@ void AAshboundCinematicDirector::BeginPlay()
 {
 	Super::BeginPlay();
 	LoadLipSyncDatabase();
+	LoadPerformanceDatabase();
 	OwningPC = Cast<AAshboundPlayerController>(GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr);
 	EnsureWidgetsAndCamera();
 }
@@ -201,6 +202,83 @@ void AAshboundCinematicDirector::LoadLipSyncDatabase()
 	UE_LOG(LogTemp, Display, TEXT("[Cinematic] Loaded %d lip-sync dialogue curves."), LipSyncMap.Num());
 }
 
+void AAshboundCinematicDirector::LoadPerformanceDatabase()
+{
+	PerformanceMap.Reset();
+	const FString FilePath = FPaths::Combine(FPaths::ProjectDir(), TEXT("Data/Dialogue_Performance.txt"));
+	FString RawText;
+	if (!FFileHelper::LoadFileToString(RawText, *FilePath))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Cinematic] Could not load performance data at %s"), *FilePath);
+		return;
+	}
+	auto ParseFloatStrict = [](const FString& Token, float& OutVal) -> bool
+	{
+		const FString Trimmed = Token.TrimStartAndEnd();
+		return !Trimmed.IsEmpty() && LexTryParseString(OutVal, *Trimmed) && FMath::IsFinite(OutVal);
+	};
+	auto ParseChannel = [&](const FString& Col, float MinV, float MaxV, TArray<float>& OutArr) -> bool
+	{
+		TArray<FString> Toks;
+		Col.ParseIntoArrayWS(Toks);
+		if (Toks.IsEmpty()) { return false; }
+		OutArr.Reserve(Toks.Num());
+		for (const FString& T : Toks)
+		{
+			float V = 0.0f;
+			if (!ParseFloatStrict(T, V)) { return false; }
+			OutArr.Add(FMath::Clamp(V, MinV, MaxV));
+		}
+		return true;
+	};
+
+	TArray<FString> Lines;
+	RawText.ParseIntoArrayLines(Lines, true);
+	for (const FString& Line : Lines)
+	{
+		TArray<FString> Cols;
+		Line.ParseIntoArray(Cols, TEXT("|"), false);
+		// Format: ID|DUR|FPS|N|16 channels (indices 4..19)
+		if (Cols.Num() < 20)
+		{
+			continue;
+		}
+		const FName LineId(*Cols[0].TrimStartAndEnd());
+		FFacePerformanceClip Clip;
+		if (LineId.IsNone() || !ParseFloatStrict(Cols[1], Clip.DurationSec) || Clip.DurationSec <= 0.0f ||
+			!ParseFloatStrict(Cols[2], Clip.SampleFPS) || Clip.SampleFPS <= 0.0f)
+		{
+			continue;
+		}
+		const bool bOk =
+			ParseChannel(Cols[4],  0.0f, 1.0f, Clip.Jaw) &&
+			ParseChannel(Cols[5],  0.0f, 1.0f, Clip.Pucker) &&
+			ParseChannel(Cols[6],  0.0f, 1.0f, Clip.Wide) &&
+			ParseChannel(Cols[7],  0.0f, 1.0f, Clip.Close) &&
+			ParseChannel(Cols[8],  0.0f, 1.0f, Clip.FV) &&
+			ParseChannel(Cols[9],  0.0f, 1.0f, Clip.Upper) &&
+			ParseChannel(Cols[10], 0.0f, 1.0f, Clip.Tongue) &&
+			ParseChannel(Cols[11], 0.0f, 1.0f, Clip.BrowRaise) &&
+			ParseChannel(Cols[12], 0.0f, 1.0f, Clip.BrowFurrow) &&
+			ParseChannel(Cols[13], 0.0f, 1.0f, Clip.Squint) &&
+			ParseChannel(Cols[14], -1.0f, 1.0f, Clip.EyeYaw) &&
+			ParseChannel(Cols[15], -1.0f, 1.0f, Clip.EyePitch) &&
+			ParseChannel(Cols[16], 0.0f, 1.0f, Clip.Blink) &&
+			ParseChannel(Cols[17], -1.0f, 1.0f, Clip.HeadNod) &&
+			ParseChannel(Cols[18], -1.0f, 1.0f, Clip.HeadTilt) &&
+			ParseChannel(Cols[19], -1.0f, 1.0f, Clip.HeadYaw);
+		if (bOk)
+		{
+			PerformanceMap.Add(LineId, MoveTemp(Clip));
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Cinematic] Skipping malformed performance row: %s"), *LineId.ToString());
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("[Cinematic] Loaded %d 16-channel facial performance clips."), PerformanceMap.Num());
+}
+
 bool AAshboundCinematicDirector::ValidateDialogueAssets(TArray<FString>& OutErrors) const
 {
 	bool bAllOk = true;
@@ -306,6 +384,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.CamLocalEnd = FVector(285.0f, -42.0f, 16.0f);
 			S.LookOffsetStart = FVector(0.0f, 0.0f, -16.0f);
 			S.LookOffsetEnd = FVector(0.0f, 0.0f, -8.0f);
+			S.ReactionStartNorm = 0.58f; S.ReactionDurationSec = 0.48f; S.ReactionNodDeg = 1.1f; S.ReactionTiltDeg = 0.8f; S.ReactionEyeYawDeg = -3.2f; S.ReactionHeadYawDeg = -2.8f;
 			S.FocalLengthStart = 38.0f;
 			S.FocalLengthEnd = 48.0f;
 			S.Aperture = 3.2f;
@@ -316,7 +395,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.FillLocalOffset = FVector(105.0f, 65.0f, 32.0f);
 			OutShots.Add(S);
 		}
-		// Shot 2: Near-front medium close-up on Kael looking straight into the lens before speaking.
+		// Shot 2: Near-front close-up on Kael. Keep his eye-line on Jin just beside the lens.
 		{
 			FAshboundCineShot S;
 			S.LineId = TEXT("DLG_Act1_02_Kael_BoldWords");
@@ -328,6 +407,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.CamLocalEnd = FVector(124.0f, -10.0f, 2.0f);
 			S.LookOffsetStart = FVector(0.0f, 0.0f, -5.0f);
 			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.ReactionStartNorm = 0.38f; S.ReactionDurationSec = 0.66f; S.ReactionNodDeg = 0.5f; S.ReactionTiltDeg = -2.2f; S.ReactionEyeYawDeg = -4.2f; S.ReactionHeadYawDeg = -3.6f;
 			S.FocalLengthStart = 55.0f;
 			S.FocalLengthEnd = 64.0f;
 			S.Aperture = 2.8f;
@@ -338,7 +418,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.FillLocalOffset = FVector(95.0f, -58.0f, 28.0f);
 			OutShots.Add(S);
 		}
-		// Shot 3: Reverse near-front medium close-up on Warden Jin looking straight into the lens before speaking.
+		// Shot 3: Reverse close-up on Jin, held on Kael's eye-line with a brief weighing glance.
 		{
 			FAshboundCineShot S;
 			S.LineId = TEXT("DLG_Act1_03_Warden_Mercy");
@@ -350,6 +430,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.CamLocalEnd = FVector(122.0f, -12.0f, 3.0f);
 			S.LookOffsetStart = FVector(0.0f, 0.0f, -6.0f);
 			S.LookOffsetEnd = FVector(0.0f, 0.0f, -4.0f);
+			S.ReactionStartNorm = 0.64f; S.ReactionDurationSec = 0.54f; S.ReactionNodDeg = 1.8f; S.ReactionTiltDeg = -0.6f; S.ReactionEyeYawDeg = 2.6f; S.ReactionHeadYawDeg = 2.5f;
 			S.FocalLengthStart = 56.0f;
 			S.FocalLengthEnd = 66.0f;
 			S.Aperture = 2.8f;
@@ -360,7 +441,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.FillLocalOffset = FVector(95.0f, -55.0f, 28.0f);
 			OutShots.Add(S);
 		}
-		// Shot 4: Low heroic push-in on Kael locking eyes into the camera before cutting straight into gameplay!
+		// Shot 4: Low heroic push-in; Kael returns his gaze to Jin for the final line before the cut.
 		{
 			FAshboundCineShot S;
 			S.LineId = TEXT("DLG_Act1_04_Kael_NoBack");
@@ -372,6 +453,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.CamLocalEnd = FVector(130.0f, -8.0f, 0.0f);
 			S.LookOffsetStart = FVector(0.0f, 0.0f, -5.0f);
 			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.ReactionStartNorm = 0.56f; S.ReactionDurationSec = 0.58f; S.ReactionNodDeg = 2.8f; S.ReactionTiltDeg = 0.3f; S.ReactionEyeYawDeg = 1.4f; S.ReactionHeadYawDeg = 2.2f;
 			S.FocalLengthStart = 50.0f;
 			S.FocalLengthEnd = 60.0f;
 			S.Aperture = 2.8f;
@@ -385,7 +467,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 	}
 	else if (CutsceneId == EAshboundCutsceneId::Act2_ToriiThreshold)
 	{
-		// Shot 1: Heroic portrait of Kael looking into the camera before speaking.
+		// Shot 1: Heroic portrait of Kael speaking to Jin beside the camera axis.
 		{
 			FAshboundCineShot S;
 			S.LineId = TEXT("DLG_Act2_01_Kael_Committed");
@@ -397,6 +479,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.CamLocalEnd = FVector(128.0f, -10.0f, 2.0f);
 			S.LookOffsetStart = FVector(0.0f, 0.0f, -5.0f);
 			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.ReactionStartNorm = 0.52f; S.ReactionDurationSec = 0.56f; S.ReactionNodDeg = 2.1f; S.ReactionTiltDeg = 0.4f; S.ReactionEyeYawDeg = -1.8f; S.ReactionHeadYawDeg = -1.8f;
 			S.FocalLengthStart = 52.0f;
 			S.FocalLengthEnd = 62.0f;
 			S.Aperture = 2.8f;
@@ -416,6 +499,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.SpeakerRole = ECineActorRole::Boss;
 			S.FocusRole = ECineActorRole::Boss;
 			S.bUseBossAccent = true;
+			S.ReactionStartNorm = 0.34f; S.ReactionDurationSec = 0.72f; S.ReactionNodDeg = -1.3f; S.ReactionTiltDeg = 0.6f; S.ReactionEyeYawDeg = 2.8f; S.ReactionHeadYawDeg = 2.1f;
 			S.bUseWorldAnchor = true;
 			S.WorldCamStart = FVector(-140.0f, 75.0f, 155.0f);
 			S.WorldCamEnd = FVector(380.0f, 46.0f, 158.0f);
@@ -443,6 +527,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.SpeakerRole = ECineActorRole::Boss;
 			S.FocusRole = ECineActorRole::Boss;
 			S.bUseBossAccent = true;
+			S.ReactionStartNorm = 0.54f; S.ReactionDurationSec = 0.76f; S.ReactionNodDeg = 1.3f; S.ReactionTiltDeg = -0.5f; S.ReactionEyeYawDeg = -2.1f; S.ReactionHeadYawDeg = -1.9f;
 			S.bDriveBossArmorMorph = true;
 			S.BossMorphStart = 0.0f;
 			S.BossMorphEnd = 0.35f;
@@ -460,7 +545,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.FillLocalOffset = FVector(145.0f, 105.0f, 78.0f);
 			OutShots.Add(S);
 		}
-		// Shot 2: Defiant medium close-up on Kael locking eyes straight into the lens!
+		// Shot 2: Defiant close-up on Kael, eyes returning to Sevarog just off the lens after the opening beat.
 		{
 			FAshboundCineShot S;
 			S.LineId = TEXT("DLG_Act3_02_Kael_NoBoast");
@@ -472,6 +557,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.CamLocalEnd = FVector(124.0f, -10.0f, 2.0f);
 			S.LookOffsetStart = FVector(0.0f, 0.0f, -5.0f);
 			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.ReactionStartNorm = 0.46f; S.ReactionDurationSec = 0.58f; S.ReactionNodDeg = 1.7f; S.ReactionTiltDeg = -1.1f; S.ReactionEyeYawDeg = 3.0f; S.ReactionHeadYawDeg = 3.4f;
 			S.FocalLengthStart = 56.0f;
 			S.FocalLengthEnd = 66.0f;
 			S.Aperture = 2.8f;
@@ -491,6 +577,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.SpeakerRole = ECineActorRole::Boss;
 			S.FocusRole = ECineActorRole::Boss;
 			S.bUseBossAccent = true;
+			S.ReactionStartNorm = 0.49f; S.ReactionDurationSec = 0.82f; S.ReactionNodDeg = -1.7f; S.ReactionTiltDeg = 0.9f; S.ReactionEyeYawDeg = 2.7f; S.ReactionHeadYawDeg = 3.0f;
 			S.bDriveBossArmorMorph = true;
 			S.BossMorphStart = 0.35f;
 			S.BossMorphEnd = 1.0f;
@@ -508,7 +595,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.FillLocalOffset = FVector(135.0f, -80.0f, 72.0f);
 			OutShots.Add(S);
 		}
-		// Shot 4: Kael locks eyes with the camera -> slam cut straight into the boss duel!
+		// Shot 4: Kael turns his attention back to Sevarog, then the edit slams into the duel.
 		{
 			FAshboundCineShot S;
 			S.LineId = TEXT("DLG_Act3_04_Kael_Stand");
@@ -520,6 +607,7 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.CamLocalEnd = FVector(126.0f, -8.0f, 0.0f);
 			S.LookOffsetStart = FVector(0.0f, 0.0f, -5.0f);
 			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
+			S.ReactionStartNorm = 0.60f; S.ReactionDurationSec = 0.62f; S.ReactionNodDeg = 3.2f; S.ReactionTiltDeg = 0.7f; S.ReactionEyeYawDeg = -1.5f; S.ReactionHeadYawDeg = -2.6f;
 			S.FocalLengthStart = 52.0f;
 			S.FocalLengthEnd = 64.0f;
 			S.Aperture = 2.8f;
@@ -814,14 +902,21 @@ void AAshboundCinematicDirector::UpdateSpeakerGazeToCamera(const FAshboundCineSh
 	{
 		return;
 	}
+	const ECineActorRole PartnerRole = (Shot.SpeakerRole == ECineActorRole::Player)
+		? ECineActorRole::Warden
+		: ECineActorRole::Player;
+	AActor* ConversationPartner = GetRoleActor(PartnerRole);
+	const FVector GazePoint = ConversationPartner
+		? GetActorHeadWorldLocation(ConversationPartner, Shot.SpeakerRole == ECineActorRole::Boss ? 195.0f : 158.0f)
+		: CamPos + (CineCamera ? CineCamera->GetActorRightVector() : FVector::RightVector) * 22.0f + FVector::UpVector * 5.0f;
 	if (Shot.SpeakerRole == ECineActorRole::Boss)
 	{
-		// Sevarog has no facial bone rig, so turn his hood/torso directly toward the camera before speaking!
-		FVector ToCam = CamPos - Speaker->GetActorLocation();
-		ToCam.Z = 0.0f;
-		if (!ToCam.IsNearlyZero())
+		// Sevarog has no facial rig; orient his hood and torso toward the other speaker, not the lens.
+		FVector ToPartner = GazePoint - Speaker->GetActorLocation();
+		ToPartner.Z = 0.0f;
+		if (!ToPartner.IsNearlyZero())
 		{
-			const FRotator DesiredRot = ToCam.Rotation();
+			const FRotator DesiredRot = ToPartner.Rotation();
 			if (bSnapImmediate)
 			{
 				Speaker->SetActorRotation(DesiredRot);
@@ -851,7 +946,9 @@ void AAshboundCinematicDirector::UpdateSpeakerGazeToCamera(const FAshboundCineSh
 	const FVector PivotWorld = SM->DoesSocketExist(TEXT("head"))
 		? SM->GetSocketLocation(TEXT("head"))
 		: GetActorHeadWorldLocation(Char, 158.0f);
-	const FVector ToCamWorld = (CamPos - PivotWorld).GetSafeNormal();
+	// In a dialogue close-up, look at the scene partner just off lens. The camera is
+	// a fallback for solo lines, not the default target for every speaker.
+	const FVector ToCamWorld = (GazePoint - PivotWorld).GetSafeNormal();
 	if (ToCamWorld.IsNearlyZero())
 	{
 		return;
@@ -861,6 +958,44 @@ void AAshboundCinematicDirector::UpdateSpeakerGazeToCamera(const FAshboundCineSh
 	// Mesh forward axis in component space is +Y (Yaw = +90 deg). Clamp cleanly relative to body forward.
 	const float RelYaw = FMath::Clamp(FMath::FindDeltaAngleDegrees(90.0f, RawCompRot.Yaw), -42.0f, 42.0f);
 	const float RelPitch = FMath::Clamp(RawCompRot.Pitch, -18.0f, 18.0f);
+	const FVector ClampedFwdComp = FRotator(RelPitch, 90.0f + RelYaw, 0.0f).Vector().GetSafeNormal();
+	// Note: Paragon head bone uses +Y nose forward and +X up; FRotationMatrix::MakeFromYX(YAxis, XAxis) matches it!
+	const FRotator TargetHeadCompRot = FRotationMatrix::MakeFromYX(ClampedFwdComp, FVector::UpVector).Rotator();
+	AI->SetCutsceneGazeTarget(true, TargetHeadCompRot, bSnapImmediate);
+}
+
+void AAshboundCinematicDirector::UpdateListenerGaze(const FAshboundCineShot& Shot, bool bSnapImmediate)
+{
+	AActor* Speaker = GetRoleActor(Shot.SpeakerRole);
+	AActor* Listener = (Shot.SpeakerRole == ECineActorRole::Player)
+		? GetRoleActor(ECineActorRole::Warden)
+		: GetRoleActor(ECineActorRole::Player);
+	ACharacter* ListenerChar = Cast<ACharacter>(Listener);
+	if (!Speaker || !ListenerChar || !ListenerChar->GetMesh())
+	{
+		return;
+	}
+
+	UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(ListenerChar->GetMesh()->GetAnimInstance());
+	if (!AI)
+	{
+		return;
+	}
+
+	const FVector TargetPoint = GetActorHeadWorldLocation(Speaker, Shot.SpeakerRole == ECineActorRole::Boss ? 195.0f : 158.0f);
+	const FVector PivotWorld = ListenerChar->GetMesh()->DoesSocketExist(TEXT("head"))
+		? ListenerChar->GetMesh()->GetSocketLocation(TEXT("head"))
+		: GetActorHeadWorldLocation(ListenerChar, 158.0f);
+	const FVector ToTargetComp = ListenerChar->GetMesh()->GetComponentTransform()
+		.InverseTransformVectorNoScale((TargetPoint - PivotWorld).GetSafeNormal()).GetSafeNormal();
+	if (ToTargetComp.IsNearlyZero())
+	{
+		return;
+	}
+
+	const FRotator RawCompRot = ToTargetComp.Rotation();
+	const float RelYaw = FMath::Clamp(FMath::FindDeltaAngleDegrees(90.0f, RawCompRot.Yaw), -48.0f, 48.0f);
+	const float RelPitch = FMath::Clamp(RawCompRot.Pitch, -22.0f, 22.0f);
 	const FVector ClampedFwdComp = FRotator(RelPitch, 90.0f + RelYaw, 0.0f).Vector().GetSafeNormal();
 	const FRotator TargetHeadCompRot = FRotationMatrix::MakeFromYX(ClampedFwdComp, FVector::UpVector).Rotator();
 	AI->SetCutsceneGazeTarget(true, TargetHeadCompRot, bSnapImmediate);
@@ -876,16 +1011,28 @@ void AAshboundCinematicDirector::TriggerSpeakerLipSync(const FAshboundCineShot& 
 			ActiveVOComp->bIsUISound = true;
 		}
 	}
-	if (const FLipSyncClipData* Lip = LipSyncMap.Find(Shot.LineId))
+	AActor* Speaker = GetRoleActor(Shot.SpeakerRole);
+	ACharacter* Char = Cast<ACharacter>(Speaker);
+	UAshboundAnimInstance* AI = (Char && Char->GetMesh()) ? Cast<UAshboundAnimInstance>(Char->GetMesh()->GetAnimInstance()) : nullptr;
+	if (!AI)
 	{
-		AActor* Speaker = GetRoleActor(Shot.SpeakerRole);
-		if (ACharacter* Char = Cast<ACharacter>(Speaker))
-		{
-			if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(Char->GetMesh() ? Char->GetMesh()->GetAnimInstance() : nullptr))
-			{
-				AI->PlayDialogueLipSync(Lip->Amp, Lip->Bright, Lip->SampleFPS, Lip->DurationSec, FRotator::ZeroRotator);
-			}
-		}
+		return;
+	}
+	bool bMatchedClip = false;
+	if (const FFacePerformanceClip* Perf = PerformanceMap.Find(Shot.LineId); Perf && Perf->IsValid())
+	{
+		AI->PlayDialoguePerformance(*Perf);
+		bMatchedClip = true;
+	}
+	else if (const FLipSyncClipData* Lip = LipSyncMap.Find(Shot.LineId); Lip && Lip->Amp.Num() > 0)
+	{
+		AI->PlayDialogueLipSync(Lip->Amp, Lip->Bright, Lip->SampleFPS, Lip->DurationSec, FRotator::ZeroRotator);
+		bMatchedClip = true;
+	}
+	if (bMatchedClip)
+	{
+		AI->SetCutsceneReactionCue(Shot.ReactionStartNorm, Shot.ReactionDurationSec,
+			Shot.ReactionNodDeg, Shot.ReactionTiltDeg, Shot.ReactionEyeYawDeg, Shot.ReactionHeadYawDeg);
 	}
 }
 
@@ -977,8 +1124,9 @@ void AAshboundCinematicDirector::UpdateShotCameraAndLighting(const FAshboundCine
 		CC->FocusSettings.ManualFocusDistance = FMath::Max(25.0f, FVector::Dist(CamPos, LookPos));
 	}
 
-	// Aim the active speaker's head & eye-line directly into the camera lens!
+	// Aim the speaker slightly beside lens and let the listener follow the speaker.
 	UpdateSpeakerGazeToCamera(Shot, CamPos, bDebugFrozen);
+	UpdateListenerGaze(Shot, bDebugFrozen);
 
 	// Sculpt active speaker's face with soft key/rim bounce light!
 	if (KeyFillLight)
@@ -1177,6 +1325,14 @@ void AAshboundCinematicDirector::PlayFloatingVoiceBeat(FName LineId, const FText
 	bFloatingSubActive = true;
 }
 
+void AAshboundCinematicDirector::SetSubtitleScale(float Scale)
+{
+	if (CineWidget)
+	{
+		CineWidget->SetSubtitleScale(Scale);
+	}
+}
+
 void AAshboundCinematicDirector::SetAllEnemiesCinematicPaused(bool bPaused)
 {
 	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
@@ -1307,4 +1463,28 @@ void AAshboundCinematicDirector::DebugFreezeShot(EAshboundCutsceneId CutsceneId,
 		CineWidget->TickAnimation(1.0f);
 	}
 	UpdateShotCameraAndLighting(Shot, ClampedT);
+}
+
+void AAshboundCinematicDirector::DebugFreezePerformanceFrame(EAshboundCutsceneId CutsceneId, int32 ShotIndex, float SpeechTimeSec)
+{
+	DebugFreezeShot(CutsceneId, ShotIndex, 0.48f, -1.0f);
+	if (!ActiveShots.IsValidIndex(ShotIndex))
+	{
+		return;
+	}
+	const FAshboundCineShot& Shot = ActiveShots[ShotIndex];
+	if (const FFacePerformanceClip* Perf = PerformanceMap.Find(Shot.LineId))
+	{
+		if (ACharacter* Spk = Cast<ACharacter>(GetRoleActor(Shot.SpeakerRole)))
+		{
+			if (UAshboundAnimInstance* AI = Cast<UAshboundAnimInstance>(Spk->GetMesh() ? Spk->GetMesh()->GetAnimInstance() : nullptr))
+			{
+				AI->SetDebugPerformanceTime(*Perf, SpeechTimeSec);
+			}
+		}
+	}
+	if (CineCamera)
+	{
+		UpdateSpeakerGazeToCamera(Shot, CineCamera->GetActorLocation(), true);
+	}
 }

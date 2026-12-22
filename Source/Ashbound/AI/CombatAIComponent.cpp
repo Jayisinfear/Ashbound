@@ -45,6 +45,70 @@ void UCombatAIComponent::BeginPlay()
 	{
 		AggroRange = 680.0f;
 	}
+	const bool bOwnerIsBoss = (Cast<AAshboundBossCharacter>(GetOwner()) != nullptr);
+	if (!bIsFeelGauntletDummy && !bOwnerIsBoss && CombatStyle == ECombatAIStyle::Auto && GetOwner())
+	{
+		// Stable per placed actor, so a formation keeps its archetype between launches.
+		static constexpr ECombatAIStyle AutoStyles[] = {
+			ECombatAIStyle::Duelist,
+			ECombatAIStyle::Aggressor,
+			ECombatAIStyle::Sentinel
+		};
+		const uint32 StyleHash = GetTypeHash(GetOwner()->GetName());
+		CombatStyle = AutoStyles[StyleHash % UE_ARRAY_COUNT(AutoStyles)];
+	}
+	if (!bIsFeelGauntletDummy && !bOwnerIsBoss)
+	{
+		switch (CombatStyle)
+		{
+		case ECombatAIStyle::Aggressor:
+			PreferredCombatDist = FMath::Min(PreferredCombatDist, 175.0f);
+			DecisionIntervalSec = FMath::Clamp(DecisionIntervalSec * 0.78f, 0.26f, 0.48f);
+			DeflectReactionChance = 0.34f;
+			BlockReactionChance = 0.24f;
+			break;
+		case ECombatAIStyle::Sentinel:
+			PreferredCombatDist = FMath::Max(PreferredCombatDist, 250.0f);
+			DecisionIntervalSec = FMath::Clamp(DecisionIntervalSec * 1.18f, 0.42f, 0.72f);
+			DeflectReactionChance = 0.60f;
+			BlockReactionChance = 0.28f;
+			break;
+		case ECombatAIStyle::Duelist:
+			PreferredCombatDist = FMath::Clamp(PreferredCombatDist, 190.0f, 225.0f);
+			DeflectReactionChance = 0.52f;
+			BlockReactionChance = 0.24f;
+			break;
+		default:
+			break;
+		}
+	}
+	else if (!bIsFeelGauntletDummy && bOwnerIsBoss && CombatStyle != ECombatAIStyle::Auto)
+	{
+		// Arena Sevarog stays Auto so balanced combat tests remain unchanged; world guardians gain distinct archetypes.
+		switch (CombatStyle)
+		{
+		case ECombatAIStyle::Duelist:
+			PreferredCombatDist = FMath::Clamp(PreferredCombatDist, 170.0f, 195.0f);
+			DecisionIntervalSec = FMath::Clamp(DecisionIntervalSec * 0.80f, 0.22f, 0.30f);
+			DeflectReactionChance = 0.65f;
+			BlockReactionChance = 0.20f;
+			break;
+		case ECombatAIStyle::Aggressor:
+			PreferredCombatDist = FMath::Min(PreferredCombatDist, 165.0f);
+			DecisionIntervalSec = FMath::Clamp(DecisionIntervalSec * 0.76f, 0.20f, 0.28f);
+			DeflectReactionChance = 0.42f;
+			BlockReactionChance = 0.22f;
+			break;
+		case ECombatAIStyle::Sentinel:
+			PreferredCombatDist = FMath::Max(PreferredCombatDist, 250.0f);
+			DecisionIntervalSec = FMath::Clamp(DecisionIntervalSec * 1.24f, 0.40f, 0.52f);
+			DeflectReactionChance = 0.68f;
+			BlockReactionChance = 0.30f;
+			break;
+		default:
+			break;
+		}
+	}
 	BaseDecisionIntervalSec = DecisionIntervalSec;
 	bEncounterActivated = !bAwaitEncounterActivation;
 	RngStream.Initialize(RandomSeed);
@@ -576,16 +640,49 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 			LastStartedAttackId = Chosen->AttackId;
 			MoveCooldownReadyTimes.Add(Chosen->AttackId, Now + static_cast<double>(Chosen->CooldownSec));
 			PendingComboQueue.Empty();
-			if (Chosen->AttackId == TEXT("Boss_Combo_1"))
+			if (Chosen->AttackId == TEXT("Enemy_Slash_1"))
 			{
-				const float ChainChance = (CurrentPhase >= 2) ? 0.85f : 0.60f;
+				const float FollowupChance = CombatStyle == ECombatAIStyle::Aggressor ? 0.68f
+					: (CombatStyle == ECombatAIStyle::Duelist ? 0.40f : 0.18f);
+				if (RngStream.FRand() <= FollowupChance)
+				{
+					PendingComboQueue.Add(TEXT("Enemy_Slash_2"));
+				}
+			}
+			else if (Chosen->AttackId == TEXT("Boss_Combo_1"))
+			{
+				float ChainChance = (CurrentPhase >= 2) ? 0.85f : 0.60f;
+				if (CombatStyle == ECombatAIStyle::Aggressor)
+				{
+					ChainChance = (CurrentPhase >= 2) ? 0.95f : 0.82f;
+				}
+				else if (CombatStyle == ECombatAIStyle::Duelist)
+				{
+					ChainChance = (CurrentPhase >= 2) ? 0.92f : 0.75f;
+				}
+				else if (CombatStyle == ECombatAIStyle::Sentinel)
+				{
+					ChainChance = (CurrentPhase >= 2) ? 0.78f : 0.52f;
+				}
 				if (RngStream.FRand() <= ChainChance)
 				{
 					PendingComboQueue.Add(TEXT("Boss_Combo_2"));
 					if (CurrentPhase >= 2)
 					{
 						const float FinisherRoll = RngStream.FRand();
-						if (FinisherRoll < 0.35f)
+						if (CombatStyle == ECombatAIStyle::Aggressor)
+						{
+							PendingComboQueue.Add(FinisherRoll < 0.50f ? TEXT("Boss_RollCatch_Cleaver") : TEXT("Boss_HeavyOverhead"));
+						}
+						else if (CombatStyle == ECombatAIStyle::Duelist)
+						{
+							PendingComboQueue.Add(FinisherRoll < 0.55f ? TEXT("Boss_PerilousThrust") : TEXT("Boss_PerilousSweep"));
+						}
+						else if (CombatStyle == ECombatAIStyle::Sentinel)
+						{
+							PendingComboQueue.Add(FinisherRoll < 0.45f ? TEXT("Boss_DelayedStrike") : (FinisherRoll < 0.80f ? TEXT("Boss_PerilousSweep") : TEXT("Boss_RollCatch_Cleaver")));
+						}
+						else if (FinisherRoll < 0.35f)
 						{
 							PendingComboQueue.Add(TEXT("Boss_RollCatch_Cleaver"));
 						}
@@ -598,6 +695,20 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 							PendingComboQueue.Add(TEXT("Boss_HeavyOverhead"));
 						}
 					}
+					else if (CombatStyle == ECombatAIStyle::Aggressor)
+					{
+						if (RngStream.FRand() < 0.58f)
+						{
+							PendingComboQueue.Add(TEXT("Boss_HeavyOverhead"));
+						}
+					}
+					else if (CombatStyle == ECombatAIStyle::Sentinel)
+					{
+						if (RngStream.FRand() < 0.48f)
+						{
+							PendingComboQueue.Add(TEXT("Boss_DelayedStrike"));
+						}
+					}
 					else if (RngStream.FRand() < 0.35f)
 					{
 						PendingComboQueue.Add(TEXT("Boss_HeavyOverhead"));
@@ -607,18 +718,26 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 			else if (Chosen->AttackId == TEXT("Boss_FastFlurry_1"))
 			{
 				PendingComboQueue.Add(TEXT("Boss_FastFlurry_2"));
-				if (CurrentPhase >= 2 || RngStream.FRand() < 0.60f)
+				const float ThirdFlurryChance = (CombatStyle == ECombatAIStyle::Duelist) ? 0.90f
+					: (CombatStyle == ECombatAIStyle::Aggressor ? 0.72f : 0.45f);
+				if (CurrentPhase >= 2 || RngStream.FRand() < ThirdFlurryChance)
 				{
 					PendingComboQueue.Add(TEXT("Boss_FastFlurry_3"));
 				}
-				if (CurrentPhase >= 2 && RngStream.FRand() < 0.45f)
+				const float ThrustFinisherChance = (CombatStyle == ECombatAIStyle::Duelist) ? 0.68f : 0.45f;
+				if (CurrentPhase >= 2 && RngStream.FRand() < ThrustFinisherChance)
 				{
 					PendingComboQueue.Add(TEXT("Boss_PerilousThrust"));
 				}
 			}
-			else if (Chosen->AttackId == TEXT("Boss_AerialSlam") && CurrentPhase >= 2 && RngStream.FRand() < 0.65f)
+			else if (Chosen->AttackId == TEXT("Boss_AerialSlam") && CurrentPhase >= 2)
 			{
-				PendingComboQueue.Add(TEXT("Boss_FastFlurry_2"));
+				const float SlamFollowChance = (CombatStyle == ECombatAIStyle::Aggressor) ? 0.85f
+					: (CombatStyle == ECombatAIStyle::Sentinel ? 0.40f : 0.65f);
+				if (RngStream.FRand() < SlamFollowChance)
+				{
+					PendingComboQueue.Add(CombatStyle == ECombatAIStyle::Aggressor ? TEXT("Boss_RollCatch_Cleaver") : TEXT("Boss_FastFlurry_2"));
+				}
 			}
 			RemainingComboFollowups = PendingComboQueue.Num();
 		}
@@ -633,6 +752,7 @@ const FBossMoveRow* UCombatAIComponent::PickWeightedMove(float DistanceToTarget,
 	}
 
 	TArray<const FBossMoveRow*> Candidates;
+	TArray<double> CandidateWeights;
 	double TotalWeight = 0.0;
 
 	const bool bOwnerIsBoss = (Cast<AAshboundBossCharacter>(GetOwner()) != nullptr);
@@ -676,8 +796,60 @@ const FBossMoveRow* UCombatAIComponent::PickWeightedMove(float DistanceToTarget,
 				continue;
 			}
 		}
+		double StyleMultiplier = 1.0;
+		if (!bOwnerIsBoss)
+		{
+			const bool bFirstSlash = Row->AttackId == TEXT("Enemy_Slash_1");
+			const bool bSecondSlash = Row->AttackId == TEXT("Enemy_Slash_2");
+			if (CombatStyle == ECombatAIStyle::Aggressor)
+			{
+				StyleMultiplier = bSecondSlash ? 1.35 : (bFirstSlash ? 0.78 : 1.0);
+			}
+			else if (CombatStyle == ECombatAIStyle::Sentinel)
+			{
+				StyleMultiplier = bFirstSlash ? 1.32 : (bSecondSlash ? 0.82 : 1.0);
+			}
+			else if (CombatStyle == ECombatAIStyle::Duelist)
+			{
+				StyleMultiplier = bSecondSlash ? 1.08 : 1.0;
+			}
+		}
+		else if (CombatStyle != ECombatAIStyle::Auto)
+		{
+			const FName Id = Row->AttackId;
+			if (CombatStyle == ECombatAIStyle::Duelist)
+			{
+				// Vael / Grove: fast flurries, swift combos, agile gap-closers; fewer heavy delays.
+				if (Id == TEXT("Boss_FastFlurry_1") || Id == TEXT("Boss_FastFlurry_3")) { StyleMultiplier = 1.85; }
+				else if (Id == TEXT("Boss_Combo_1") || Id == TEXT("Boss_Combo_2")) { StyleMultiplier = 1.35; }
+				else if (Id == TEXT("Boss_PerilousThrust")) { StyleMultiplier = 1.30; }
+				else if (Id == TEXT("Boss_AerialSlam")) { StyleMultiplier = 1.15; }
+				else if (Id == TEXT("Boss_DelayedStrike")) { StyleMultiplier = 0.55; }
+				else if (Id == TEXT("Boss_HeavyOverhead") || Id == TEXT("Boss_RollCatch_Cleaver")) { StyleMultiplier = 0.68; }
+			}
+			else if (CombatStyle == ECombatAIStyle::Aggressor)
+			{
+				// Orun / Foundry: relentless slams, heavy overheads, roll-catch cleavers.
+				if (Id == TEXT("Boss_AerialSlam")) { StyleMultiplier = 1.85; }
+				else if (Id == TEXT("Boss_HeavyOverhead")) { StyleMultiplier = 1.75; }
+				else if (Id == TEXT("Boss_RollCatch_Cleaver")) { StyleMultiplier = 1.70; }
+				else if (Id == TEXT("Boss_Combo_1")) { StyleMultiplier = 1.30; }
+				else if (Id == TEXT("Boss_DelayedStrike")) { StyleMultiplier = 0.72; }
+			}
+			else if (CombatStyle == ECombatAIStyle::Sentinel)
+			{
+				// Ithren / Citadel: commanding patience, delayed feints, perilous sweeps & thrusts.
+				if (Id == TEXT("Boss_DelayedStrike")) { StyleMultiplier = 1.85; }
+				else if (Id == TEXT("Boss_PerilousSweep")) { StyleMultiplier = 1.80; }
+				else if (Id == TEXT("Boss_PerilousThrust")) { StyleMultiplier = 1.75; }
+				else if (Id == TEXT("Boss_RollCatch_Cleaver")) { StyleMultiplier = 1.45; }
+				else if (Id == TEXT("Boss_FastFlurry_1") || Id == TEXT("Boss_FastFlurry_3")) { StyleMultiplier = 0.50; }
+			}
+		}
+		const double EffectiveWeight = static_cast<double>(Row->Weight) * StyleMultiplier;
 		Candidates.Add(Row);
-		TotalWeight += static_cast<double>(Row->Weight);
+		CandidateWeights.Add(EffectiveWeight);
+		TotalWeight += EffectiveWeight;
 	}
 
 	if (Candidates.Num() == 0 || !FMath::IsFinite(TotalWeight) || TotalWeight <= 0.0)
@@ -686,12 +858,12 @@ const FBossMoveRow* UCombatAIComponent::PickWeightedMove(float DistanceToTarget,
 	}
 
 	double Pick = static_cast<double>(RngStream.FRand()) * TotalWeight;
-	for (const FBossMoveRow* Row : Candidates)
+	for (int32 CandidateIndex = 0; CandidateIndex < Candidates.Num(); ++CandidateIndex)
 	{
-		Pick -= static_cast<double>(Row->Weight);
+		Pick -= CandidateWeights[CandidateIndex];
 		if (Pick < 0.0)
 		{
-			return Row;
+			return Candidates[CandidateIndex];
 		}
 	}
 	return Candidates.Last();

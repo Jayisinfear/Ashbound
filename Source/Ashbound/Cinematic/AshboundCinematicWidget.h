@@ -18,6 +18,7 @@ public:
 	void SetLetterboxTarget(float Alpha01);
 	void SetFadeAlpha(float Alpha01);
 	void SetSubtitle(const FText& SpeakerName, const FText& LineText, bool bIsBossSpeaker);
+	void SetSubtitleScale(float Scale);
 	void ClearSubtitle();
 	void SetShowSkipHint(bool bShow);
 	void SetSubtitleOnlyMode(bool bSubOnly);
@@ -38,6 +39,7 @@ private:
 	bool bSkipVisible = false;
 	bool bSubtitleOnly = false;
 	bool bBossAccent = false;
+	float SubtitleScale = 1.0f;
 
 	FText ActiveSpeaker;
 	FText ActiveLine;

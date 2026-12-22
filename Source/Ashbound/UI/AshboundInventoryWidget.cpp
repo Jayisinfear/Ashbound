@@ -1,5 +1,6 @@
 #include "UI/AshboundInventoryWidget.h"
 #include "AshboundCharacter.h"
+#include "AshboundPlayerController.h"
 #include "Engine/Texture2D.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Layout/SBackgroundBlur.h"
@@ -241,6 +242,74 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 			];
 	};
 
+	TWeakObjectPtr<AAshboundPlayerController> RelicOwner = Cast<AAshboundPlayerController>(GetOwningPlayer());
+	TSharedRef<SHorizontalBox> RelicRow = SNew(SHorizontalBox);
+	struct FRelicChoice { EAshboundRelic Id; const TCHAR* Name; const TCHAR* ShortStat; const TCHAR* Description; };
+	const FRelicChoice Relics[] = {
+		{EAshboundRelic::None, TEXT("UNEQUIP"), TEXT("Clear slot"), TEXT("Remove the equipped relic")},
+		{EAshboundRelic::RootSeed, TEXT("ROOT SEED"), TEXT("+20 Max HP"), TEXT("Grove guardian relic  |  +20 maximum health")},
+		{EAshboundRelic::EmberSeal, TEXT("EMBER SEAL"), TEXT("+18 Max Stamina"), TEXT("Foundry guardian relic  |  +18 maximum stamina")},
+		{EAshboundRelic::HollowLens, TEXT("HOLLOW LENS"), TEXT("+15% Stam Regen"), TEXT("Citadel guardian relic  |  +15% stamina regeneration")}
+	};
+	for (const FRelicChoice& Choice : Relics)
+	{
+		const EAshboundRelic Id = Choice.Id;
+		RelicRow->AddSlot().FillWidth(1.f).Padding(3.f, 2.f)
+		[
+			SNew(SBorder)
+			.BorderImage(SolidWhite)
+			.Padding(FMargin(1.5f))
+			.BorderBackgroundColor_Lambda([RelicOwner, Id]()
+			{
+				const bool bEq = RelicOwner.IsValid() && RelicOwner->GetEquippedWorldRelic() == Id && Id != EAshboundRelic::None;
+				return FSlateColor(bEq ? AshboundInvUI::Gold : AshboundInvUI::DimGold);
+			})
+			[
+				SNew(SButton)
+				.IsEnabled_Lambda([RelicOwner, Id]()
+				{
+					return RelicOwner.IsValid() && (Id == EAshboundRelic::None ||
+						(RelicOwner->GetWorldRelicMask() & AshboundRelicBit(Id)) != 0);
+				})
+				.ButtonColorAndOpacity_Lambda([RelicOwner, Id]()
+				{
+					return FSlateColor(RelicOwner.IsValid() && RelicOwner->GetEquippedWorldRelic() == Id
+						? AshboundInvUI::BtnActive : AshboundInvUI::BtnEquip);
+				})
+				.ContentPadding(FMargin(8.f, 6.f))
+				.ToolTipText(FText::FromString(Choice.Description))
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				.OnClicked_Lambda([WeakSelf, RelicOwner, Id]()
+				{
+					if (RelicOwner.IsValid() && RelicOwner->EquipWorldRelic(Id))
+					{
+						if (WeakSelf.IsValid())
+						{
+							WeakSelf->OnEquipmentChanged.ExecuteIfBound();
+						}
+					}
+					return FReply::Handled();
+				})
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
+					[
+						SNew(STextBlock).Text(FText::FromString(Choice.Name))
+						.Font(AshboundInvUI::Font(10, true)).ColorAndOpacity(AshboundInvUI::Bone)
+						.Justification(ETextJustify::Center)
+					]
+					+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 2.f, 0.f, 0.f)
+					[
+						SNew(STextBlock).Text(FText::FromString(Choice.ShortStat))
+						.Font(AshboundInvUI::Font(8, false)).ColorAndOpacity(AshboundInvUI::Gold)
+						.Justification(ETextJustify::Center)
+					]
+				]
+			]
+		];
+	}
+
 	TSharedRef<SWidget> Content = SAssignNew(RootOverlay, SOverlay)
 		// Real screen blur so busy cobblestone/lantern backgrounds never merge into text!
 		+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)
@@ -363,6 +432,12 @@ TSharedRef<SWidget> UAshboundInventoryWidget::RebuildWidget()
 								+ SVerticalBox::Slot().AutoHeight()[ MakeArmorCard(EPlayerArmorType::WhiteTiger, TEXT("White Tiger Furs"), TEXT("DEF +15% | HP +20 | Roll 1.04x | Stam +8%")) ]
 							]
 						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 12.f, 0.f, 2.f)
+						[
+							SNew(STextBlock).Text(FText::FromString(TEXT("GUARDIAN RELICS  ·  ONE SLOT")))
+							.Font(AshboundInvUI::Font(11, true)).ColorAndOpacity(AshboundInvUI::Gold)
+						]
+						+ SVerticalBox::Slot().AutoHeight()[ RelicRow ]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 16.0f, 0.0f, 0.0f)
 						[
 							SNew(SSeparator).ColorAndOpacity(AshboundInvUI::DimGold)

@@ -140,7 +140,7 @@ TSharedRef<SWidget> UAshboundCinematicWidget::RebuildWidget()
 				[
 					SAssignNew(SubtitleText, STextBlock)
 					.Text(FText::GetEmpty())
-					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 17))
+					.Font(FCoreStyle::GetDefaultFontStyle("Regular", FMath::RoundToInt(17.0f * SubtitleScale)))
 					.Justification(ETextJustify::Center)
 					.WrapTextAt(900.0f)
 					.ColorAndOpacity(FSlateColor(AshboundCineStyle::BoneSub))
@@ -201,6 +201,15 @@ void UAshboundCinematicWidget::SetSubtitle(const FText& SpeakerName, const FText
 		SubtitleText->SetText(LineText);
 	}
 	ApplyVisualState();
+}
+
+void UAshboundCinematicWidget::SetSubtitleScale(float Scale)
+{
+	SubtitleScale = FMath::Clamp(Scale, 0.8f, 1.5f);
+	if (SubtitleText.IsValid())
+	{
+		SubtitleText->SetFont(FCoreStyle::GetDefaultFontStyle("Regular", FMath::RoundToInt(17.0f * SubtitleScale)));
+	}
 }
 
 void UAshboundCinematicWidget::ClearSubtitle()

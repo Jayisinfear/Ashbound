@@ -6,6 +6,7 @@
 #include "Engine/PointLight.h"
 #include "UObject/ConstructorHelpers.h"
 #include "AshboundCharacter.h"
+#include "AshboundPlayerController.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/AshboundCombatInterfaces.h"
@@ -22,38 +23,40 @@ ASculptorsIdol::ASculptorsIdol()
 	TriggerSphere->SetCollisionProfileName(TEXT("OverlapAllDynamic"));
 	RootComponent = TriggerSphere;
 
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> LanternFinder(TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_01.SM_ManMade_Lantern_01"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> EmberMatFinder(TEXT("/Game/Ashbound/Materials/M_IdolEmber.M_IdolEmber"));
 
 	IdolBaseMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolBaseMesh"));
 	IdolBaseMesh->SetupAttachment(RootComponent);
-	IdolBaseMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 18.0f));
-	IdolBaseMesh->SetRelativeScale3D(FVector(1.05f, 1.05f, 0.36f));
+	IdolBaseMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 0.0f));
+	IdolBaseMesh->SetRelativeScale3D(FVector(1.15f, 1.15f, 1.15f));
 	IdolBaseMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	if (CubeFinder.Succeeded())
+	if (LanternFinder.Succeeded())
 	{
-		IdolBaseMesh->SetStaticMesh(CubeFinder.Object);
+		IdolBaseMesh->SetStaticMesh(LanternFinder.Object);
 	}
 
 	IdolPillarMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolPillarMesh"));
 	IdolPillarMesh->SetupAttachment(RootComponent);
 	IdolPillarMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 74.0f));
-	IdolPillarMesh->SetRelativeScale3D(FVector(0.46f, 0.46f, 0.85f));
 	IdolPillarMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	if (CylFinder.Succeeded())
-	{
-		IdolPillarMesh->SetStaticMesh(CylFinder.Object);
-	}
+	IdolPillarMesh->SetHiddenInGame(true);
+	IdolPillarMesh->SetVisibility(false);
 
 	IdolFlameMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolFlameMesh"));
 	IdolFlameMesh->SetupAttachment(RootComponent);
-	IdolFlameMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 134.0f));
-	IdolFlameMesh->SetRelativeScale3D(FVector(0.28f, 0.28f, 0.34f));
+	IdolFlameMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 128.0f));
+	IdolFlameMesh->SetRelativeScale3D(FVector(0.18f, 0.18f, 0.28f));
 	IdolFlameMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	IdolFlameMesh->SetCastShadow(false);
 	if (SphereFinder.Succeeded())
 	{
 		IdolFlameMesh->SetStaticMesh(SphereFinder.Object);
+	}
+	if (EmberMatFinder.Succeeded())
+	{
+		IdolFlameMesh->SetMaterial(0, EmberMatFinder.Object);
 	}
 
 	EmberLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("EmberLight"));
@@ -191,6 +194,13 @@ void ASculptorsIdol::RestAtIdol(AAshboundCharacter* PlayerChar)
 		if (Actor && Actor != PlayerChar)
 		{
 			IResettableCombatActor::Execute_ResetCombatActor(Actor);
+		}
+	}
+	if (PlayerChar)
+	{
+		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(PlayerChar->GetController()))
+		{
+			PC->RegisterRestedCheckpoint(PlayerChar->GetActorTransform());
 		}
 	}
 }

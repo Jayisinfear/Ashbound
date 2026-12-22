@@ -65,6 +65,7 @@ void UAshboundHUDWidget::ResetRuntimeCaches()
 	LastFlaskShown = -1;
 	LastToolCountShown = -1;
 	LastTargetActor.Reset();
+	bRelicShownInitialized = false;
 }
 
 void UAshboundHUDWidget::ResetTransientPointers()
@@ -99,6 +100,14 @@ void UAshboundHUDWidget::ResetTransientPointers()
 	AshClusterRoot = nullptr;
 	AshCounterText = nullptr;
 	AshGainPopupText = nullptr;
+	JourneyGuideRoot = nullptr;
+	JourneyGuideHeading = nullptr;
+	JourneyGuideBody = nullptr;
+	WorldNoticeRoot = nullptr;
+	WorldNoticeHeading = nullptr;
+	WorldNoticeBody = nullptr;
+	RelicBadgeRoot = nullptr;
+	RelicBadgeText = nullptr;
 	ResetRuntimeCaches();
 }
 
@@ -433,14 +442,23 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	AshFrame->SetContent(AshBev);
 	RightStack->AddChildToVerticalBox(AshFrame);
 
+	UBorder* HintBg = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_HintBg"));
+	HintBg->SetBrushColor(FLinearColor(0.025f, 0.022f, 0.020f, 0.62f));
+	HintBg->SetPadding(FMargin(10.0f, 3.0f));
 	UTextBlock* HintText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_Hint"));
-	HintText->SetText(FText::FromString(TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
-	HintText->SetFont(AshboundHUDStyle::MakeFont(12, true));
-	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.88f, 0.83f, 0.72f, 0.92f)));
-	HintText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+	const bool bWorldAtlas = GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()).Contains(TEXT("L_AshboundWorld"));
+	HintText->SetText(FText::FromString(bWorldAtlas ? TEXT("[M] Map   [I] Gear   [E] Grace   [Esc] Menu") : TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
+	HintText->SetFont(AshboundHUDStyle::MakeFont(11, true));
+	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.88f, 0.83f, 0.72f, 0.94f)));
+	HintText->SetShadowOffset(FVector2D(1.0f, 1.0f));
 	HintText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.88f));
 	HintText->SetJustification(ETextJustify::Right);
-	RightStack->AddChildToVerticalBox(HintText)->SetPadding(FMargin(0.0f, 5.0f, 2.0f, 0.0f));
+	HintBg->SetContent(HintText);
+	if (UVerticalBoxSlot* HS = RightStack->AddChildToVerticalBox(HintBg))
+	{
+		HS->SetHorizontalAlignment(HAlign_Right);
+		HS->SetPadding(FMargin(0.0f, 6.0f, 0.0f, 0.0f));
+	}
 
 	AshClusterRoot = RightStack;
 	if (UCanvasPanelSlot* RSlot = RootCanvas->AddChildToCanvas(RightStack))
@@ -493,6 +511,91 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 		MiniBarHP.Add(MHP);
 		MiniBarPosture.Add(MP);
 	}
+
+	JourneyGuideHeading = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_JourneyHeading"));
+	JourneyGuideHeading->SetFont(AshboundHUDStyle::MakeFont(12, true));
+	JourneyGuideHeading->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
+	JourneyGuideHeading->SetShadowOffset(FVector2D(1.0f, 1.0f));
+	JourneyGuideHeading->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
+	JourneyGuideHeading->SetAutoWrapText(true);
+	JourneyGuideBody = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_JourneyBody"));
+	JourneyGuideBody->SetFont(AshboundHUDStyle::MakeFont(10, false));
+	JourneyGuideBody->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::BoneText));
+	JourneyGuideBody->SetAutoWrapText(true);
+	UVerticalBox* GuideCopy = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_JourneyCopy"));
+	GuideCopy->AddChildToVerticalBox(JourneyGuideHeading)->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
+	GuideCopy->AddChildToVerticalBox(JourneyGuideBody);
+	UBorder* GuideInner = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_JourneyInner"));
+	GuideInner->SetBrushColor(FLinearColor(0.025f, 0.021f, 0.019f, 0.91f));
+	GuideInner->SetPadding(FMargin(13.0f, 10.0f));
+	GuideInner->SetContent(GuideCopy);
+	JourneyGuideRoot = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_JourneyFrame"));
+	JourneyGuideRoot->SetBrushColor(AshboundHUDStyle::GoldEdge);
+	JourneyGuideRoot->SetPadding(FMargin(1.0f));
+	JourneyGuideRoot->SetContent(GuideInner);
+	JourneyGuideRoot->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* GuideSlot = RootCanvas->AddChildToCanvas(JourneyGuideRoot))
+	{
+		GuideSlot->SetAnchors(FAnchors(1.0f, 0.0f, 1.0f, 0.0f));
+		GuideSlot->SetAlignment(FVector2D(1.0f, 0.0f));
+		GuideSlot->SetPosition(FVector2D(-28.0f, 142.0f));
+		GuideSlot->SetSize(FVector2D(440.0f, 70.0f));
+		GuideSlot->SetZOrder(4);
+	}
+
+	// 6. DEDICATED NON-DESTRUCTIVE WORLD NOTICE TOAST (top-right, clear of JourneyGuide!)
+	WorldNoticeHeading = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_WorldNoticeHeading"));
+	WorldNoticeHeading->SetFont(AshboundHUDStyle::MakeFont(12, true));
+	WorldNoticeHeading->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
+	WorldNoticeHeading->SetShadowOffset(FVector2D(1.0f, 1.0f));
+	WorldNoticeHeading->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
+	WorldNoticeHeading->SetAutoWrapText(true);
+	WorldNoticeBody = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_WorldNoticeBody"));
+	WorldNoticeBody->SetFont(AshboundHUDStyle::MakeFont(10, false));
+	WorldNoticeBody->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::BoneText));
+	WorldNoticeBody->SetAutoWrapText(true);
+	UVerticalBox* NoticeCopy = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_WorldNoticeCopy"));
+	NoticeCopy->AddChildToVerticalBox(WorldNoticeHeading)->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 3.0f));
+	NoticeCopy->AddChildToVerticalBox(WorldNoticeBody);
+	UBorder* NoticeInner = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_WorldNoticeInner"));
+	NoticeInner->SetBrushColor(FLinearColor(0.030f, 0.026f, 0.022f, 0.92f));
+	NoticeInner->SetPadding(FMargin(13.0f, 9.0f));
+	NoticeInner->SetContent(NoticeCopy);
+	WorldNoticeRoot = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_WorldNoticeFrame"));
+	WorldNoticeRoot->SetBrushColor(AshboundHUDStyle::GoldEdge);
+	WorldNoticeRoot->SetPadding(FMargin(1.0f));
+	WorldNoticeRoot->SetContent(NoticeInner);
+	WorldNoticeRoot->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* NoticeSlot = RootCanvas->AddChildToCanvas(WorldNoticeRoot))
+	{
+		NoticeSlot->SetAnchors(FAnchors(1.0f, 0.0f, 1.0f, 0.0f));
+		NoticeSlot->SetAlignment(FVector2D(1.0f, 0.0f));
+		NoticeSlot->SetPosition(FVector2D(-28.0f, 24.0f));
+		NoticeSlot->SetSize(FVector2D(390.0f, 76.0f));
+		NoticeSlot->SetZOrder(4);
+	}
+
+	// 7. SUBTLE EQUIPPED RELIC BADGE (under top-left vitals; hidden when None)
+	RelicBadgeText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_RelicBadgeText"));
+	RelicBadgeText->SetFont(AshboundHUDStyle::MakeFont(10, true));
+	RelicBadgeText->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
+	UBorder* RelicInner = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_RelicBadgeInner"));
+	RelicInner->SetBrushColor(FLinearColor(0.038f, 0.034f, 0.028f, 0.88f));
+	RelicInner->SetPadding(FMargin(10.0f, 4.0f));
+	RelicInner->SetContent(RelicBadgeText);
+	RelicBadgeRoot = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_RelicBadge"));
+	RelicBadgeRoot->SetBrushColor(AshboundHUDStyle::BronzeBevel);
+	RelicBadgeRoot->SetPadding(FMargin(1.0f));
+	RelicBadgeRoot->SetContent(RelicInner);
+	RelicBadgeRoot->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* RelicSlot = RootCanvas->AddChildToCanvas(RelicBadgeRoot))
+	{
+		RelicSlot->SetAnchors(FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
+		RelicSlot->SetAlignment(FVector2D(0.0f, 0.0f));
+		RelicSlot->SetPosition(FVector2D(28.0f, 88.0f));
+		RelicSlot->SetAutoSize(true);
+		RelicSlot->SetZOrder(2);
+	}
 }
 
 void UAshboundHUDWidget::SetCinematicMode(bool bActive)
@@ -505,6 +608,9 @@ void UAshboundHUDWidget::SetCinematicMode(bool bActive)
 	}
 	if (bActive)
 	{
+		if (JourneyGuideRoot) { JourneyGuideRoot->SetVisibility(ESlateVisibility::Collapsed); }
+		if (WorldNoticeRoot) { WorldNoticeRoot->SetVisibility(ESlateVisibility::Collapsed); }
+		if (RelicBadgeRoot) { RelicBadgeRoot->SetVisibility(ESlateVisibility::Collapsed); }
 		if (TargetClusterRoot) { TargetClusterRoot->SetVisibility(ESlateVisibility::Collapsed); }
 		if (LockOnReticle) { LockOnReticle->SetVisibility(ESlateVisibility::Collapsed); }
 		if (GrappleIndicatorText) { GrappleIndicatorText->SetVisibility(ESlateVisibility::Collapsed); }
@@ -515,6 +621,43 @@ void UAshboundHUDWidget::SetCinematicMode(bool bActive)
 		ScreenFadeAlpha = 0.0f;
 		for (UWidget* M : MiniBarRoots) { if (M) { M->SetVisibility(ESlateVisibility::Collapsed); } }
 	}
+	else
+	{
+		if (JourneyGuideRoot && bJourneyGuideVisible)
+		{
+			JourneyGuideRoot->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		if (WorldNoticeRoot && bWorldNoticeVisible)
+		{
+			WorldNoticeRoot->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		if (RelicBadgeRoot && LastRelicShown != EAshboundRelic::None)
+		{
+			RelicBadgeRoot->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+	}
+}
+
+void UAshboundHUDWidget::SetJourneyGuide(const FText& Heading, const FText& Body, bool bVisible)
+{
+	bJourneyGuideVisible = bVisible;
+	if (JourneyGuideHeading) { JourneyGuideHeading->SetText(Heading); }
+	if (JourneyGuideBody) { JourneyGuideBody->SetText(Body); }
+	if (JourneyGuideRoot)
+	{
+		JourneyGuideRoot->SetVisibility(bVisible && !bCinematicHidden ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+void UAshboundHUDWidget::SetWorldNotice(const FText& Heading, const FText& Body, bool bVisible)
+{
+	bWorldNoticeVisible = bVisible;
+	if (WorldNoticeHeading) { WorldNoticeHeading->SetText(Heading); }
+	if (WorldNoticeBody) { WorldNoticeBody->SetText(Body); }
+	if (WorldNoticeRoot)
+	{
+		WorldNoticeRoot->SetVisibility(bVisible && !bCinematicHidden ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
 }
 
 void UAshboundHUDWidget::NativeConstruct()
@@ -523,7 +666,44 @@ void UAshboundHUDWidget::NativeConstruct()
 	bDestroyed = false;
 	SetVisibility(ESlateVisibility::HitTestInvisible);
 
-	// Collapse ALL legacy flat WBP bars/text so zero overlap can ever happen!
+	// Collapse ALL legacy flat WBP bars, text, AND unbound orphan backing borders/backdrops
+	// (e.g. PlayerHealthBar_Frame, PlayerPostureBar_Frame, ControlsLegendBackdrop) so zero stuck boxes remain!
+	if (WidgetTree)
+	{
+		if (UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(WidgetTree->RootWidget))
+		{
+			const TSet<UWidget*> KeepLegacy = {
+				static_cast<UWidget*>(LockOnReticle),
+				static_cast<UWidget*>(GrappleIndicatorText),
+				static_cast<UWidget*>(PerilousKanjiBanner),
+				static_cast<UWidget*>(DeathblowPrompt),
+				static_cast<UWidget*>(VictoryBannerText)
+			};
+			for (UWidget* Child : RootCanvas->GetAllChildren())
+			{
+				if (!Child || KeepLegacy.Contains(Child)) { continue; }
+				const FString Name = Child->GetName();
+				if (Name.StartsWith(TEXT("ER_")) || Name == TEXT("ScreenFadeOverlay"))
+				{
+					continue;
+				}
+				Child->SetVisibility(ESlateVisibility::Collapsed);
+			}
+		}
+		// Defense-in-depth: also collapse known orphan backing borders even if nested inside a panel.
+		static const TSet<FName> KnownOrphanNames = {
+			TEXT("PlayerHealthBar_Frame"),
+			TEXT("PlayerPostureBar_Frame"),
+			TEXT("ControlsLegendBackdrop")
+		};
+		WidgetTree->ForEachWidget([](UWidget* Widget)
+		{
+			if (Widget && KnownOrphanNames.Contains(Widget->GetFName()))
+			{
+				Widget->SetVisibility(ESlateVisibility::Collapsed);
+			}
+		});
+	}
 	for (UWidget* Legacy : {
 		static_cast<UWidget*>(PlayerHealthBar), static_cast<UWidget*>(PlayerPostureBar),
 		static_cast<UWidget*>(TargetHealthBar), static_cast<UWidget*>(TargetPostureBar),
@@ -830,6 +1010,27 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		{
 			LastFlaskShown = Flasks;
 			QuickFlaskCountText->SetText(FText::AsNumber(Flasks));
+		}
+	}
+
+	// Equipped relic badge (subtle replacement for removed floating capsule mesh)
+	if (RelicBadgeRoot && RelicBadgeText)
+	{
+		const EAshboundRelic CurRelic = CachedPlayer->GetWorldRelic();
+		if (!bRelicShownInitialized || CurRelic != LastRelicShown)
+		{
+			bRelicShownInitialized = true;
+			LastRelicShown = CurRelic;
+			FString Label;
+			switch (CurRelic)
+			{
+			case EAshboundRelic::RootSeed:   Label = TEXT("\u25C6 RELIC: ROOT SEED  (+20 HP)"); break;
+			case EAshboundRelic::EmberSeal:  Label = TEXT("\u25C6 RELIC: EMBER SEAL  (+18 STA)"); break;
+			case EAshboundRelic::HollowLens: Label = TEXT("\u25C6 RELIC: HOLLOW LENS  (+15% REGEN)"); break;
+			default: break;
+			}
+			RelicBadgeText->SetText(FText::FromString(Label));
+			RelicBadgeRoot->SetVisibility(!Label.IsEmpty() && !bCinematicHidden ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 		}
 	}
 

@@ -1,5 +1,6 @@
 #include "UI/AshboundMenuWidget.h"
 #include "AshboundCharacter.h"
+#include "Engine/World.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Layout/SBackgroundBlur.h"
 #include "Widgets/Layout/SBorder.h"
@@ -37,13 +38,21 @@ void UAshboundMenuWidget::SetMenuMode(EAshboundMenuMode InMode)
 	}
 }
 
-void UAshboundMenuWidget::SyncSettingsValues(float InMaster, float InSFX, float InAmb, float InMusic, int32 InPreset)
+void UAshboundMenuWidget::SyncSettingsValues(float InMaster, float InSFX, float InAmb, float InMusic, int32 InPreset, float InSubtitleScale, bool bInReducedCameraShake)
 {
 	MasterVol = FMath::Clamp(InMaster, 0.0f, 1.0f);
 	SFXVol = FMath::Clamp(InSFX, 0.0f, 1.0f);
 	AmbVol = FMath::Clamp(InAmb, 0.0f, 1.0f);
 	MusicVol = FMath::Clamp(InMusic, 0.0f, 1.0f);
 	GfxPreset = FMath::Clamp(InPreset, 0, 2);
+	SubtitleScale = FMath::Clamp(InSubtitleScale, 0.8f, 1.5f);
+	bReducedCameraShake = bInReducedCameraShake;
+}
+
+void UAshboundMenuWidget::AdjustSubtitleScale(float Delta)
+{
+	SubtitleScale = FMath::Clamp(FMath::RoundToFloat((SubtitleScale + Delta) * 10.0f) * 0.1f, 0.8f, 1.5f);
+	OnSubtitleScaleChanged.ExecuteIfBound(SubtitleScale);
 }
 
 void UAshboundMenuWidget::SetBossDefeatedFlag(bool bDefeated)
@@ -244,6 +253,8 @@ void UAshboundMenuWidget::RebuildContentBox()
 	if (CurrentMode == EAshboundMenuMode::Title)
 	{
 		AddActionButton(TEXT("ENTER ASHBOUND"), MakeSimpleClick(&UAshboundMenuWidget::OnPlayOrResume));
+		AddActionButton(TEXT("PILGRIM'S TRIAL  ·  TRAINING ROUTE"), MakeSimpleClick(&UAshboundMenuWidget::OnOpenPilgrimTrial));
+		AddActionButton(TEXT("ASHBOUND ARENA"), MakeSimpleClick(&UAshboundMenuWidget::OnOpenAshboundArena));
 		if (bBossDefeated)
 		{
 			AddActionButton(TEXT("REMATCH SEVAROG"), MakeSimpleClick(&UAshboundMenuWidget::OnRematchBoss));
@@ -255,6 +266,8 @@ void UAshboundMenuWidget::RebuildContentBox()
 	else if (CurrentMode == EAshboundMenuMode::Pause)
 	{
 		AddActionButton(TEXT("RESUME"), MakeSimpleClick(&UAshboundMenuWidget::OnPlayOrResume));
+		AddActionButton(TEXT("PILGRIM'S TRIAL  ·  TRAINING ROUTE"), MakeSimpleClick(&UAshboundMenuWidget::OnOpenPilgrimTrial));
+		AddActionButton(TEXT("ASHBOUND ARENA"), MakeSimpleClick(&UAshboundMenuWidget::OnOpenAshboundArena));
 		AddActionButton(TEXT("EQUIPMENT  &  INVENTORY"), MakeSimpleClick(&UAshboundMenuWidget::OnOpenInventory));
 		if (bBossDefeated)
 		{
@@ -401,6 +414,64 @@ void UAshboundMenuWidget::RebuildContentBox()
 			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(4.0f, 0.0f)[ MakePresetBtn(TEXT("MEDIUM"), 1) ]
 			+ SHorizontalBox::Slot().FillWidth(1.0f).Padding(4.0f, 0.0f, 0.0f, 0.0f)[ MakePresetBtn(TEXT("HIGH"), 2) ]
 		];
+		ContentBox->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 4.0f)
+		[
+			SNew(STextBlock).Text(FText::FromString(TEXT("SUBTITLE SIZE"))).Font(AshboundMenuUI::Font(11, true)).ColorAndOpacity(AshboundMenuUI::Gold)
+		];
+		ContentBox->AddSlot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 12.0f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SBox).WidthOverride(52.0f).HeightOverride(34.0f)
+				[
+					SNew(SButton).HAlign(HAlign_Center).VAlign(VAlign_Center)
+					.ButtonColorAndOpacity(AshboundMenuUI::BtnBg)
+					.OnClicked_Lambda([WeakSelf]()
+					{
+						if (UAshboundMenuWidget* Self = WeakSelf.Get()) Self->AdjustSubtitleScale(-0.1f);
+						return FReply::Handled();
+					})
+					[ SNew(STextBlock).Text(FText::FromString(TEXT("-"))).Font(AshboundMenuUI::Font(14, true)).ColorAndOpacity(AshboundMenuUI::Bone) ]
+				]
+			]
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+			[
+				SNew(STextBlock).Justification(ETextJustify::Center)
+				.Text_Lambda([WeakSelf]()
+				{
+					const float Scale = WeakSelf.IsValid() ? WeakSelf->SubtitleScale : 1.0f;
+					return FText::FromString(FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Scale * 100.0f)));
+				})
+				.Font(AshboundMenuUI::Font(11, true)).ColorAndOpacity(AshboundMenuUI::Bone)
+			]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SBox).WidthOverride(52.0f).HeightOverride(34.0f)
+				[
+					SNew(SButton).HAlign(HAlign_Center).VAlign(VAlign_Center)
+					.ButtonColorAndOpacity(AshboundMenuUI::BtnBg)
+					.OnClicked_Lambda([WeakSelf]()
+					{
+						if (UAshboundMenuWidget* Self = WeakSelf.Get()) Self->AdjustSubtitleScale(0.1f);
+						return FReply::Handled();
+					})
+					[ SNew(STextBlock).Text(FText::FromString(TEXT("+"))).Font(AshboundMenuUI::Font(14, true)).ColorAndOpacity(AshboundMenuUI::Bone) ]
+				]
+			]
+		];
+		AddActionButton(
+			bReducedCameraShake ? TEXT("REDUCED CAMERA SHAKE: ON") : TEXT("REDUCED CAMERA SHAKE: OFF"),
+			FOnClicked::CreateLambda([WeakSelf]()
+			{
+				if (UAshboundMenuWidget* Self = WeakSelf.Get())
+				{
+					Self->bReducedCameraShake = !Self->bReducedCameraShake;
+					Self->OnReducedCameraShakeChanged.ExecuteIfBound(Self->bReducedCameraShake);
+					Self->RebuildContentBox();
+				}
+				return FReply::Handled();
+			}));
 		AddActionButton(TEXT("BACK"), MakeModeClick(ReturnModeFromSettings));
 	}
 }

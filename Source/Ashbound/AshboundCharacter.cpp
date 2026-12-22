@@ -1,4 +1,7 @@
 #include "AshboundCharacter.h"
+#include "GameFramework/GameModeBase.h"
+#include "GameFramework/PlayerStart.h"
+#include "EngineUtils.h"
 #include "Engine/LocalPlayer.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -47,6 +50,14 @@ AAshboundCharacter::AAshboundCharacter()
 	GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
 	GetMesh()->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
 	GetMesh()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+
+	// Keep RelicMesh hidden rather than floating off the capsule during rolls, attacks, and deaths.
+	RelicMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WorldRelic"));
+	RelicMesh->SetupAttachment(GetCapsuleComponent());
+	RelicMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	RelicMesh->SetCastShadow(false);
+	RelicMesh->SetHiddenInGame(true, true);
+	RelicMesh->SetVisibility(false, true);
 
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
@@ -119,6 +130,29 @@ AAshboundCharacter::AAshboundCharacter()
 	VisualBodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	VisualBodyMesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	VisualBodyMesh->bReceivesDecals = true;
+}
+
+void AAshboundCharacter::FellOutOfWorld(const UDamageType& DmgType)
+{
+	if (GetWorld() && IsPlayerControlled())
+	{
+		for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
+		{
+			const FVector Start = It->GetActorLocation();
+			FHitResult Ground;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(FallRecovery), false, this);
+			if (!GetWorld()->LineTraceSingleByChannel(Ground, Start + FVector(0, 0, 100), Start - FVector(0, 0, 500), ECC_Pawn, Params)) { continue; }
+			FVector SafeLocation = Ground.ImpactPoint + FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 5.0f);
+			const FRotator Rotation = It->GetActorRotation();
+			if (GetWorld()->FindTeleportSpot(this, SafeLocation, Rotation) && TeleportTo(SafeLocation, Rotation, false, true))
+			{
+				GetCharacterMovement()->StopMovementImmediately();
+				if (Controller) { Controller->SetControlRotation(Rotation); }
+				return;
+			}
+		}
+	}
+	Super::FellOutOfWorld(DmgType);
 }
 
 void AAshboundCharacter::BeginPlay()
@@ -366,8 +400,54 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	{
 		ClearLockOn();
 	}
-	// Safety net: if player somehow drops below arena floor, rescue back to sanctuary spawn cleanly!
-	if (GetActorLocation().Z < -320.0f)
+	const bool bExplorationWorld = GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()).Contains(TEXT("L_AshboundWorld"));
+	if (bExplorationWorld && IsPlayerControlled())
+	{
+		ExplorationGroundCheckTimer -= DeltaSeconds;
+		if (ExplorationGroundCheckTimer <= 0.f)
+		{
+			ExplorationGroundCheckTimer = 0.25f;
+			const FVector P = GetActorLocation();
+			FCollisionQueryParams Query(SCENE_QUERY_STAT(ExplorationRecovery), false, this);
+			FHitResult Ground;
+			const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			if (GetCharacterMovement()->IsMovingOnGround() && GetWorld()->LineTraceSingleByChannel(Ground, P, P - FVector(0,0,HalfHeight + 100.f), ECC_Pawn, Query))
+			{
+				LastExplorationSafeTransform = GetActorTransform();
+				bHasExplorationSafeTransform = true;
+			}
+			else if (GetCharacterMovement()->IsFalling())
+			{
+				const bool bSurfaceAbove = GetWorld()->LineTraceSingleByChannel(Ground, P + FVector(0,0,3000), P - FVector(0,0,1000), ECC_Pawn, Query) && Ground.ImpactPoint.Z > P.Z + 100.f;
+				if ((bSurfaceAbove || P.Z < -15000.f) && !bHasExplorationSafeTransform)
+				{
+					for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
+					{
+						const FVector Start = It->GetActorLocation();
+						if (!GetWorld()->LineTraceSingleByChannel(Ground, Start + FVector(0,0,500), Start - FVector(0,0,3000), ECC_Pawn, Query)) { continue; }
+						FVector Safe = Ground.ImpactPoint + FVector(0,0,HalfHeight + 5.f);
+						if (GetWorld()->FindTeleportSpot(this, Safe, It->GetActorRotation()) && TeleportTo(Safe, It->GetActorRotation(), false, false))
+						{
+							GetCharacterMovement()->StopMovementImmediately();
+							break;
+						}
+					}
+				}
+				else if (bSurfaceAbove || P.Z < -15000.f)
+				{
+					FVector Safe = LastExplorationSafeTransform.GetLocation();
+					const FRotator Rot = LastExplorationSafeTransform.Rotator();
+					if (GetWorld()->FindTeleportSpot(this, Safe, Rot) && TeleportTo(Safe, Rot, false, false))
+					{
+						GetCharacterMovement()->StopMovementImmediately();
+						UE_LOG(LogTemp, Warning, TEXT("[Exploration] Recovered from invalid ground at %s"), *P.ToString());
+					}
+				}
+			}
+		}
+	}
+	// The compact arena uses a different elevation range.
+	if (!bExplorationWorld && GetActorLocation().Z < -320.0f)
 	{
 		FVector SafeLoc(-1620.0f, 0.0f, 110.0f);
 		const FRotator RescueRot = FRotator::ZeroRotator;
@@ -599,6 +679,13 @@ void AAshboundCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 void AAshboundCharacter::Move(const FInputActionValue& Value)
 {
 	LastMoveInput = Value.Get<FVector2D>();
+	if (!LastMoveInput.IsNearlyZero())
+	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController()))
+		{
+			AshPC->NotifyJourneyAction(EAshboundJourneyAction::Move);
+		}
+	}
 	DoMove(LastMoveInput.X, LastMoveInput.Y);
 }
 
@@ -754,9 +841,10 @@ void AAshboundCharacter::EquipArmor(EPlayerArmorType NewArmor, bool bPlayAudio)
 		const float VigorBonusHP = (VigorLevel - 1) * 15.0f;
 		const float EndBonusStam = (EnduranceLevel - 1) * 12.0f;
 		const float EndBonusRegen = (EnduranceLevel - 1) * 2.5f;
-		PostureComp->MaxHealth = BaseMaxHealth + VigorBonusHP + BonusHP;
-		PostureComp->MaxStamina = BaseMaxStamina + EndBonusStam;
-		PostureComp->StaminaRegenPerSec = (BaseStaminaRegen + EndBonusRegen) * StamRegenMult;
+		PostureComp->MaxHealth = BaseMaxHealth + VigorBonusHP + BonusHP + (WorldRelic == EAshboundRelic::RootSeed ? 20.f : 0.f);
+		PostureComp->MaxStamina = BaseMaxStamina + EndBonusStam + (WorldRelic == EAshboundRelic::EmberSeal ? 18.f : 0.f);
+		PostureComp->StaminaRegenPerSec = (BaseStaminaRegen + EndBonusRegen) * StamRegenMult *
+			(WorldRelic == EAshboundRelic::HollowLens ? 1.15f : 1.f);
 		// Clamp cleanly without granting free heal exploits when swapping armor sets!
 		PostureComp->ClampHealthToMax();
 		PostureComp->ClampStaminaToMax();
@@ -802,6 +890,19 @@ int32 AAshboundCharacter::GetRecentAshGain(float& OutRemainingAlpha) const
 	}
 	OutRemainingAlpha = FMath::Clamp(static_cast<float>(Left / 3.0), 0.0f, 1.0f);
 	return RecentAshGainAmount;
+}
+
+void AAshboundCharacter::SetWorldRelic(EAshboundRelic Relic)
+{
+	WorldRelic = AshboundRelicBit(Relic) ? Relic : EAshboundRelic::None;
+	// Relics are represented via stats and the crisp HUD badge instead of a capsule-floating prop.
+	if (RelicMesh)
+	{
+		RelicMesh->SetStaticMesh(nullptr);
+		RelicMesh->SetHiddenInGame(true, true);
+		RelicMesh->SetVisibility(false, true);
+	}
+	EquipArmor(EquippedArmor, false);
 }
 
 void AAshboundCharacter::ApplyStatLevels(int32 InVigor, int32 InEndurance, int32 InStrength, int32 InAshRunes)
@@ -856,6 +957,7 @@ bool AAshboundCharacter::TryLevelUpStat(int32 StatIdx)
 	}
 	if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetController()))
 	{
+		PC->NotifyJourneyAction(EAshboundJourneyAction::LevelUp);
 		PC->SavePlayerProgress();
 	}
 	return true;
@@ -976,7 +1078,10 @@ void AAshboundCharacter::OnAttackPressed()
 	{
 		if (MoveComp->IsFalling())
 		{
-			CombatStateComp->TryStartJumpKick();
+			if (CombatStateComp->TryStartJumpKick())
+			{
+				if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack); }
+			}
 			return;
 		}
 	}
@@ -984,7 +1089,10 @@ void AAshboundCharacter::OnAttackPressed()
 	// Guard + LMB triggers Combat Art (Whirlwind Slash), like Sekiro.
 	if (bGuardInputHeld)
 	{
-		CombatStateComp->TryStartCombatArt();
+		if (CombatStateComp->TryStartCombatArt())
+		{
+			if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack); }
+		}
 		return;
 	}
 
@@ -992,6 +1100,11 @@ void AAshboundCharacter::OnAttackPressed()
 	AActor* DeathblowTarget = LockedTarget.Get();
 	if (DeathblowTarget && CombatStateComp->TryStartDeathblow(DeathblowTarget))
 	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController()))
+		{
+			AshPC->NotifyJourneyAction(EAshboundJourneyAction::Deathblow);
+			AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack);
+		}
 		return;
 	}
 	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
@@ -1005,6 +1118,11 @@ void AAshboundCharacter::OnAttackPressed()
 				FVector::DistSquared(GetActorLocation(), EnemyActor->GetActorLocation()) <= MaxDistSq &&
 				CombatStateComp->TryStartDeathblow(EnemyActor))
 			{
+				if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController()))
+				{
+					AshPC->NotifyJourneyAction(EAshboundJourneyAction::Deathblow);
+					AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack);
+				}
 				return;
 			}
 		}
@@ -1015,11 +1133,15 @@ void AAshboundCharacter::OnAttackPressed()
 	{
 		if (CombatStateComp->TryStartAttackById(TEXT("Player_SprintSlash")))
 		{
+			if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack); }
 			return;
 		}
 	}
 
-	CombatStateComp->TryStartLightAttack();
+	if (CombatStateComp->TryStartLightAttack())
+	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack); }
+	}
 }
 
 void AAshboundCharacter::OnChargedAttackPressed()
@@ -1028,7 +1150,10 @@ void AAshboundCharacter::OnChargedAttackPressed()
 	{
 		return;
 	}
-	CombatStateComp->TryStartChargedThrust();
+	if (CombatStateComp->TryStartChargedThrust())
+	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack); }
+	}
 }
 
 void AAshboundCharacter::OnGuardPressed()
@@ -1059,7 +1184,10 @@ void AAshboundCharacter::OnGuardReleased()
 		{
 			const bool bCharged = GetWorld() && ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.34);
 			bChargingHeavy = false;
-			CombatStateComp->TryStartHeavyAttack(bCharged);
+			if (CombatStateComp->TryStartHeavyAttack(bCharged))
+			{
+				if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack); }
+			}
 		}
 		return;
 	}
@@ -1095,12 +1223,19 @@ void AAshboundCharacter::OnDodgePressed()
 	{
 		DodgeDir = GetActorForwardVector().GetSafeNormal2D();
 	}
-	CombatStateComp->TryStartDodge(DodgeDir);
+	if (CombatStateComp->TryStartDodge(DodgeDir))
+	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Dodge); }
+	}
 }
 
 void AAshboundCharacter::OnLockOnPressed()
 {
 	ToggleLockOn();
+	if (LockedTarget.IsValid())
+	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::LockOn); }
+	}
 }
 
 void AAshboundCharacter::OnSwitchTarget(const FInputActionValue& Value)
@@ -1127,7 +1262,10 @@ void AAshboundCharacter::OnHealPressed()
 {
 	if (!bInventoryOpen && CombatStateComp && !CombatStateComp->HasTag(AshboundTags::Status_Dead) && !CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
-		CombatStateComp->TryStartHeal();
+		if (CombatStateComp->TryStartHeal())
+		{
+			if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Heal); }
+		}
 	}
 }
 
@@ -1286,6 +1424,7 @@ void AAshboundCharacter::OnGrapplePressed()
 
 void AAshboundCharacter::NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType)
 {
+	if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::PerilousRead); }
 	if (CombatStateComp)
 	{
 		CombatStateComp->BroadcastPerilousTelegraph(PerilousType, DangerSource);

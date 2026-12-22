@@ -494,6 +494,45 @@ namespace
 			UE_LOG(LogTemp, Warning, TEXT("[Upgrade] AnimGraph not found in ABP_Greystone"));
 			return false;
 		}
+		auto ConfigureFootIKNode = [](UAnimGraphNode_TwoBoneIK* IKNode, FName BoneName)
+		{
+			if (!IKNode) return;
+			const bool bIsLeft = (BoneName == TEXT("foot_l"));
+			IKNode->Node.IKBone = FBoneReference(BoneName);
+			IKNode->Node.EffectorLocationSpace = EBoneControlSpace::BCS_BoneSpace;
+			IKNode->Node.EffectorTarget = FBoneSocketTarget(BoneName);
+			IKNode->Node.JointTargetLocationSpace = EBoneControlSpace::BCS_ComponentSpace;
+			IKNode->Node.JointTarget = FBoneSocketTarget();
+			// Wide natural armored stance knee pole in component space (prevents valgus inward collapse).
+			IKNode->Node.JointTargetLocation = bIsLeft ? FVector(48.0, 75.0, 48.0) : FVector(-48.0, 75.0, 48.0);
+			IKNode->Node.bAllowTwist = false;
+			IKNode->Node.TwistAxis = FAxis(FVector::ForwardVector);
+			IKNode->Node.bAllowStretching = false;
+			IKNode->Node.bMaintainEffectorRelRot = false;
+			IKNode->Node.bTakeRotationFromEffectorSpace = false;
+			IKNode->Node.AlphaInputType = EAnimAlphaInputType::Bool;
+			IKNode->Node.bAlphaBoolEnabled = false;
+			IKNode->Node.AlphaBoolBlend.BlendInTime = 0.08f;
+			IKNode->Node.AlphaBoolBlend.BlendOutTime = 0.08f;
+		};
+		auto SyncFootIKPinDefaults = [](UAnimGraphNode_TwoBoneIK* IKNode)
+		{
+			if (!IKNode) return;
+			const FName JointTargetPinName = GET_MEMBER_NAME_CHECKED(FAnimNode_TwoBoneIK, JointTargetLocation);
+			if (IKNode->FindPin(JointTargetPinName))
+			{
+				IKNode->SetDefaultValue(JointTargetPinName, IKNode->Node.JointTargetLocation);
+			}
+		};
+
+		auto FindBoolAlphaPin = [](UEdGraphNode* Node) -> UEdGraphPin*
+		{
+			if (!Node) return nullptr;
+			if (UEdGraphPin* P = Node->FindPin(TEXT("bAlphaBoolEnabled"))) return P;
+			if (UEdGraphPin* P = Node->FindPin(TEXT("AlphaBoolEnabled"))) return P;
+			return Node->FindPin(TEXT("Alpha"));
+		};
+
 		// Upgrade only when explicit marker confirms graph was previously wired.
 		bool bAlreadyWired = false;
 		for (UEdGraphNode* N : AnimGraph->Nodes)
@@ -506,6 +545,29 @@ namespace
 		}
 		if (bAlreadyWired)
 		{
+			auto HasReciprocalLink = [](const UEdGraphPin* Pin) -> bool
+			{
+				if (!Pin || Pin->LinkedTo.IsEmpty()) return false;
+				for (const UEdGraphPin* Other : Pin->LinkedTo)
+				{
+					if (!Other || !Other->LinkedTo.Contains(Pin)) return false;
+				}
+				return true;
+			};
+			auto IsLinkedToGetter = [&](const UEdGraphPin* Pin, FName ExpectedMember) -> bool
+			{
+				if (!HasReciprocalLink(Pin)) return false;
+				for (const UEdGraphPin* Other : Pin->LinkedTo)
+				{
+					if (const UK2Node_VariableGet* Getter = Other ? Cast<UK2Node_VariableGet>(Other->GetOwningNode()) : nullptr)
+					{
+						if (Getter->VariableReference.GetMemberName() == ExpectedMember) return true;
+					}
+				}
+				return false;
+			};
+			int32 UpdatedCount = 0;
+			bool bLinksValid = true;
 			for (UEdGraphNode* N : AnimGraph->Nodes)
 			{
 				if (UAnimGraphNode_TwoBoneIK* IK = Cast<UAnimGraphNode_TwoBoneIK>(N))
@@ -515,18 +577,49 @@ namespace
 					{
 						continue;
 					}
-					const bool bIsLeft = (BoneName == TEXT("foot_l"));
-					IK->Node.EffectorLocationSpace = EBoneControlSpace::BCS_BoneSpace;
-					IK->Node.EffectorTarget = FBoneSocketTarget(BoneName);
-					IK->Node.JointTargetLocationSpace = EBoneControlSpace::BCS_ComponentSpace;
-					IK->Node.JointTargetLocation = bIsLeft ? FVector(18.0f, 68.0f, 46.0f) : FVector(-18.0f, 68.0f, 46.0f);
+					const FName ExpectedEffVar = (BoneName == TEXT("foot_l")) ? FName(TEXT("LeftFootEffectorLoc")) : FName(TEXT("RightFootEffectorLoc"));
+					ConfigureFootIKNode(IK, BoneName);
+					SyncFootIKPinDefaults(IK);
+					UEdGraphPin* PoseIn = FindPosePin(IK, EGPD_Input);
+					UEdGraphPin* PoseOut = FindPosePin(IK, EGPD_Output);
+					UEdGraphPin* EffPin = IK->FindPin(TEXT("EffectorLocation"));
+					UEdGraphPin* AlphaPin = FindBoolAlphaPin(IK);
+					const bool bNodeLinked = HasReciprocalLink(PoseIn)
+						&& HasReciprocalLink(PoseOut)
+						&& IsLinkedToGetter(EffPin, ExpectedEffVar)
+						&& IsLinkedToGetter(AlphaPin, TEXT("bEnableFootIK"));
+					if (!bNodeLinked)
+					{
+						UE_LOG(LogTemp, Error, TEXT("[Upgrade][FOOTIK] Existing %s node failed link validation (PoseIn=%d PoseOut=%d Eff=%d Alpha=%d)."),
+							*BoneName.ToString(),
+							HasReciprocalLink(PoseIn) ? 1 : 0,
+							HasReciprocalLink(PoseOut) ? 1 : 0,
+							IsLinkedToGetter(EffPin, ExpectedEffVar) ? 1 : 0,
+							IsLinkedToGetter(AlphaPin, TEXT("bEnableFootIK")) ? 1 : 0);
+						bLinksValid = false;
+					}
+					++UpdatedCount;
+					UE_LOG(LogTemp, Display, TEXT("[Upgrade][FOOTIK] Updated %s: EffectorSpace=BCS_BoneSpace JointTarget=(%.1f, %.1f, %.1f) bAllowTwist=0 bAllowStretching=0"),
+						*BoneName.ToString(),
+						IK->Node.JointTargetLocation.X,
+						IK->Node.JointTargetLocation.Y,
+						IK->Node.JointTargetLocation.Z);
 				}
 			}
+			if (UpdatedCount != 2 || !bLinksValid)
+			{
+				UE_LOG(LogTemp, Error, TEXT("[Upgrade][FOOTIK] Expected 2 fully linked TwoBoneIK foot nodes (foot_l/foot_r), updated=%d linksValid=%d!"),
+					UpdatedCount, bLinksValid ? 1 : 0);
+				return false;
+			}
+			ABP->MarkPackageDirty();
 			FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
 			FKismetEditorUtilities::CompileBlueprint(ABP);
-			SavePkg(ABP);
-			UE_LOG(LogTemp, Display, TEXT("[Upgrade] Upgraded existing ABP_Greystone TwoBoneIK nodes to BCS_BoneSpace + forward knee targets."));
-			return true;
+			const bool bCompiledOk = (ABP->Status != BS_Error);
+			const bool bSavedOk = bCompiledOk && SavePkg(ABP);
+			UE_LOG(LogTemp, Display, TEXT("[Upgrade][FOOTIK] Re-wired existing ABP_Greystone TwoBoneIK nodes (compiled=%d saved=%d)."),
+				bCompiledOk ? 1 : 0, bSavedOk ? 1 : 0);
+			return bSavedOk;
 		}
 		UAnimGraphNode_Root* RootNode = FBlueprintEditorUtils::GetAnimGraphRoot(AnimGraph);
 		if (!RootNode) return false;
@@ -545,8 +638,15 @@ namespace
 			}
 		}
 		UEdGraphPin* UpstreamOut = TargetInPin->LinkedTo[0];
+		const UEdGraphSchema* Schema = AnimGraph->GetSchema();
+		if (!UpstreamOut || !Schema)
+		{
+			return false;
+		}
 		TargetInPin->BreakAllPinLinks();
 
+		TArray<UEdGraphNode*> CreatedNodes;
+		bool bLinkFailure = false;
 		auto SpawnVar = [&](FName VarName, int32 X, int32 Y) -> UEdGraphPin*
 		{
 			FProperty* Prop = UAshboundAnimInstance::StaticClass()->FindPropertyByName(VarName);
@@ -555,21 +655,16 @@ namespace
 				UK2Node_VariableGet::StaticClass(), Prop, nullptr, UAshboundAnimInstance::StaticClass());
 			if (!Spawner) return nullptr;
 			UEdGraphNode* N = Spawner->Invoke(AnimGraph, IBlueprintNodeBinder::FBindingSet(), FVector2D(X, Y));
+			if (N) { CreatedNodes.Add(N); }
 			if (UK2Node_VariableGet* G = Cast<UK2Node_VariableGet>(N)) return G->GetValuePin();
 			return nullptr;
 		};
-		const UEdGraphSchema* Schema = AnimGraph->GetSchema();
-		auto LinkLog = [&](UEdGraphPin* A, UEdGraphPin* B, const TCHAR* Label)
+		auto LinkLog = [&](UEdGraphPin* A, UEdGraphPin* B, const TCHAR* Label) -> bool
 		{
-			const bool bOk = (A && B && Schema && Schema->TryCreateConnection(A, B));
+			const bool bOk = (A && B && Schema->TryCreateConnection(A, B));
 			UE_LOG(LogTemp, Display, TEXT("[Upgrade] Link %s: %s (A=%d B=%d)"), Label, bOk ? TEXT("OK") : TEXT("FAIL"), !!A, !!B);
-		};
-		auto FindBoolAlphaPin = [](UEdGraphNode* Node) -> UEdGraphPin*
-		{
-			if (!Node) return nullptr;
-			if (UEdGraphPin* P = Node->FindPin(TEXT("bAlphaBoolEnabled"))) return P;
-			if (UEdGraphPin* P = Node->FindPin(TEXT("AlphaBoolEnabled"))) return P;
-			return Node->FindPin(TEXT("Alpha"));
+			bLinkFailure |= !bOk;
+			return bOk;
 		};
 
 		const int32 BaseX = AnchorNode->NodePosX + 40;
@@ -581,32 +676,25 @@ namespace
 		L2C->NodePosX = BaseX; L2C->NodePosY = BaseY;
 		L2C->NodeComment = TEXT("ASHBOUND_FOOTIK_V1");
 		L2CCreator.Finalize();
+		CreatedNodes.Add(L2C);
 
 		// Left Foot TwoBoneIK
 		FGraphNodeCreator<UAnimGraphNode_TwoBoneIK> IKLCreator(*AnimGraph);
 		UAnimGraphNode_TwoBoneIK* IKL = IKLCreator.CreateNode();
 		IKL->NodePosX = BaseX + 200; IKL->NodePosY = BaseY;
-		IKL->Node.IKBone = FBoneReference(TEXT("foot_l"));
-		IKL->Node.EffectorLocationSpace = EBoneControlSpace::BCS_ComponentSpace;
-		IKL->Node.bTakeRotationFromEffectorSpace = false;
-		IKL->Node.AlphaInputType = EAnimAlphaInputType::Bool;
-		IKL->Node.bAlphaBoolEnabled = false;
-		IKL->Node.AlphaBoolBlend.BlendInTime = 0.08f;
-		IKL->Node.AlphaBoolBlend.BlendOutTime = 0.08f;
+		ConfigureFootIKNode(IKL, TEXT("foot_l"));
 		IKLCreator.Finalize();
+		SyncFootIKPinDefaults(IKL);
+		CreatedNodes.Add(IKL);
 
 		// Right Foot TwoBoneIK
 		FGraphNodeCreator<UAnimGraphNode_TwoBoneIK> IKRCreator(*AnimGraph);
 		UAnimGraphNode_TwoBoneIK* IKR = IKRCreator.CreateNode();
 		IKR->NodePosX = BaseX + 460; IKR->NodePosY = BaseY;
-		IKR->Node.IKBone = FBoneReference(TEXT("foot_r"));
-		IKR->Node.EffectorLocationSpace = EBoneControlSpace::BCS_ComponentSpace;
-		IKR->Node.bTakeRotationFromEffectorSpace = false;
-		IKR->Node.AlphaInputType = EAnimAlphaInputType::Bool;
-		IKR->Node.bAlphaBoolEnabled = false;
-		IKR->Node.AlphaBoolBlend.BlendInTime = 0.08f;
-		IKR->Node.AlphaBoolBlend.BlendOutTime = 0.08f;
+		ConfigureFootIKNode(IKR, TEXT("foot_r"));
 		IKRCreator.Finalize();
+		SyncFootIKPinDefaults(IKR);
+		CreatedNodes.Add(IKR);
 
 		// Subtle Upper-Body Breathing / Guard Posture Layer on spine_02
 		FGraphNodeCreator<UAnimGraphNode_ModifyBone> BreathCreator(*AnimGraph);
@@ -619,12 +707,14 @@ namespace
 		Breath->Node.RotationSpace = EBoneControlSpace::BCS_ComponentSpace;
 		Breath->Node.Alpha = 0.65f;
 		BreathCreator.Finalize();
+		CreatedNodes.Add(Breath);
 
 		// Component -> Local
 		FGraphNodeCreator<UAnimGraphNode_ComponentToLocalSpace> C2LCreator(*AnimGraph);
 		UAnimGraphNode_ComponentToLocalSpace* C2L = C2LCreator.CreateNode();
 		C2L->NodePosX = BaseX + 980; C2L->NodePosY = BaseY;
 		C2LCreator.Finalize();
+		CreatedNodes.Add(C2L);
 
 		LinkLog(UpstreamOut, FindPosePin(L2C, EGPD_Input), TEXT("Upstream->L2C"));
 		LinkLog(FindPosePin(L2C, EGPD_Output), FindPosePin(IKL, EGPD_Input), TEXT("L2C->IKL"));
@@ -639,11 +729,30 @@ namespace
 		LinkLog(SpawnVar(TEXT("bEnableFootIK"), BaseX + 340, BaseY + 230), FindBoolAlphaPin(IKR), TEXT("bEnableFootIK->IKR"));
 		LinkLog(SpawnVar(TEXT("UpperBodyBreathRot"), BaseX + 600, BaseY + 180), Breath->FindPin(TEXT("Rotation")), TEXT("BreathRot->ModifyBone"));
 
+		if (bLinkFailure)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Upgrade][FOOTIK] Failed to wire one or more FootIK links — rolling back created nodes!"));
+			TargetInPin->BreakAllPinLinks();
+			for (UEdGraphNode* N : CreatedNodes)
+			{
+				if (N) { AnimGraph->RemoveNode(N); }
+			}
+			const bool bRestored = UpstreamOut && TargetInPin && Schema->TryCreateConnection(UpstreamOut, TargetInPin);
+			if (!bRestored)
+			{
+				UE_LOG(LogTemp, Error, TEXT("[Upgrade][FOOTIK] Rollback failed to restore the original pose link!"));
+			}
+			return false;
+		}
+
+		ABP->MarkPackageDirty();
 		FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
 		FKismetEditorUtilities::CompileBlueprint(ABP);
-		SavePkg(ABP);
-		UE_LOG(LogTemp, Display, TEXT("[Upgrade] Wired TwoBoneIK + spine_02 breathing into ABP_Greystone!"));
-		return true;
+		const bool bCompiledOk = (ABP->Status != BS_Error);
+		const bool bSavedOk = bCompiledOk && SavePkg(ABP);
+		UE_LOG(LogTemp, Display, TEXT("[Upgrade][FOOTIK] Wired TwoBoneIK + spine_02 breathing into ABP_Greystone (compiled=%d saved=%d)."),
+			bCompiledOk ? 1 : 0, bSavedOk ? 1 : 0);
+		return bSavedOk;
 	}
 
 	bool UpgradeFacialAnimGraph(const TCHAR* ABPPath, const TCHAR* Label)
@@ -675,16 +784,50 @@ namespace
 			return false;
 		}
 		// Idempotent guard: if ASHBOUND_FACE_V1 already wired, ensure 'head' uses BMM_Replace for zero-oscillation camera gaze!
-		for (UEdGraphNode* N : AnimGraph->Nodes)
+		const TArray<UEdGraphNode*> InitialAnimGraphNodes = AnimGraph->Nodes;
+		for (UEdGraphNode* N : InitialAnimGraphNodes)
 		{
 			if (N && N->NodeComment.Contains(TEXT("ASHBOUND_FACE_V1")))
 			{
 				bool bFoundHeadNode = false;
-				bool bUpdatedHead = false;
-				for (UEdGraphNode* MBN : AnimGraph->Nodes)
+				bool bFoundLeftEyeNode = false;
+				bool bFoundRightEyeNode = false;
+				bool bUpdatedGraph = false;
+				const UEdGraphSchema* Schema = AnimGraph->GetSchema();
+				auto IsRotationLinkedTo = [](UAnimGraphNode_ModifyBone* MB, FName PropertyName) -> bool
+				{
+					UEdGraphPin* RotationPin = MB ? MB->FindPin(TEXT("Rotation")) : nullptr;
+					if (!RotationPin) return false;
+					for (UEdGraphPin* LinkedPin : RotationPin->LinkedTo)
+					{
+						if (UK2Node_VariableGet* Getter = LinkedPin ? Cast<UK2Node_VariableGet>(LinkedPin->GetOwningNode()) : nullptr)
+						{
+							if (Getter->VariableReference.GetMemberName() == PropertyName) return true;
+						}
+					}
+					return false;
+				};
+				auto IsTranslationLinkedTo = [](UAnimGraphNode_ModifyBone* MB, FName PropertyName) -> bool
+				{
+					UEdGraphPin* TranslationPin = MB ? MB->FindPin(TEXT("Translation")) : nullptr;
+					if (!TranslationPin) return false;
+					for (UEdGraphPin* LinkedPin : TranslationPin->LinkedTo)
+					{
+						if (UK2Node_VariableGet* Getter = LinkedPin ? Cast<UK2Node_VariableGet>(LinkedPin->GetOwningNode()) : nullptr)
+						{
+							if (Getter->VariableReference.GetMemberName() == PropertyName) return true;
+						}
+					}
+					return false;
+				};
+				// Keep iteration stable: repairing a stale brow binding creates a getter node in this graph.
+				const TArray<UEdGraphNode*> ExistingAnimGraphNodes = AnimGraph->Nodes;
+				for (UEdGraphNode* MBN : ExistingAnimGraphNodes)
 				{
 					if (UAnimGraphNode_ModifyBone* MB = Cast<UAnimGraphNode_ModifyBone>(MBN))
 					{
+						bFoundLeftEyeNode |= MB->Node.BoneToModify.BoneName == TEXT("L_eye") && IsRotationLinkedTo(MB, TEXT("FaceEyeLRot"));
+						bFoundRightEyeNode |= MB->Node.BoneToModify.BoneName == TEXT("R_eye") && IsRotationLinkedTo(MB, TEXT("FaceEyeRRot"));
 						if (MB->Node.BoneToModify.BoneName == TEXT("head"))
 						{
 							bFoundHeadNode = true;
@@ -693,7 +836,37 @@ namespace
 							{
 								MB->Node.RotationMode = EBoneModificationMode::BMM_Replace;
 								MB->Node.RotationSpace = EBoneControlSpace::BCS_ComponentSpace;
-								bUpdatedHead = true;
+								bUpdatedGraph = true;
+							}
+						}
+						const FName BoneName = MB->Node.BoneToModify.BoneName;
+						FName BrowProperty;
+						if (BoneName == TEXT("L_brow_mid")) BrowProperty = TEXT("FaceBrowLLoc");
+						if (BoneName == TEXT("R_brow_mid")) BrowProperty = TEXT("FaceBrowRLoc");
+						if (!BrowProperty.IsNone())
+						{
+							if (MB->Node.RotationMode != EBoneModificationMode::BMM_Ignore ||
+								MB->Node.TranslationMode != EBoneModificationMode::BMM_Additive ||
+								MB->Node.TranslationSpace != EBoneControlSpace::BCS_BoneSpace ||
+								!IsTranslationLinkedTo(MB, BrowProperty))
+							{
+								MB->Node.RotationMode = EBoneModificationMode::BMM_Ignore;
+								MB->Node.TranslationMode = EBoneModificationMode::BMM_Additive;
+								MB->Node.TranslationSpace = EBoneControlSpace::BCS_BoneSpace;
+								UEdGraphPin* RotationPin = MB->FindPin(TEXT("Rotation"));
+								if (RotationPin) RotationPin->BreakAllPinLinks();
+								UEdGraphPin* TranslationPin = MB->FindPin(TEXT("Translation"));
+								if (TranslationPin) TranslationPin->BreakAllPinLinks();
+								FProperty* Prop = UAshboundAnimInstance::StaticClass()->FindPropertyByName(BrowProperty);
+								UBlueprintVariableNodeSpawner* Spawner = Prop ? UBlueprintVariableNodeSpawner::CreateFromMemberOrParam(
+									UK2Node_VariableGet::StaticClass(), Prop, nullptr, UAshboundAnimInstance::StaticClass()) : nullptr;
+								UK2Node_VariableGet* Getter = Spawner ? Cast<UK2Node_VariableGet>(Spawner->Invoke(AnimGraph, IBlueprintNodeBinder::FBindingSet(), FVector2D(MB->NodePosX, MB->NodePosY + 180))) : nullptr;
+								if (!Getter || !TranslationPin || !Schema || !Schema->TryCreateConnection(Getter->GetValuePin(), TranslationPin))
+								{
+									UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] Failed to repair brow binding %s in %s."), *BrowProperty.ToString(), Label);
+									return false;
+								}
+								bUpdatedGraph = true;
 							}
 						}
 					}
@@ -703,18 +876,100 @@ namespace
 					UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s has ASHBOUND_FACE_V1 marker but is missing 'head' ModifyBone node!"), Label);
 					return false;
 				}
-				if (bUpdatedHead)
+				if (bFoundLeftEyeNode && bFoundRightEyeNode)
 				{
-					FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
-					FKismetEditorUtilities::CompileBlueprint(ABP);
-					const bool bCompiledOk = (ABP->Status != BS_Error);
-					const bool bSavedOk = bCompiledOk && SavePkg(ABP);
-					UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] Switched %s 'head' ModifyBone to BMM_Replace (compiled=%d saved=%d)."),
-						Label, bCompiledOk ? 1 : 0, bSavedOk ? 1 : 0);
-					return bSavedOk;
+					if (bUpdatedGraph)
+					{
+						FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
+						FKismetEditorUtilities::CompileBlueprint(ABP);
+						const bool bCompiledOk = (ABP->Status != BS_Error);
+						const bool bSavedOk = bCompiledOk && SavePkg(ABP);
+						UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] Repaired head/brow bindings in %s (compiled=%d saved=%d)."),
+							Label, bCompiledOk ? 1 : 0, bSavedOk ? 1 : 0);
+						return bSavedOk;
+					}
+					UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] %s already wires head and both eye properties correctly."), Label);
+					return true;
 				}
-				UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] %s already has ASHBOUND_FACE_V1 wired (head=ReplaceExisting)."), Label);
-				return true;
+
+				// Existing face chains predate eye control. Insert missing eye nodes immediately
+				// before ComponentToLocalSpace so their rotations inherit the animated head pose.
+				UAnimGraphNode_ComponentToLocalSpace* C2L = nullptr;
+				for (UEdGraphNode* Candidate : AnimGraph->Nodes)
+				{
+					if (UAnimGraphNode_ComponentToLocalSpace* Found = Cast<UAnimGraphNode_ComponentToLocalSpace>(Candidate))
+					{
+						if (UEdGraphPin* In = FindPosePin(Found, EGPD_Input); In && In->LinkedTo.Num() > 0)
+						{
+							C2L = Found;
+							break;
+						}
+					}
+				}
+				UEdGraphPin* C2LIn = C2L ? FindPosePin(C2L, EGPD_Input) : nullptr;
+				UEdGraphPin* ChainOut = (C2LIn && C2LIn->LinkedTo.Num() > 0) ? C2LIn->LinkedTo[0] : nullptr;
+				if (!C2LIn || !ChainOut || !Schema)
+				{
+					UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] %s has a face marker but no component-space splice point."), Label);
+					return false;
+				}
+				C2LIn->BreakAllPinLinks();
+				bool bEyeRepairOk = true;
+				const TPair<const TCHAR*, const TCHAR*> EyeCfgs[] = {
+					{ TEXT("L_eye"), TEXT("FaceEyeLRot") }, { TEXT("R_eye"), TEXT("FaceEyeRRot") }
+				};
+				int32 EyeNodeIndex = 0;
+				for (const auto& EyeCfg : EyeCfgs)
+				{
+					const FName BoneName(EyeCfg.Key);
+					const bool bAlreadyWired = (BoneName == TEXT("L_eye")) ? bFoundLeftEyeNode : bFoundRightEyeNode;
+					if (bAlreadyWired) continue;
+					if (!ABP->TargetSkeleton || ABP->TargetSkeleton->GetReferenceSkeleton().FindBoneIndex(BoneName) == INDEX_NONE)
+					{
+						UE_LOG(LogTemp, Warning, TEXT("[Upgrade][FACE] %s skeleton has no '%s' eye bone; leaving that eye unmodified."), Label, EyeCfg.Key);
+						continue;
+					}
+					FGraphNodeCreator<UAnimGraphNode_ModifyBone> Creator(*AnimGraph);
+					UAnimGraphNode_ModifyBone* EyeNode = Creator.CreateNode();
+					EyeNode->NodePosX = C2L->NodePosX - 240 + EyeNodeIndex * 220;
+					EyeNode->NodePosY = C2L->NodePosY + 360;
+					EyeNode->Node.BoneToModify = FBoneReference(BoneName);
+					EyeNode->Node.TranslationMode = EBoneModificationMode::BMM_Ignore;
+					EyeNode->Node.RotationMode = EBoneModificationMode::BMM_Additive;
+					EyeNode->Node.RotationSpace = EBoneControlSpace::BCS_BoneSpace;
+					EyeNode->Node.ScaleMode = EBoneModificationMode::BMM_Ignore;
+					EyeNode->Node.AlphaInputType = EAnimAlphaInputType::Bool;
+					EyeNode->Node.bAlphaBoolEnabled = false;
+					EyeNode->Node.AlphaBoolBlend.BlendInTime = 0.12f;
+					EyeNode->Node.AlphaBoolBlend.BlendOutTime = 0.18f;
+					Creator.Finalize();
+					const bool bPoseLinked = Schema->TryCreateConnection(ChainOut, FindPosePin(EyeNode, EGPD_Input));
+					ChainOut = FindPosePin(EyeNode, EGPD_Output);
+					FProperty* Prop = UAshboundAnimInstance::StaticClass()->FindPropertyByName(FName(EyeCfg.Value));
+					UBlueprintVariableNodeSpawner* Spawner = Prop ? UBlueprintVariableNodeSpawner::CreateFromMemberOrParam(
+						UK2Node_VariableGet::StaticClass(), Prop, nullptr, UAshboundAnimInstance::StaticClass()) : nullptr;
+					UK2Node_VariableGet* Getter = Spawner ? Cast<UK2Node_VariableGet>(Spawner->Invoke(AnimGraph, IBlueprintNodeBinder::FBindingSet(), FVector2D(EyeNode->NodePosX, EyeNode->NodePosY + 180))) : nullptr;
+					UEdGraphPin* AlphaPin = EyeNode->FindPin(TEXT("bAlphaBoolEnabled"));
+					FProperty* EnableProp = UAshboundAnimInstance::StaticClass()->FindPropertyByName(TEXT("bEnableFaceAnim"));
+					UBlueprintVariableNodeSpawner* EnableSpawner = EnableProp ? UBlueprintVariableNodeSpawner::CreateFromMemberOrParam(
+						UK2Node_VariableGet::StaticClass(), EnableProp, nullptr, UAshboundAnimInstance::StaticClass()) : nullptr;
+					UK2Node_VariableGet* EnableGetter = EnableSpawner ? Cast<UK2Node_VariableGet>(EnableSpawner->Invoke(AnimGraph, IBlueprintNodeBinder::FBindingSet(), FVector2D(EyeNode->NodePosX, EyeNode->NodePosY + 250))) : nullptr;
+					const bool bValueLinked = Getter && Schema->TryCreateConnection(Getter->GetValuePin(), EyeNode->FindPin(TEXT("Rotation")));
+					const bool bAlphaLinked = EnableGetter && AlphaPin && Schema->TryCreateConnection(EnableGetter->GetValuePin(), AlphaPin);
+					bEyeRepairOk &= bPoseLinked && bValueLinked && bAlphaLinked;
+					++EyeNodeIndex;
+				}
+				bEyeRepairOk &= ChainOut && Schema->TryCreateConnection(ChainOut, C2LIn);
+				if (!bEyeRepairOk)
+				{
+					UE_LOG(LogTemp, Error, TEXT("[Upgrade][FACE] Failed to repair eye nodes on %s."), Label);
+					return false;
+				}
+				FBlueprintEditorUtils::MarkBlueprintAsModified(ABP);
+				FKismetEditorUtilities::CompileBlueprint(ABP);
+				const bool bSaved = ABP->Status != BS_Error && SavePkg(ABP);
+				UE_LOG(LogTemp, Display, TEXT("[Upgrade][FACE] Repaired eye control in %s (compiled/saved=%d)."), Label, bSaved ? 1 : 0);
+				return bSaved;
 			}
 		}
 
@@ -762,8 +1017,8 @@ namespace
 		// Pre-validate all required UAshboundAnimInstance properties (names + types) and target skeleton bones before breaking ANY link!
 		for (FName PN : { FName(TEXT("bEnableFaceAnim")), FName(TEXT("FaceJawRot")), FName(TEXT("FaceLipLowerLoc")),
 			FName(TEXT("FaceLipCornerLLoc")), FName(TEXT("FaceLipCornerRLoc")),
-			FName(TEXT("FaceBrowLRot")), FName(TEXT("FaceBrowRRot")),
-			FName(TEXT("FaceBlinkRot")), FName(TEXT("FaceHeadRot")) })
+			FName(TEXT("FaceBrowLLoc")), FName(TEXT("FaceBrowRLoc")),
+			FName(TEXT("FaceBlinkRot")), FName(TEXT("FaceHeadRot")), FName(TEXT("FaceEyeLRot")), FName(TEXT("FaceEyeRRot")) })
 		{
 			if (!UAshboundAnimInstance::StaticClass()->FindPropertyByName(PN))
 			{
@@ -775,7 +1030,7 @@ namespace
 		{
 			const FReferenceSkeleton& RefSkel = Skel->GetReferenceSkeleton();
 			for (const TCHAR* ReqBone : { TEXT("C_jaw"), TEXT("C_lip_lower_mid"), TEXT("L_lip_corner"), TEXT("R_lip_corner"),
-				TEXT("L_brow_mid"), TEXT("R_brow_mid"), TEXT("L_eye_lid_upper_mid"), TEXT("R_eye_lid_upper_mid"), TEXT("head") })
+				TEXT("L_brow_mid"), TEXT("R_brow_mid"), TEXT("L_eye_lid_upper_mid"), TEXT("R_eye_lid_upper_mid"), TEXT("L_eye"), TEXT("R_eye"), TEXT("head") })
 			{
 				if (RefSkel.FindBoneIndex(ReqBone) == INDEX_NONE)
 				{
@@ -848,15 +1103,17 @@ namespace
 			EBoneControlSpace Space;
 		};
 		const FFaceBoneCfg Bones[] = {
+			{ TEXT("head"),                TEXT("FaceHeadRot"),       false, EBoneControlSpace::BCS_ComponentSpace },
+			{ TEXT("L_eye"),               TEXT("FaceEyeLRot"),       false, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("R_eye"),               TEXT("FaceEyeRRot"),       false, EBoneControlSpace::BCS_BoneSpace },
 			{ TEXT("C_jaw"),               TEXT("FaceJawRot"),        false, EBoneControlSpace::BCS_BoneSpace },
 			{ TEXT("C_lip_lower_mid"),     TEXT("FaceLipLowerLoc"),   true,  EBoneControlSpace::BCS_BoneSpace },
 			{ TEXT("L_lip_corner"),        TEXT("FaceLipCornerLLoc"), true,  EBoneControlSpace::BCS_BoneSpace },
 			{ TEXT("R_lip_corner"),        TEXT("FaceLipCornerRLoc"), true,  EBoneControlSpace::BCS_BoneSpace },
-			{ TEXT("L_brow_mid"),          TEXT("FaceBrowLRot"),      false, EBoneControlSpace::BCS_BoneSpace },
-			{ TEXT("R_brow_mid"),          TEXT("FaceBrowRRot"),      false, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("L_brow_mid"),          TEXT("FaceBrowLLoc"),       true, EBoneControlSpace::BCS_BoneSpace },
+			{ TEXT("R_brow_mid"),          TEXT("FaceBrowRLoc"),       true, EBoneControlSpace::BCS_BoneSpace },
 			{ TEXT("L_eye_lid_upper_mid"), TEXT("FaceBlinkRot"),      false, EBoneControlSpace::BCS_BoneSpace },
 			{ TEXT("R_eye_lid_upper_mid"), TEXT("FaceBlinkRot"),      false, EBoneControlSpace::BCS_BoneSpace },
-			{ TEXT("head"),                TEXT("FaceHeadRot"),       false, EBoneControlSpace::BCS_ComponentSpace },
 		};
 
 		UEdGraphPin* SharedEnablePin = SpawnVar(TEXT("bEnableFaceAnim"), BaseX - 60, BaseY + 250);
@@ -1042,6 +1299,39 @@ UAshboundUpgradeCommandlet::UAshboundUpgradeCommandlet()
 int32 UAshboundUpgradeCommandlet::Main(const FString& Params)
 {
 	UE_LOG(LogTemp, Display, TEXT("=== ASHBOUND UPGRADE COMMANDLET START ==="));
+	if (Params.Contains(TEXT("MapAudit"), ESearchCase::IgnoreCase))
+	{
+		const FString MapAsset = TEXT("/Game/Ashbound/Maps/L_AshboundArena");
+		UPackage* MapPackage = LoadPackage(nullptr, *MapAsset, LOAD_None);
+		UWorld* MapWorld = MapPackage ? UWorld::FindWorldInPackage(MapPackage) : nullptr;
+		if (!MapWorld)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[MapAudit] Could not load %s"), *MapAsset);
+			return 1;
+		}
+		int32 ActorCount = 0;
+		for (TActorIterator<AActor> It(MapWorld); It; ++It)
+		{
+			const AActor* Actor = *It;
+			if (!Actor) { continue; }
+			const FVector P = Actor->GetActorLocation();
+			UE_LOG(LogTemp, Display, TEXT("[MapAudit] %s | %s | X=%.1f Y=%.1f Z=%.1f | RotYaw=%.1f"),
+				*Actor->GetName(), *Actor->GetClass()->GetPathName(), P.X, P.Y, P.Z, Actor->GetActorRotation().Yaw);
+			++ActorCount;
+		}
+		UE_LOG(LogTemp, Display, TEXT("[MapAudit] Total actors: %d"), ActorCount);
+		return 0;
+	}
+	if (Params.Contains(TEXT("FootIKOnly"), ESearchCase::IgnoreCase))
+	{
+		return UpgradeGreystoneAnimGraph() ? 0 : 1;
+	}
+	if (Params.Contains(TEXT("FaceOnly"), ESearchCase::IgnoreCase))
+	{
+		const bool bGreystone = UpgradeFacialAnimGraph(TEXT("/Game/Ashbound/Animations/Greystone/ABP_Greystone.ABP_Greystone"), TEXT("ABP_Greystone"));
+		const bool bKwang = UpgradeFacialAnimGraph(TEXT("/Game/Ashbound/Animations/Kwang/ABP_Kwang.ABP_Kwang"), TEXT("ABP_Kwang"));
+		return (bGreystone && bKwang) ? 0 : 1;
+	}
 
 	// 1. Dedicated weapon_base & weapon_tip sockets directly on War Hammer & Battle Axe meshes!
 	EnsureStaticMeshSocket(LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Ashbound/Meshes/SM_AshboundWarHammer.SM_AshboundWarHammer")), TEXT("weapon_base"), FVector(0.0f, 0.0f, 10.0f));

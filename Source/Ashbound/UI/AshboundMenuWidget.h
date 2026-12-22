@@ -28,23 +28,29 @@ public:
 	void SetMenuMode(EAshboundMenuMode InMode);
 	EAshboundMenuMode GetCurrentMode() const { return CurrentMode; }
 	void ReturnFromSettings() { SetMenuMode(ReturnModeFromSettings); }
-	void SyncSettingsValues(float InMaster, float InSFX, float InAmb, float InMusic, int32 InPreset);
+	void SyncSettingsValues(float InMaster, float InSFX, float InAmb, float InMusic, int32 InPreset, float InSubtitleScale, bool bInReducedCameraShake);
 	void SetBossDefeatedFlag(bool bDefeated);
 	void BindPlayerForGrace(AAshboundCharacter* InPlayer) { CachedGracePlayer = InPlayer; }
 
 	DECLARE_DELEGATE(FOnSimpleAction);
 	DECLARE_DELEGATE_FourParams(FOnAudioChanged, float, float, float, float);
 	DECLARE_DELEGATE_OneParam(FOnGraphicsPresetChanged, int32);
+	DECLARE_DELEGATE_OneParam(FOnSubtitleScaleChanged, float);
+	DECLARE_DELEGATE_OneParam(FOnReducedCameraShakeChanged, bool);
 
 	FOnSimpleAction OnPlayOrResume;
 	FOnSimpleAction OnOpenInventory;
 	FOnSimpleAction OnRestAtGrace;
 	FOnSimpleAction OnRematchBoss;
 	FOnSimpleAction OnNewGame;
+	FOnSimpleAction OnOpenPilgrimTrial;
+	FOnSimpleAction OnOpenAshboundArena;
 	FOnSimpleAction OnSaveGame;
 	FOnSimpleAction OnQuitGame;
 	FOnAudioChanged OnAudioChanged;
 	FOnGraphicsPresetChanged OnGraphicsPresetChanged;
+	FOnSubtitleScaleChanged OnSubtitleScaleChanged;
+	FOnReducedCameraShakeChanged OnReducedCameraShakeChanged;
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
@@ -58,6 +64,8 @@ private:
 	float AmbVol = 0.70f;
 	float MusicVol = 0.65f;
 	int32 GfxPreset = 1;
+	float SubtitleScale = 1.0f;
+	bool bReducedCameraShake = false;
 	bool bBossDefeated = false;
 
 	TSharedPtr<class SWidget> RootWidget;
@@ -70,4 +78,5 @@ private:
 	float GetVolumeByChannel(int32 ChannelIdx) const;
 	void AdjustVolumeByChannel(int32 ChannelIdx, float Delta);
 	void EmitAudio();
+	void AdjustSubtitleScale(float Delta);
 };

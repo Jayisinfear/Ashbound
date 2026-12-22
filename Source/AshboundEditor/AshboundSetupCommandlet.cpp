@@ -17,6 +17,8 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "UI/AshboundHUDWidget.h"
 #include "World/BossArenaGate.h"
+#include "World/AshboundExplorationReward.h"
+#include "AshboundMapFloorHelpers.h"
 #include "World/GrapplePoint.h"
 #include "World/SculptorsIdol.h"
 
@@ -71,6 +73,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Atmosphere/AtmosphericFog.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Factories/AnimBlueprintFactory.h"
@@ -136,6 +139,7 @@
 #include "Sound/SoundWave.h"
 #include "StaticMeshAttributes.h"
 #include "UObject/SavePackage.h"
+#include "UObject/UnrealType.h"
 #include "WidgetBlueprint.h"
 #include "WidgetBlueprintFactory.h"
 
@@ -143,6 +147,21 @@ DEFINE_LOG_CATEGORY_STATIC(LogAshboundSetup, Log, All);
 
 namespace
 {
+	void ConfigureRuntimeNavMesh(ARecastNavMesh* NavData)
+	{
+		if (!NavData) { return; }
+		if (FEnumProperty* RuntimeGeneration = FindFProperty<FEnumProperty>(ARecastNavMesh::StaticClass(), TEXT("RuntimeGeneration")))
+		{
+			RuntimeGeneration->GetUnderlyingProperty()->SetIntPropertyValue(
+				RuntimeGeneration->ContainerPtrToValuePtr<void>(NavData), static_cast<int64>(ERuntimeGenerationType::Dynamic));
+		}
+		if (FBoolProperty* ForceRebuild = FindFProperty<FBoolProperty>(ARecastNavMesh::StaticClass(), TEXT("bForceRebuildOnLoad")))
+		{
+			ForceRebuild->SetPropertyValue_InContainer(NavData, true);
+		}
+		NavData->MarkPackageDirty();
+	}
+
 	bool SavePackageAsset(UObject* Asset)
 	{
 		if (!Asset)
@@ -3635,7 +3654,7 @@ namespace
 			const FVector SpawnLoc = DesiredCenter - Rot.RotateVector(MeshCenter * Scale);
 			if (AStaticMeshActor* Block = World->SpawnActor<AStaticMeshActor>(SpawnLoc, Rot))
 			{
-				Block->SetMobility(EComponentMobility::Static);
+				Block->SetMobility(EComponentMobility::Movable);
 				Block->GetStaticMeshComponent()->SetStaticMesh(MeshAsset);
 				if (Mat)
 				{
@@ -3646,6 +3665,7 @@ namespace
 					Block->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				}
 				Block->SetActorScale3D(Scale);
+				Block->SetMobility(EComponentMobility::Static);
 			}
 		};
 
@@ -3671,7 +3691,7 @@ namespace
 			}
 			if (AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(PivotLoc, Rot))
 			{
-				Actor->SetMobility(EComponentMobility::Static);
+				Actor->SetMobility(EComponentMobility::Movable);
 				UStaticMeshComponent* Comp = Actor->GetStaticMeshComponent();
 				Comp->SetStaticMesh(MeshAsset);
 				for (int32 i = 0; i < Mats.Num(); ++i)
@@ -3683,6 +3703,7 @@ namespace
 					Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				}
 				Actor->SetActorScale3D(Scale);
+				Actor->SetMobility(EComponentMobility::Static);
 			}
 		};
 
@@ -3771,6 +3792,8 @@ namespace
 		};
 
 		// 1. Interconnected 5-Zone Ashina Temple Plateau (Shrine Approach -> Courtyard -> Cloister -> Torii -> Boss Sanctum)
+		AddAshboundFloorSupport(World, FVector(-950, 0, -25), FVector(2250, 2200, 25));
+		AddAshboundFloorSupport(World, FVector(1525, 0, -25), FVector(1025, 2200, 25));
 		SpawnMeshBlock(FVector(-950.0f, 0.0f, -50.0f), FVector(45.0f, 44.0f, 1.0f), CubeMesh, FloorMat);
 		SpawnMeshBlock(FVector(1525.0f, 0.0f, -50.0f), FVector(20.5f, 44.0f, 1.0f), CubeMesh, BossFloorMat);
 
@@ -3980,10 +4003,27 @@ namespace
 
 		if (DummyBP && DummyBP->GeneratedClass)
 		{
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-600.0f, -140.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-300.0f, 380.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f));
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-960.0f, 1480.0f, 124.0f), FRotator(0.0f, -90.0f, 0.0f));
-			World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, FVector(-980.0f, -1580.0f, 276.0f), FRotator(0.0f, 90.0f, 0.0f));
+			auto SpawnArchetype = [&](const FVector& Location, const FRotator& Rotation, ECombatAIStyle Style, int32 Seed)
+			{
+				AAshboundEnemy* Enemy = World->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, Location, Rotation);
+				if (Enemy)
+				{
+					if (UCombatAIComponent* AI = Enemy->GetCombatAIComponent())
+					{
+						// The shared BP is also used by passive gauntlet dummies. These placed
+						// actors are live encounters, so opt them into the weighted AI loop.
+						AI->bIsFeelGauntletDummy = false;
+						AI->bAwaitEncounterActivation = false;
+						AI->CombatStyle = Style;
+						AI->RandomSeed = Seed;
+					}
+				}
+				return Enemy;
+			};
+			SpawnArchetype(FVector(-600.0f, -140.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f), ECombatAIStyle::Duelist, 1401);
+			SpawnArchetype(FVector(-300.0f, 380.0f, 98.0f), FRotator(0.0f, 180.0f, 0.0f), ECombatAIStyle::Aggressor, 1402);
+			SpawnArchetype(FVector(-960.0f, 1480.0f, 124.0f), FRotator(0.0f, -90.0f, 0.0f), ECombatAIStyle::Sentinel, 1403);
+			SpawnArchetype(FVector(-980.0f, -1580.0f, 276.0f), FRotator(0.0f, 90.0f, 0.0f), ECombatAIStyle::Duelist, 1404);
 		}
 
 		// Boss + Linked Fog-Gate
@@ -3998,7 +4038,6 @@ namespace
 		}
 
 		// RecastNavMesh + NavMeshBoundsVolume covering full courtyard + arena
-		World->SpawnActor<ARecastNavMesh>(FVector::ZeroVector, FRotator::ZeroRotator);
 		if (ANavMeshBoundsVolume* NavVol = World->SpawnActor<ANavMeshBoundsVolume>(FVector(-320.0f, 0.0f, 180.0f), FRotator::ZeroRotator))
 		{
 			NavVol->Brush = NewObject<UModel>(NavVol, NAME_None, RF_Transactional);
@@ -4015,8 +4054,13 @@ namespace
 			if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
 			{
 				NavSys->OnNavigationBoundsUpdated(NavVol);
+				NavSys->Tick(0.0f);
 			}
 			FNavigationSystem::Build(*World);
+				for (TActorIterator<ARecastNavMesh> NavDataIt(World); NavDataIt; ++NavDataIt)
+				{
+					ConfigureRuntimeNavMesh(*NavDataIt);
+				}
 		}
 
 		if (GameModeBP && GameModeBP->GeneratedClass && World->GetWorldSettings())
@@ -4026,6 +4070,179 @@ namespace
 
 		FAssetRegistryModule::AssetCreated(World);
 		SavePackageAsset(World);
+
+		// Compact second playable environment: an intentionally authored greybox route
+		// using the project's existing stone, timber, lantern and Torii assets.
+		const FString TrialMapPath = TEXT("/Game/Ashbound/Maps/L_AshenPilgrimTrial");
+		UPackage* TrialPackage = PreparePackage(TrialMapPath);
+		UWorld* TrialWorld = TrialPackage
+			? Cast<UWorld>(WorldFactory->FactoryCreateNew(UWorld::StaticClass(), TrialPackage, TEXT("L_AshenPilgrimTrial"), RF_Public | RF_Standalone, nullptr, GWarn))
+			: nullptr;
+		if (TrialWorld)
+		{
+			auto SpawnTrialBlock = [&](const FVector& Location, const FVector& Scale, UStaticMesh* MeshAsset,
+				UMaterialInterface* Material, const FRotator& Rotation = FRotator::ZeroRotator, bool bNoCollision = false)
+			{
+				if (AStaticMeshActor* Block = TrialWorld->SpawnActor<AStaticMeshActor>(Location, Rotation))
+				{
+					Block->SetMobility(EComponentMobility::Movable);
+					UStaticMeshComponent* Comp = Block->GetStaticMeshComponent();
+					Comp->SetStaticMesh(MeshAsset);
+					if (Material) { Comp->SetMaterial(0, Material); }
+					if (bNoCollision) { Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision); }
+					Block->SetActorScale3D(Scale);
+					Block->SetMobility(EComponentMobility::Static);
+				}
+			};
+
+			AddAshboundFloorSupport(TrialWorld, FVector(0, 0, -25), FVector(1700, 1200, 25));
+			SpawnTrialBlock(FVector(0.0f, 0.0f, -25.0f), FVector(34.0f, 24.0f, 0.5f), LoadOrNull<UStaticMesh>(TEXT("/Engine/BasicShapes/Cube.Cube")), FloorMat, FRotator::ZeroRotator, true);
+			SpawnTrialBlock(FVector(0.0f, 1220.0f, 105.0f), FVector(34.0f, 0.45f, 2.1f), ChamferCubeMesh, WallMat);
+			SpawnTrialBlock(FVector(0.0f, -1220.0f, 105.0f), FVector(34.0f, 0.45f, 2.1f), ChamferCubeMesh, WallMat);
+			for (int32 Tile = 0; Tile < 16; ++Tile)
+			{
+				const float X = -1420.0f + Tile * 180.0f;
+				SpawnTrialBlock(FVector(X, 0.0f, 2.0f), FVector(0.72f, 3.7f, 0.025f), ChamferCubeMesh, PathStoneMat, FRotator(0.0f, 0.0f, 0.0f), true);
+			}
+			SpawnTrialBlock(FVector(250.0f, -360.0f, 65.0f), FVector(2.0f, 3.3f, 0.35f), CubeMesh, PathStoneMat, FRotator(0.0f, 0.0f, -14.0f));
+			SpawnTrialBlock(FVector(390.0f, -510.0f, 102.0f), FVector(2.0f, 3.3f, 0.35f), CubeMesh, PathStoneMat, FRotator(0.0f, 0.0f, -14.0f));
+			for (float X : { -820.0f, -250.0f, 350.0f, 880.0f })
+			{
+				for (float Side : { -820.0f, 820.0f })
+				{
+					SpawnTrialBlock(FVector(X, Side, 210.0f), FVector(0.42f, 0.42f, 4.2f), CylinderMesh, DarkTimberMat);
+					SpawnTrialBlock(FVector(X, Side, 440.0f), FVector(1.2f, 1.2f, 0.22f), ChamferCubeMesh, RoofSlateMat, FRotator::ZeroRotator, true);
+					if (APointLight* Lantern = TrialWorld->SpawnActor<APointLight>(FVector(X, Side, 230.0f), FRotator::ZeroRotator))
+					{
+						if (UPointLightComponent* PointLight = Cast<UPointLightComponent>(Lantern->GetLightComponent()))
+						{
+							PointLight->SetIntensity(380.0f);
+							PointLight->SetAttenuationRadius(720.0f);
+							PointLight->SetLightColor(FColor(255, 148, 70));
+							PointLight->SetCastShadows(false);
+						}
+					}
+				}
+			}
+			if (BlenderToriiMesh)
+			{
+				SpawnTrialBlock(FVector(-980.0f, 0.0f, 0.0f), FVector(0.68f), BlenderToriiMesh, ToriiMat);
+				SpawnTrialBlock(FVector(900.0f, 0.0f, 0.0f), FVector(0.78f), BlenderToriiMesh, ToriiMat);
+			}
+			for (float X : { -720.0f, -130.0f, 450.0f, 1110.0f })
+			{
+				for (float Side : { -710.0f, 710.0f })
+				{
+					if (BlenderToroMesh)
+					{
+						SpawnTrialBlock(FVector(X, Side, 0.0f), FVector(0.40f), BlenderToroMesh, IdolStoneMat, FRotator::ZeroRotator, true);
+					}
+				}
+			}
+
+			if (ADirectionalLight* Sun = TrialWorld->SpawnActor<ADirectionalLight>(FVector(0.0f, 0.0f, 1200.0f), FRotator(-22.0f, -38.0f, 0.0f)))
+			{
+				Sun->GetLightComponent()->SetIntensity(1.55f);
+				Sun->GetLightComponent()->SetLightColor(FColor(190, 194, 220));
+			}
+			if (ASkyLight* Sky = TrialWorld->SpawnActor<ASkyLight>(FVector(0.0f, 0.0f, 1000.0f), FRotator::ZeroRotator))
+			{
+				Sky->GetLightComponent()->SetIntensity(0.9f);
+				Sky->GetLightComponent()->SetLightColor(FColor(100, 120, 176));
+				Sky->GetLightComponent()->RecaptureSky();
+			}
+		if (AExponentialHeightFog* Fog = TrialWorld->SpawnActor<AExponentialHeightFog>(FVector::ZeroVector, FRotator::ZeroRotator))
+		{
+			Fog->GetComponent()->FogDensity = 0.012f;
+			Fog->GetComponent()->FogHeightFalloff = 0.22f;
+			Fog->GetComponent()->StartDistance = 250.0f;
+		}
+			ConfigureAshboundTrialLighting(TrialWorld);
+
+			TrialWorld->SpawnActor<APlayerStart>(FVector(-1440.0f, 0.0f, 104.0f), FRotator::ZeroRotator);
+			if (ASculptorsIdol* TrialIdol = TrialWorld->SpawnActor<ASculptorsIdol>(FVector(-1230.0f, -470.0f, 0.0f), FRotator::ZeroRotator))
+			{
+				if (TrialIdol->GetIdolBaseMesh()) { TrialIdol->GetIdolBaseMesh()->SetMaterial(0, IdolStoneMat); }
+				if (TrialIdol->GetIdolPillarMesh()) { TrialIdol->GetIdolPillarMesh()->SetMaterial(0, IdolStoneMat); }
+				if (TrialIdol->GetIdolFlameMesh()) { TrialIdol->GetIdolFlameMesh()->SetMaterial(0, IdolEmberMat); }
+			}
+			auto SpawnTrialFoe = [&](const FVector& Location, ECombatAIStyle Style, int32 Seed)
+			{
+				AAshboundEnemy* Enemy = DummyBP && DummyBP->GeneratedClass
+					? TrialWorld->SpawnActor<AAshboundEnemy>(DummyBP->GeneratedClass, Location, FRotator(0.0f, 180.0f, 0.0f))
+					: nullptr;
+				if (Enemy && Enemy->GetCombatAIComponent())
+				{
+					UCombatAIComponent* AI = Enemy->GetCombatAIComponent();
+					AI->bIsFeelGauntletDummy = false;
+					AI->bAwaitEncounterActivation = false;
+					AI->CombatStyle = Style;
+					AI->RandomSeed = Seed;
+				}
+				return Enemy;
+			};
+			SpawnTrialFoe(FVector(-430.0f, 0.0f, 98.0f), ECombatAIStyle::Duelist, 2501);
+			SpawnTrialFoe(FVector(120.0f, 0.0f, 98.0f), ECombatAIStyle::Aggressor, 2502);
+			SpawnTrialFoe(FVector(450.0f, 600.0f, 98.0f), ECombatAIStyle::Sentinel, 2503);
+			if (AAshboundExplorationReward* Cache = TrialWorld->SpawnActor<AAshboundExplorationReward>(FVector(420.0f, -650.0f, 70.0f), FRotator::ZeroRotator))
+			{
+				Cache->Tags.AddUnique(TEXT("OptionalPilgrimCache"));
+			}
+			TrialWorld->SpawnActor<AGrapplePoint>(FVector(500.0f, 600.0f, 510.0f), FRotator::ZeroRotator);
+			AAshboundBossCharacter* TrialBoss = BossBP && BossBP->GeneratedClass
+				? TrialWorld->SpawnActor<AAshboundBossCharacter>(BossBP->GeneratedClass, FVector(1330.0f, 0.0f, 106.0f), FRotator(0.0f, 180.0f, 0.0f))
+				: nullptr;
+			if (TrialBoss && TrialBoss->GetCombatAIComponent())
+			{
+				TrialBoss->GetCombatAIComponent()->bAwaitEncounterActivation = true;
+			}
+			if (ABossArenaGate* TrialGate = TrialWorld->SpawnActor<ABossArenaGate>(FVector(880.0f, 0.0f, 180.0f), FRotator::ZeroRotator))
+			{
+				TrialGate->SetLinkedBoss(TrialBoss);
+			}
+			if (ANavMeshBoundsVolume* NavVol = TrialWorld->SpawnActor<ANavMeshBoundsVolume>(FVector(0.0f, 0.0f, 180.0f), FRotator::ZeroRotator))
+			{
+				NavVol->Brush = NewObject<UModel>(NavVol, NAME_None, RF_Transactional);
+				NavVol->Brush->Initialize(NavVol, true);
+				UCubeBuilder* CubeBuilder = NewObject<UCubeBuilder>();
+				CubeBuilder->X = 4200.0f;
+				CubeBuilder->Y = 3000.0f;
+				CubeBuilder->Z = 1000.0f;
+				CubeBuilder->Build(TrialWorld, NavVol);
+				NavVol->GetBrushComponent()->Brush = NavVol->Brush;
+				NavVol->GetBrushComponent()->BuildSimpleBrushCollision();
+				NavVol->GetBrushComponent()->UpdateBounds();
+				NavVol->PostEditChange();
+				if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(TrialWorld))
+				{
+					NavSys->OnNavigationBoundsUpdated(NavVol);
+					NavSys->Tick(0.0f);
+				}
+				FNavigationSystem::Build(*TrialWorld);
+				for (TActorIterator<ARecastNavMesh> NavDataIt(TrialWorld); NavDataIt; ++NavDataIt)
+				{
+					ConfigureRuntimeNavMesh(*NavDataIt);
+				}
+			}
+			if (GameModeBP && GameModeBP->GeneratedClass && TrialWorld->GetWorldSettings())
+			{
+				TrialWorld->GetWorldSettings()->DefaultGameMode = GameModeBP->GeneratedClass;
+			}
+			FAssetRegistryModule::AssetCreated(TrialWorld);
+			if (!SavePackageAsset(TrialWorld))
+			{
+				UE_LOG(LogAshboundSetup, Error, TEXT("Failed to save L_AshenPilgrimTrial."));
+			}
+			else
+			{
+				UE_LOG(LogAshboundSetup, Log, TEXT("Created L_AshenPilgrimTrial with a 3-archetype teaching route, side cache, Sculptor's Idol and Sevarog gate."));
+			}
+			TrialWorld->DestroyWorld(false);
+		}
+		else
+		{
+			UE_LOG(LogAshboundSetup, Error, TEXT("Could not create L_AshenPilgrimTrial world."));
+		}
 		World->DestroyWorld(false);
 	}
 

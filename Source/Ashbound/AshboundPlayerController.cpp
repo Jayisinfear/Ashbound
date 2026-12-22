@@ -2,11 +2,18 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "AshboundPlayerController.h"
+#include "UI/AshboundWorldMapWidget.h"
+#include "World/AshboundExploration.h"
+#include "Engine/StaticMeshActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "AshboundCharacter.h"
 #include "AshboundSaveGame.h"
 #include "World/SculptorsIdol.h"
 #include "World/BossArenaGate.h"
 #include "World/AshboundWorldSubsystem.h"
+#include "World/AshboundExplorationReward.h"
 #include "AI/AshboundBossCharacter.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
@@ -14,6 +21,10 @@
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "NavigationSystem.h"
+#include "NavMesh/NavMeshBoundsVolume.h"
+#include "Components/BrushComponent.h"
+#include "GameFramework/WorldSettings.h"
 #include "GameFramework/GameUserSettings.h"
 #include "InputMappingContext.h"
 #include "InputCoreTypes.h"
@@ -29,14 +40,133 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Ashbound.h"
 #include "Widgets/Input/SVirtualJoystick.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "HAL/PlatformMisc.h"
+#include "Containers/Ticker.h"
+#include "EngineUtils.h"
+#include "Engine/StaticMeshActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "World/AshboundFloorSupport.h"
+#include "World/AshboundWorldEncounter.h"
+#include "World/AshboundGuardianVisual.h"
+#include "GameFramework/DamageType.h"
+#include "UnrealClient.h"
+#include "HAL/FileManager.h"
+#include "Misc/Paths.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 
 void AAshboundPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
 
+#if !UE_BUILD_SHIPPING
+	// Optional, read-only presentation capture. Runs in a separate game process.
+	if (IsLocalPlayerController() && FParse::Param(FCommandLine::Get(), TEXT("AshboundPresentationCapture")))
+	{
+		bSuppressSave = true;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this,
+			[this, Stage = -1, StageStart = FPlatformTime::Seconds(), Camera = TWeakObjectPtr<ACameraActor>(), bCaptured = false](float) mutable
+		{
+			if (!GetWorld()) { return false; }
+			const double Elapsed = FPlatformTime::Seconds() - StageStart;
+			if (Stage < 0 && Elapsed < 3.0) { return true; }
+			if (Stage < 0 || (bCaptured && Elapsed > 4.0))
+			{
+				++Stage;
+				if (Stage >= 6) { FPlatformMisc::RequestExit(false); return false; }
+				if (Stage == 5)
+				{
+					ToggleWorldMap();
+					UE_LOG(LogAshbound, Display, TEXT("[PresentationCapture] World map visible: %s"), bWorldMapVisible ? TEXT("yes") : TEXT("no"));
+					StageStart = FPlatformTime::Seconds();
+					bCaptured = false;
+					return true;
+				}
+				if (Stage == 0)
+				{
+					CloseMenu();
+					if (ActiveHUDWidget) { ActiveHUDWidget->SetVisibility(ESlateVisibility::Collapsed); }
+					Camera = GetWorld()->SpawnActor<ACameraActor>();
+				}
+				// Four route-side vignettes and one settlement view. Keep these on
+				// the playable network so the render review checks placed dressing,
+				// not a nearby named site from an arbitrary angle.
+				const FVector2D Sites[] = { FVector2D(-58750,-53750), FVector2D(-40000,36250),
+					FVector2D(23490,-15350), FVector2D(49750,-41000), FVector2D(-14500,-13000) };
+				const FVector2D Offsets[] = { FVector2D(-3500,3500), FVector2D(3500,4000),
+					FVector2D(8500,6500), FVector2D(3500,4500), FVector2D(10000,8000) };
+				if (!Camera.IsValid()) { FPlatformMisc::RequestExit(false); return false; }
+				Camera->GetCameraComponent()->SetFieldOfView(72.f);
+				FHitResult Ground;
+				FCollisionQueryParams Query(SCENE_QUERY_STAT(PresentationCapture), false, GetPawn());
+				const FVector2D Site = Sites[Stage];
+				const FVector2D Offset = Offsets[Stage];
+				const FVector2D ViewXY = Site + Offset;
+				bool bGround = false;
+				for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+				{
+					FVector Origin, Extent;
+					It->GetActorBounds(false, Origin, Extent);
+					if (Extent.X < 100000 || Extent.Y < 100000) { continue; }
+					if (UStaticMeshComponent* Mesh = It->GetStaticMeshComponent())
+					{
+						bGround = Mesh->LineTraceComponent(Ground, FVector(ViewXY.X,ViewXY.Y,50000), FVector(ViewXY.X,ViewXY.Y,-50000), Query);
+						if (bGround) { break; }
+					}
+				}
+				const FVector Eye(ViewXY.X, ViewXY.Y, (bGround ? Ground.ImpactPoint.Z : 0) + 260);
+				const FVector Target = Eye + FVector(-Offset.X,-Offset.Y,Stage == 4 ? 700 : 180);
+				Camera->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
+				SetViewTarget(Camera.Get());
+				StageStart = FPlatformTime::Seconds();
+				bCaptured = false;
+			}
+			else if (!bCaptured && Elapsed > 2.0)
+			{
+				const FString Directory = FPaths::ProjectSavedDir() / TEXT("PresentationReview/Final");
+				IFileManager::Get().MakeDirectory(*Directory, true);
+				FScreenshotRequest::RequestScreenshot(Directory / FString::Printf(TEXT("Site%d.png"), Stage), Stage == 5, false);
+				bCaptured = true;
+			}
+			return true;
+		}));
+	}
+	bRouteReview = IsLocalPlayerController() && FParse::Param(FCommandLine::Get(), TEXT("AshboundRouteReview"));
+	if (bRouteReview)
+	{
+		bSuppressSave = true;
+		if (FParse::Param(FCommandLine::Get(), TEXT("AshboundReviewOriginalFloor")))
+		{
+			for (TActorIterator<AAshboundFloorSupport> It(GetWorld()); It; ++It) { It->SetActorEnableCollision(false); }
+		}
+		RouteReviewStageStart = FPlatformTime::Seconds();
+		UE_LOG(LogAshbound, Display, TEXT("[RouteReview] Started for %s"), *GetWorld()->GetMapName());
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float DeltaSeconds)
+		{
+			TickRouteReview(DeltaSeconds);
+			return bRouteReview;
+		}));
+	}
+	bWildlifeReviewCapture = IsLocalPlayerController() && FParse::Param(FCommandLine::Get(), TEXT("AshboundWildlifeReview"));
+	if (bWildlifeReviewCapture)
+	{
+		bSuppressSave = true;
+		WildlifeReviewStageStart = FPlatformTime::Seconds();
+		UE_LOG(LogAshbound, Display, TEXT("[WildlifeReview] Started in %s"), *GetWorld()->GetMapName());
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float DeltaSeconds)
+		{
+			TickWildlifeReview(DeltaSeconds);
+			return bWildlifeReviewCapture;
+		}));
+	}
+#endif
+
 	if (IsLocalPlayerController())
 	{
-		LoadPlayerSave();
+		if (!bSuppressSave) { LoadPlayerSave(); }
 		if (HUDWidgetClass)
 		{
 			ActiveHUDWidget = CreateWidget<UAshboundHUDWidget>(this, HUDWidgetClass);
@@ -58,28 +188,47 @@ void AAshboundPlayerController::BeginPlay()
 				ActiveMenuWidget->OnRestAtGrace.BindUObject(this, &AAshboundPlayerController::HandleMenuRestAtGrace);
 				ActiveMenuWidget->OnRematchBoss.BindUObject(this, &AAshboundPlayerController::RematchBoss);
 				ActiveMenuWidget->OnNewGame.BindUObject(this, &AAshboundPlayerController::StartNewGame);
+				ActiveMenuWidget->OnOpenPilgrimTrial.BindUObject(this, &AAshboundPlayerController::OpenPilgrimTrial);
+				ActiveMenuWidget->OnOpenAshboundArena.BindUObject(this, &AAshboundPlayerController::OpenAshboundArena);
 				ActiveMenuWidget->OnSaveGame.BindUObject(this, &AAshboundPlayerController::SavePlayerProgress);
 				ActiveMenuWidget->OnQuitGame.BindUObject(this, &AAshboundPlayerController::HandleMenuQuit);
 				ActiveMenuWidget->OnAudioChanged.BindUObject(this, &AAshboundPlayerController::ApplyAudioSettings);
 				ActiveMenuWidget->OnGraphicsPresetChanged.BindUObject(this, &AAshboundPlayerController::ApplyGraphicsPreset);
+				ActiveMenuWidget->OnSubtitleScaleChanged.BindUObject(this, &AAshboundPlayerController::ApplySubtitleScale);
+				ActiveMenuWidget->OnReducedCameraShakeChanged.BindUObject(this, &AAshboundPlayerController::ApplyReducedCameraShake);
 			}
 		}
 		if (ActiveMenuWidget)
 		{
-			ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset);
+			ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset, SubtitleScale, bReducedCameraShake);
 			ActiveMenuWidget->SetBossDefeatedFlag(bBossDefeatedSaved);
 			ActiveMenuWidget->SetMenuMode(EAshboundMenuMode::Title);
 			ActiveMenuWidget->AddToViewport(30);
 			ActiveMenuWidget->SetVisibility(ESlateVisibility::Visible);
 			bMenuVisible = true;
-			bAct1PendingAfterTitle = true;
+			SetPause(true);
+			bAct1PendingAfterTitle = !bStoryStartedSaved && !IsPilgrimTrialMap() && !IsOpenWorldMap();
+#if !UE_BUILD_SHIPPING
+			if (bRouteReview) { bAct1PendingAfterTitle = false; }
+#endif
 			UpdatePlayerInputBlock();
 			ApplyUIMode(ActiveMenuWidget, true);
 		}
 		EnsureCinematicDirector();
+		const FString RouteMapName = GetWorld() ? UWorld::RemovePIEPrefix(GetWorld()->GetMapName()) : FString();
+		if (!HasClaimedExplorationReward(TEXT("DefaultEmberMemory")) && RouteMapName.Contains(TEXT("L_AshboundArena")) && GetWorld())
+		{
+			FActorSpawnParameters RewardSpawn;
+			RewardSpawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			GetWorld()->SpawnActor<AAshboundExplorationReward>(FVector(-420.0f, 1700.0f, 72.0f), FRotator::ZeroRotator, RewardSpawn);
+		}
 		if (GetWorld())
 		{
 			GetWorld()->GetTimerManager().SetTimer(CourtyardWatchTimerHandle, this, &AAshboundPlayerController::CheckCourtyardCleared, 0.65f, true, 1.5f);
+		}
+		if (JourneyGuideStep < 10 && !bAct1PendingAfterTitle && !IsCutscenePlaying())
+		{
+			StartJourneyGuide();
 		}
 	}
 
@@ -97,6 +246,438 @@ void AAshboundPlayerController::BeginPlay()
 	}
 }
 
+#if !UE_BUILD_SHIPPING
+void AAshboundPlayerController::TickWildlifeReview(float DeltaSeconds)
+{
+	if (!bWildlifeReviewCapture || !GetWorld()) { return; }
+	const double Now = FPlatformTime::Seconds();
+	const double Elapsed = Now - WildlifeReviewStageStart;
+	if (WildlifeReviewStage == 0)
+	{
+		if (Elapsed < 1.0) { return; }
+		// This review runs in a disposable game process. Resume the map directly
+		// so closing the title widget cannot trigger story cutscenes or saves.
+		bAct1PendingAfterTitle = false;
+		bMenuVisible = false;
+		SetPause(false);
+		if (ActiveMenuWidget) { ActiveMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
+		if (ActiveHUDWidget) { ActiveHUDWidget->SetVisibility(ESlateVisibility::Collapsed); }
+		UpdatePlayerInputBlock();
+		ApplyUIMode(nullptr, false);
+		SetIgnoreMoveInput(true);
+		SetIgnoreLookInput(true);
+		WildlifeReviewStage = 1;
+		WildlifeReviewStageStart = Now;
+		WildlifeReviewLastSearchTime = 0.0;
+		UE_LOG(LogAshbound, Display, TEXT("[WildlifeReview] Title hidden; world running with player input locked"));
+		return;
+	}
+	if (WildlifeReviewStage == 1)
+	{
+		if (Elapsed < 10.0 && Now - WildlifeReviewLastSearchTime < 0.25) { return; }
+		WildlifeReviewLastSearchTime = Now;
+		// Prefer an animal already in its walk cycle so the timed images show
+		// actual leg motion rather than only a feeding or idle pose. Reject
+		// candidates with set dressing blocking the feet or torso in either view.
+		AAshboundWildlife* WalkingCandidate = nullptr;
+		AAshboundWildlife* AnyCandidate = nullptr;
+		float BestScore = -FLT_MAX;
+		const FVector PlayerLocation = GetPawn() ? GetPawn()->GetActorLocation() : FVector::ZeroVector;
+		auto IsClearView = [this](AAshboundWildlife* Animal, const FVector& Eye, const FVector& TargetPoint)
+		{
+			FHitResult Hit;
+			FCollisionQueryParams Query(SCENE_QUERY_STAT(WildlifeReviewSightline), false, Animal);
+			if (GetPawn()) { Query.AddIgnoredActor(GetPawn()); }
+			return !GetWorld()->LineTraceSingleByChannel(Hit, Eye, TargetPoint, ECC_Visibility, Query);
+		};
+		for (TActorIterator<AAshboundWildlife> It(GetWorld()); It; ++It)
+		{
+			AAshboundWildlife* Animal = *It;
+			if (!Animal || Animal->bMoth || Animal->RoamRadius < 100.f) { continue; }
+			if (!AnyCandidate) { AnyCandidate = Animal; }
+			const UStaticMeshComponent* MeshComponent = Animal->FindComponentByClass<UStaticMeshComponent>();
+			const UStaticMesh* Mesh = MeshComponent ? MeshComponent->GetStaticMesh() : nullptr;
+			const FString MeshName = Mesh ? Mesh->GetName() : FString();
+			if (!MeshName.StartsWith(TEXT("SM_Exp_GrazerWalk_"))) { continue; }
+			const FVector Location = Animal->GetActorLocation();
+			const FVector Forward = Animal->GetActorForwardVector();
+			const FVector Right = Animal->GetActorRightVector();
+			const FVector SideEye = Location - Right * 360.f + FVector(0,0,60.f);
+			const FVector FrontEye = Location + Forward * 410.f + FVector(0,0,60.f);
+			const bool bSideClear = IsClearView(Animal, SideEye, Location + FVector(0,0,12.f)) &&
+				IsClearView(Animal, SideEye, Location + FVector(0,0,95.f));
+			const bool bFrontClear = IsClearView(Animal, FrontEye, Location + FVector(0,0,12.f)) &&
+				IsClearView(Animal, FrontEye, Location + FVector(0,0,95.f));
+			const float Score = (bSideClear ? 10000.f : 0.f) + (bFrontClear ? 10000.f : 0.f) +
+				Animal->RoamRadius - FVector::Dist2D(PlayerLocation, Location) * 0.001f;
+			if (Score > BestScore) { BestScore = Score; WalkingCandidate = Animal; }
+		}
+		if (WalkingCandidate)
+		{
+			WildlifeReviewTarget = WalkingCandidate;
+			WildlifeReviewCamera = GetWorld()->SpawnActor<ACameraActor>();
+			if (!WildlifeReviewCamera.IsValid())
+			{
+				UE_LOG(LogAshbound, Error, TEXT("[WildlifeReview] Could not spawn review camera"));
+				bWildlifeReviewCapture = false;
+				FPlatformMisc::RequestExit(false);
+				return;
+			}
+			WildlifeReviewCamera->GetCameraComponent()->SetFieldOfView(55.f);
+			SetViewTarget(WildlifeReviewCamera.Get());
+			WildlifeReviewStage = 2;
+			WildlifeReviewFrame = 0;
+			WildlifeReviewStageStart = Now;
+			UE_LOG(LogAshbound, Display, TEXT("[WildlifeReview] Tracking grazer %s at %s with roam radius %.0f; side/front clear score %.0f"),
+				*GetNameSafe(WalkingCandidate), *WalkingCandidate->GetActorLocation().ToString(), WalkingCandidate->RoamRadius, BestScore);
+			return;
+		}
+		if (Elapsed > 10.0)
+		{
+			UE_LOG(LogAshbound, Error, TEXT("[WildlifeReview] No grazer was found in a walk pose; fallback actor %s"), *GetNameSafe(AnyCandidate));
+			if (AnyCandidate)
+			{
+				WildlifeReviewTarget = AnyCandidate;
+				WildlifeReviewCamera = GetWorld()->SpawnActor<ACameraActor>();
+				if (WildlifeReviewCamera.IsValid())
+				{
+					WildlifeReviewCamera->GetCameraComponent()->SetFieldOfView(55.f);
+					SetViewTarget(WildlifeReviewCamera.Get());
+					WildlifeReviewStage = 2;
+					WildlifeReviewFrame = 0;
+					WildlifeReviewStageStart = Now;
+					return;
+				}
+			}
+			bWildlifeReviewCapture = false;
+			FPlatformMisc::RequestExit(false);
+			return;
+		}
+		return;
+	}
+	AAshboundWildlife* Target = WildlifeReviewTarget.Get();
+	ACameraActor* Camera = WildlifeReviewCamera.Get();
+	if (!Target || !Camera)
+	{
+		UE_LOG(LogAshbound, Error, TEXT("[WildlifeReview] Tracking target or camera was lost"));
+		bWildlifeReviewCapture = false;
+		FPlatformMisc::RequestExit(false);
+		return;
+	}
+	const bool bFrontView = WildlifeReviewStage == 3;
+	const FVector Focus = Target->GetActorLocation() + FVector(0,0,90);
+	const FVector CameraOffset = bFrontView
+		? Target->GetActorForwardVector() * 500.f + Target->GetActorRightVector() * 180.f + FVector(0,0,-25.f)
+		: -Target->GetActorRightVector() * 480.f + FVector(0,0,-30.f);
+	const FVector Eye = Focus + CameraOffset;
+	Camera->SetActorLocationAndRotation(Eye, (Focus - Eye).Rotation());
+	if (WildlifeReviewStage == 2 || WildlifeReviewStage == 3)
+	{
+		if (WildlifeReviewFrame < 3 && Elapsed >= 0.25 + WildlifeReviewFrame * 0.45)
+		{
+			const FString Directory = FPaths::ProjectSavedDir() / TEXT("PresentationReview/Wildlife");
+			IFileManager::Get().MakeDirectory(*Directory, true);
+			const TCHAR* View = bFrontView ? TEXT("Front") : TEXT("Side");
+			const FString Filename = Directory / FString::Printf(TEXT("%s_Grazer_%s_%02d.png"),
+				*GetWorld()->GetMapName(), View, WildlifeReviewFrame);
+			const UStaticMeshComponent* MeshComponent = Target->FindComponentByClass<UStaticMeshComponent>();
+			const FString MeshName = MeshComponent && MeshComponent->GetStaticMesh()
+				? MeshComponent->GetStaticMesh()->GetName() : TEXT("MissingMesh");
+			FScreenshotRequest::RequestScreenshot(Filename, false, false);
+			UE_LOG(LogAshbound, Display, TEXT("[WildlifeReview] Frame %s mesh=%s position=%s file=%s"),
+				bFrontView ? TEXT("Front") : TEXT("Side"), *MeshName, *Target->GetActorLocation().ToString(), *Filename);
+			++WildlifeReviewFrame;
+		}
+		if (Elapsed > 1.55)
+		{
+			if (WildlifeReviewStage == 2)
+			{
+				WildlifeReviewStage = 3;
+				WildlifeReviewFrame = 0;
+				WildlifeReviewStageStart = Now;
+				UE_LOG(LogAshbound, Display, TEXT("[WildlifeReview] Switching to front view"));
+				return;
+			}
+			UE_LOG(LogAshbound, Display, TEXT("[WildlifeReview] Complete; six frames saved"));
+			bWildlifeReviewCapture = false;
+			FPlatformMisc::RequestExit(false);
+		}
+	}
+}
+
+void AAshboundPlayerController::FocusReviewGuardian(AAshboundBossCharacter* Guardian)
+{
+	if (!Guardian || !FParse::Param(FCommandLine::Get(), TEXT("AshboundArtReview"))) { return; }
+	if (!ReviewArtCamera.IsValid())
+	{
+		ReviewArtCamera = GetWorld()->SpawnActor<ACameraActor>();
+	}
+	if (!ReviewArtCamera.IsValid()) { return; }
+	Guardian->GetCharacterMovement()->DisableMovement();
+	const FVector Target = Guardian->GetActorLocation() + FVector(0, 0, 22);
+	const FVector Eye = Target + Guardian->GetActorForwardVector() * 420 + FVector(0, 0, 65);
+	ReviewArtCamera->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
+	SetViewTarget(ReviewArtCamera.Get());
+}
+
+void AAshboundPlayerController::TickRouteReview(float DeltaSeconds)
+{
+	if (!bRouteReview || !GetWorld()) { return; }
+	const double Now = FPlatformTime::Seconds();
+	const double Elapsed = Now - RouteReviewStageStart;
+	const bool bCapture = FParse::Param(FCommandLine::Get(), TEXT("AshboundReviewScreenshots"));
+	if (bCapture && (RouteReviewStage == 0 || RouteReviewStage == 1 ||
+		(IsOpenWorldMap() && RouteReviewStage >= 4 && RouteReviewStage <= 6) ||
+		(IsOpenWorldMap() && RouteReviewStage >= 7 && RouteReviewStage <= 8 && FParse::Param(FCommandLine::Get(), TEXT("AshboundExplorationReview"))) ||
+		(RouteReviewStage == 3 && FParse::Param(FCommandLine::Get(), TEXT("AshboundArtReview")))) &&
+		Elapsed > 0.75 && RouteReviewCaptureStage != RouteReviewStage)
+	{
+		const FString Directory = FPaths::ProjectSavedDir() / TEXT("RouteReviewImages");
+		IFileManager::Get().MakeDirectory(*Directory, true);
+		const FString Filename = Directory / FString::Printf(TEXT("%s_Stage%d.png"), *GetWorld()->GetMapName(), RouteReviewStage);
+		FScreenshotRequest::RequestScreenshot(Filename, true, false);
+		RouteReviewCaptureStage = RouteReviewStage;
+	}
+	APawn* ReviewPawn = GetPawn();
+	auto Check = [this](bool bCondition, const TCHAR* Description)
+	{
+		bRouteReviewPassed &= bCondition;
+		UE_LOG(LogAshbound, Display, TEXT("[RouteReview] %s: %s"), Description, bCondition ? TEXT("PASS") : TEXT("FAIL"));
+	};
+	auto Advance = [this, Now]() { ++RouteReviewStage; RouteReviewStageStart = Now; };
+	auto VisitSite = [this, ReviewPawn, &Check](FVector2D XY, float Yaw)
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(ExplorationReview), false, ReviewPawn);
+		const bool bGround = GetWorld()->LineTraceSingleByChannel(Hit, FVector(XY.X,XY.Y,50000), FVector(XY.X,XY.Y,-50000), ECC_Pawn, Query);
+		Check(ReviewPawn && bGround, TEXT("Exploration review site has ground"));
+		if (ReviewPawn && bGround)
+		{
+			SetViewTarget(ReviewPawn);
+			ReviewPawn->SetActorLocation(Hit.ImpactPoint + FVector(0,0,120));
+			ReviewPawn->SetActorRotation(FRotator(0,Yaw,0));
+			SetControlRotation(FRotator(0,Yaw,0));
+		}
+	};
+	if (RouteReviewStage == 0 && Elapsed > (bCapture ? 2.0 : 0.75))
+	{
+		Check(bMenuVisible && UGameplayStatics::IsGamePaused(this), TEXT("Title menu pauses world"));
+		Check(ReviewPawn != nullptr, TEXT("Player spawned"));
+		if (!ReviewPawn) { FPlatformMisc::RequestExit(false); return; }
+		RouteReviewStartLocation = ReviewPawn->GetActorLocation();
+		CloseMenu();
+		Advance();
+	}
+	else if (RouteReviewStage == 1)
+	{
+		if (ReviewPawn) { ReviewPawn->AddMovementInput(FVector::ForwardVector, 1.0f); }
+		if (Elapsed > (bCapture ? 2.5 : 1.5))
+		{
+			Check(!UGameplayStatics::IsGamePaused(this), TEXT("Entering game resumes world"));
+			Check(ReviewPawn && FVector::Dist2D(ReviewPawn->GetActorLocation(), RouteReviewStartLocation) > 100.0f, TEXT("Walking moves player"));
+			OpenPauseMenu();
+			Advance();
+		}
+	}
+	else if (RouteReviewStage == 2 && Elapsed > 0.5)
+	{
+		Check(bMenuVisible && UGameplayStatics::IsGamePaused(this), TEXT("Pause menu pauses world"));
+		CloseMenu();
+		ToggleInventory();
+		Advance();
+	}
+	else if (RouteReviewStage == 3 && Elapsed >
+		(FParse::Param(FCommandLine::Get(), TEXT("AshboundArtReview")) ? 2.0 : 0.5))
+	{
+		if (IsOpenWorldMap() && !bReviewMapShown)
+		{
+			Check(bInventoryVisible && UGameplayStatics::IsGamePaused(this), TEXT("Inventory pauses world"));
+			CloseInventory();
+			ToggleWorldMap();
+			Check(bWorldMapVisible && UGameplayStatics::IsGamePaused(this), TEXT("World map opens and pauses"));
+			bReviewMapShown = true;
+			RouteReviewStageStart = Now;
+			RouteReviewCaptureStage = -1;
+			return;
+		}
+		if (bReviewMapShown)
+		{
+			SetWorldMapWaypoint(FVector2D(-55000,50000), FText::FromString(TEXT("Hollow Grove")));
+			Check(WorldMapPin.IsValid(), TEXT("Map waypoint reaches terrain"));
+			CloseWorldMap();
+		}
+		else
+		{
+			Check(bInventoryVisible && UGameplayStatics::IsGamePaused(this), TEXT("Inventory pauses world"));
+			CloseInventory();
+		}
+		Check(!UGameplayStatics::IsGamePaused(this), TEXT("Closing inventory resumes world"));
+		const bool bTrial = IsPilgrimTrialMap();
+		int32 MeshActors = 0;
+		int32 EmptyMeshActors = 0;
+		for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+		{
+			++MeshActors;
+			if (!It->GetStaticMeshComponent() || !It->GetStaticMeshComponent()->GetStaticMesh()) { ++EmptyMeshActors; }
+			else
+			{
+				const FBox Bounds = It->GetStaticMeshComponent()->Bounds.GetBox();
+				if (Bounds.GetExtent().X > 900 && Bounds.GetExtent().Y > 800 && FMath::Abs(Bounds.Max.Z) < 100)
+				{
+					UE_LOG(LogAshbound, Display, TEXT("[RouteReview] Floor mesh %s %s bounds %s to %s"), *It->GetName(),
+						*It->GetStaticMeshComponent()->GetStaticMesh()->GetName(), *Bounds.Min.ToString(), *Bounds.Max.ToString());
+				}
+			}
+		}
+		UE_LOG(LogAshbound, Display, TEXT("[RouteReview] Static mesh actors %d, empty %d"), MeshActors, EmptyMeshActors);
+		const TArray<FVector> Points = IsOpenWorldMap()
+			? TArray<FVector>{ FVector(-65000, -60000, 0), FVector(0, 0, 200), FVector(-55000, 50000, 450), FVector(55000, -45000, -200), FVector(55000, 55000, 750), FVector(-32000, -30000, 0) }
+			: bTrial
+			? TArray<FVector>{ FVector(-1440, 0, 0), FVector(0, 0, 0), FVector(900, 0, 0), FVector(1330, 0, 0) }
+			: TArray<FVector>{ FVector(-1550, 0, 0), FVector(-680, 0, 0), FVector(1050, 0, 0), FVector(2000, 0, 0) };
+		for (const FVector& Point : Points)
+		{
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(RouteReview), false, ReviewPawn);
+			const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Point + FVector(0, 0, 2500), Point - FVector(0, 0, 2500), ECC_Pawn, Params);
+			Check(bHit && Hit.ImpactNormal.Z > 0.5f && (IsOpenWorldMap() || Hit.ImpactPoint.Z > -100.0f), *FString::Printf(TEXT("Floor at %s"), *Point.ToString()));
+		}
+		if (AAshboundCharacter* ReviewCharacter = Cast<AAshboundCharacter>(ReviewPawn))
+		{
+			ReviewCharacter->SetActorLocation(FVector(0, 0, -10000));
+			ReviewCharacter->FellOutOfWorld(*GetDefault<UDamageType>());
+			Check(ReviewCharacter->GetActorLocation().Z > -100.0f, TEXT("Fall recovery returns to ground"));
+		}
+		if (IsOpenWorldMap())
+		{
+			UE_LOG(LogAshbound, Display, TEXT("[RouteReview] Nav system=%s config=%s"),
+				*GetNameSafe(FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld())),
+				*GetNameSafe(GetWorld()->GetWorldSettings()->GetNavigationSystemConfig()));
+			for (TActorIterator<ANavMeshBoundsVolume> It(GetWorld()); It; ++It)
+			{ UE_LOG(LogAshbound, Display, TEXT("[RouteReview] Nav volume actor=%s component=%s bounds=%s"), *It->GetActorLocation().ToString(),
+				*It->GetBrushComponent()->GetComponentLocation().ToString(), *It->GetComponentsBoundingBox(true).ToString()); }
+			TArray<AAshboundWorldEncounter*> Encounters;
+			for (TActorIterator<AAshboundWorldEncounter> It(GetWorld()); It; ++It) { Encounters.Add(*It); }
+			Check(Encounters.Num() == 3, TEXT("Three world encounters placed"));
+			if (Encounters.Num() == 3 && ReviewPawn)
+			{
+				FocusReviewGuardian(Encounters[0]->LinkedGuardian);
+				ReviewPawn->SetActorLocation(Encounters[0]->GetActorLocation() + FVector(1400, 0, 0));
+				SetControlRotation(FRotator(0, 180, 0));
+				Advance();
+				return;
+			}
+		}
+		UE_LOG(LogAshbound, Display, TEXT("[RouteReview] %s complete: %s"), *GetWorld()->GetMapName(), bRouteReviewPassed ? TEXT("PASS") : TEXT("FAIL"));
+		bRouteReview = false;
+		FPlatformMisc::RequestExit(false);
+	}
+	else if (IsOpenWorldMap() && RouteReviewStage >= 4 && RouteReviewStage <= 6 && Elapsed > 1.5)
+	{
+		TArray<AAshboundWorldEncounter*> Encounters;
+		for (TActorIterator<AAshboundWorldEncounter> It(GetWorld()); It; ++It) { Encounters.Add(*It); }
+		const int32 Index = RouteReviewStage - 4;
+		AAshboundWorldEncounter* Encounter = Encounters.IsValidIndex(Index) ? Encounters[Index] : nullptr;
+		Check(Encounter && Encounter->LinkedGuardian && Encounter->LinkedGuardian->GetCombatAIComponent() &&
+			Encounter->LinkedGuardian->GetCombatAIComponent()->HasEncounterStarted(), TEXT("Guardian activates in its court"));
+		if (Encounter)
+		{
+			FNavLocation NavPoint;
+			UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+			Check(Nav && Nav->ProjectPointToNavigation(Encounter->GetActorLocation(), NavPoint, FVector(300, 300, 500)), TEXT("Court has navigation"));
+			if (Encounter->LinkedGuardian && Encounter->LinkedGuardian->GetPostureComponent())
+			{
+				const UAshboundGuardianVisual* Art = Encounter->LinkedGuardian->FindComponentByClass<UAshboundGuardianVisual>();
+				Check(Art && Art->IsReady(), TEXT("Original guardian model and motion clips loaded"));
+				UPostureComponent* Vitals = Encounter->LinkedGuardian->GetPostureComponent();
+				AAshboundCharacter* ReviewCharacter = Cast<AAshboundCharacter>(ReviewPawn);
+				const int32 Before = ReviewCharacter ? ReviewCharacter->GetAshRunes() : 0;
+				for (int32 N = 0; N < 10 && Vitals->IsAlive(); ++N) { Vitals->ConsumeDeathblowNode(); }
+				Check(!Vitals->IsAlive() && HasDefeatedWorldGuardian(Encounter->GuardianId), TEXT("Guardian defeat records progress"));
+				Check(ReviewCharacter && ReviewCharacter->GetAshRunes() >= Before + Encounter->BonusAsh, TEXT("Guardian reward granted"));
+				const EAshboundRelic Relic = Encounter->GuardianId == TEXT("GroveGuardian") ? EAshboundRelic::RootSeed :
+					Encounter->GuardianId == TEXT("FoundryGuardian") ? EAshboundRelic::EmberSeal : EAshboundRelic::HollowLens;
+				Check((WorldRelicMask & AshboundRelicBit(Relic)) != 0, TEXT("Guardian relic unlocked"));
+				if (ReviewCharacter && ReviewCharacter->GetPostureComponent())
+				{
+					EquipWorldRelic(EAshboundRelic::None);
+					UPostureComponent* PlayerVitals = ReviewCharacter->GetPostureComponent();
+					const float HP = PlayerVitals->MaxHealth, Stamina = PlayerVitals->MaxStamina, Regen = PlayerVitals->StaminaRegenPerSec;
+					Check(EquipWorldRelic(Relic), TEXT("Unlocked relic equips"));
+					Check(FMath::IsNearlyEqual(PlayerVitals->MaxHealth, HP + (Relic == EAshboundRelic::RootSeed ? 20.f : 0.f)) &&
+						FMath::IsNearlyEqual(PlayerVitals->MaxStamina, Stamina + (Relic == EAshboundRelic::EmberSeal ? 18.f : 0.f)) &&
+						FMath::IsNearlyEqual(PlayerVitals->StaminaRegenPerSec, Regen * (Relic == EAshboundRelic::HollowLens ? 1.15f : 1.f)),
+						TEXT("Relic bonus applied once"));
+				}
+				Encounter->LinkedGuardian->ResetCombatActor_Implementation();
+				Check(!Vitals->IsAlive(), TEXT("Defeated guardian stays defeated after rest reset"));
+			}
+		}
+		if (Encounters.IsValidIndex(Index + 1) && ReviewPawn)
+		{
+			FocusReviewGuardian(Encounters[Index + 1]->LinkedGuardian);
+			ReviewPawn->SetActorLocation(Encounters[Index + 1]->GetActorLocation() + FVector(1400, 0, 0));
+			SetControlRotation(FRotator(0, 180, 0));
+			Advance();
+		}
+		else
+		{
+			UAshboundSaveGame* Snapshot = Cast<UAshboundSaveGame>(UGameplayStatics::CreateSaveGameObject(UAshboundSaveGame::StaticClass()));
+			TArray<uint8> Bytes;
+			if (Snapshot)
+			{
+				Snapshot->DefeatedWorldGuardians = DefeatedWorldGuardians;
+				Snapshot->WorldRelicMask = WorldRelicMask;
+				Snapshot->EquippedWorldRelic = EquippedWorldRelic;
+			}
+			const bool bSerialized = Snapshot && UGameplayStatics::SaveGameToMemory(Snapshot, Bytes);
+			UAshboundSaveGame* Restored = bSerialized ? Cast<UAshboundSaveGame>(UGameplayStatics::LoadGameFromMemory(Bytes)) : nullptr;
+			Check(Restored && Restored->DefeatedWorldGuardians.Num() == 3, TEXT("Guardian progress survives save serialization"));
+			Check(Restored && Restored->WorldRelicMask == 7 && Restored->EquippedWorldRelic == EquippedWorldRelic,
+				TEXT("Relic unlocks and selection survive save serialization"));
+			if (FParse::Param(FCommandLine::Get(), TEXT("AshboundExplorationReview")))
+			{
+				VisitSite(FVector2D(28500,-26500), 0.f);
+				Advance();
+				return;
+			}
+			UE_LOG(LogAshbound, Display, TEXT("[RouteReview] %s complete: %s"), *GetWorld()->GetMapName(), bRouteReviewPassed ? TEXT("PASS") : TEXT("FAIL"));
+			bRouteReview = false;
+			FPlatformMisc::RequestExit(false);
+		}
+	}
+	else if (IsOpenWorldMap() && RouteReviewStage == 7 && Elapsed > 2.5)
+	{
+		VisitSite(FVector2D(-37500,-30000), 0.f);
+		Advance();
+	}
+	else if (IsOpenWorldMap() && RouteReviewStage == 8 && Elapsed > 2.5)
+	{
+		if (AAshboundCharacter* ReviewCharacter = Cast<AAshboundCharacter>(ReviewPawn))
+		{
+			RouteReviewStartLocation = ReviewCharacter->GetActorLocation();
+			ReviewCharacter->SetActorLocation(RouteReviewStartLocation - FVector(0,0,600));
+			ReviewCharacter->GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+			Advance();
+		}
+		else
+		{
+			Check(false, TEXT("Exploration review player exists"));
+			bRouteReview = false;
+			FPlatformMisc::RequestExit(false);
+		}
+	}
+	else if (IsOpenWorldMap() && RouteReviewStage == 9 && Elapsed > 1.5)
+	{
+		Check(ReviewPawn && FVector::Dist(ReviewPawn->GetActorLocation(), RouteReviewStartLocation) < 300.f,
+			TEXT("Underground recovery returns to last safe ground"));
+		UE_LOG(LogAshbound, Display, TEXT("[RouteReview] %s complete: %s"), *GetWorld()->GetMapName(), bRouteReviewPassed ? TEXT("PASS") : TEXT("FAIL"));
+		bRouteReview = false;
+		FPlatformMisc::RequestExit(false);
+	}
+}
+#endif
+
 void AAshboundPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	if (GetWorld())
@@ -104,6 +685,7 @@ void AAshboundPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason
 		GetWorld()->GetTimerManager().ClearTimer(CrowAmbTimerHandle);
 		GetWorld()->GetTimerManager().ClearTimer(Act2RevealTimerHandle);
 		GetWorld()->GetTimerManager().ClearTimer(CourtyardWatchTimerHandle);
+		GetWorld()->GetTimerManager().ClearTimer(WorldNoticeTimer);
 	}
 	if (IsValid(CinematicDirector))
 	{
@@ -116,6 +698,8 @@ void AAshboundPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason
 	if (BossMusicPercComp) { BossMusicPercComp->Stop(); BossMusicPercComp->DestroyComponent(); BossMusicPercComp = nullptr; }
 	if (ActiveMenuWidget) { ActiveMenuWidget->RemoveFromParent(); }
 	if (ActiveInventoryWidget) { ActiveInventoryWidget->RemoveFromParent(); }
+	if (ActiveWorldMap) { ActiveWorldMap->RemoveFromParent(); ActiveWorldMap = nullptr; }
+	if (WorldMapPin.IsValid()) { WorldMapPin->Destroy(); }
 	SetPause(false);
 	Super::EndPlay(EndPlayReason);
 }
@@ -148,6 +732,8 @@ void AAshboundPlayerController::SetupInputComponent()
 			FInputKeyBinding& EscBind = InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AAshboundPlayerController::HandleEscapePressed);
 			EscBind.bExecuteWhenPaused = true;
 			EscBind.bConsumeInput = false;
+			FInputKeyBinding& MapBind = InputComponent->BindKey(EKeys::M, IE_Pressed, this, &AAshboundPlayerController::ToggleWorldMap);
+			MapBind.bExecuteWhenPaused = true;
 		}
 	}
 }
@@ -165,7 +751,30 @@ void AAshboundPlayerController::LoadPlayerSave()
 		AmbienceVolume = FMath::Clamp(Save->AmbienceVolume, 0.0f, 1.0f);
 		MusicVolume = FMath::Clamp(Save->MusicVolume, 0.0f, 1.0f);
 		GraphicsPreset = FMath::Clamp(Save->GraphicsPreset, 0, 2);
+		SubtitleScale = FMath::Clamp(Save->SubtitleScale, 0.8f, 1.5f);
+		bReducedCameraShake = Save->bReducedCameraShake;
 		bBossDefeatedSaved = Save->bBossDefeated;
+		DefeatedWorldGuardians = Save->DefeatedWorldGuardians;
+		WorldRelicMask = Save->WorldRelicMask & 7;
+		for (FName Id : DefeatedWorldGuardians) { UnlockWorldRelic(Id); }
+		EquippedWorldRelic = (WorldRelicMask & AshboundRelicBit(Save->EquippedWorldRelic))
+			? Save->EquippedWorldRelic : EAshboundRelic::None;
+		bStoryStartedSaved = Save->bStoryStarted;
+		JourneyGuideStep = FMath::Min<uint8>(Save->JourneyGuideStep, 10);
+		ClaimedExplorationRewardsSaved = Save->ClaimedExplorationRewards;
+		bExplorationMemoryClaimedSaved = Save->bExplorationMemoryClaimed;
+		if (bExplorationMemoryClaimedSaved)
+		{
+			ClaimedExplorationRewardsSaved.Add(TEXT("DefaultEmberMemory"));
+		}
+		else if (ClaimedExplorationRewardsSaved.Contains(TEXT("DefaultEmberMemory")))
+		{
+			bExplorationMemoryClaimedSaved = true;
+		}
+		bHasSavedCheckpoint = Save->bHasCheckpoint;
+		LoadedCheckpointTransform = Save->CheckpointTransform;
+		LoadedCheckpointMapName = Save->CheckpointMapName;
+		bCheckpointRestorePending = bHasSavedCheckpoint;
 		const uint8 RawWeapon = static_cast<uint8>(Save->EquippedWeapon);
 		const uint8 RawArmor = static_cast<uint8>(Save->EquippedArmor);
 		LoadedWeapon = (RawWeapon <= static_cast<uint8>(EPlayerWeaponType::BattleAxe)) ? Save->EquippedWeapon : EPlayerWeaponType::Sword;
@@ -178,9 +787,11 @@ void AAshboundPlayerController::LoadPlayerSave()
 		bSuppressSave = true;
 		if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 		{
+			PlayerChar->SetWorldRelic(EquippedWorldRelic);
 			PlayerChar->ApplyStatLevels(LoadedVigorLevel, LoadedEnduranceLevel, LoadedStrengthLevel, LoadedAshRunes);
 			PlayerChar->EquipArmor(LoadedArmor, /*bPlayAudio=*/false);
 			PlayerChar->EquipWeapon(LoadedWeapon, /*bPlayAudio=*/false);
+			RestorePendingCheckpoint(PlayerChar);
 		}
 		ApplyAudioSettings(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume);
 		ApplyGraphicsPreset(GraphicsPreset);
@@ -233,15 +844,39 @@ void AAshboundPlayerController::SavePlayerProgress()
 	LoadedWeapon = Save->EquippedWeapon;
 	LoadedArmor = Save->EquippedArmor;
 	Save->bBossDefeated = bBossDefeatedSaved;
+	Save->DefeatedWorldGuardians = DefeatedWorldGuardians;
+	Save->WorldRelicMask = WorldRelicMask;
+	Save->EquippedWorldRelic = EquippedWorldRelic;
+	Save->bStoryStarted = bStoryStartedSaved;
+	Save->JourneyGuideStep = JourneyGuideStep;
+	Save->bExplorationMemoryClaimed = bExplorationMemoryClaimedSaved || ClaimedExplorationRewardsSaved.Contains(TEXT("DefaultEmberMemory"));
+	Save->ClaimedExplorationRewards = ClaimedExplorationRewardsSaved;
+	Save->bHasCheckpoint = bHasSavedCheckpoint;
+	Save->CheckpointTransform = LoadedCheckpointTransform;
+	Save->CheckpointMapName = LoadedCheckpointMapName;
 	Save->MasterVolume = MasterVolume;
 	Save->SFXVolume = SFXVolume;
 	Save->AmbienceVolume = AmbienceVolume;
 	Save->MusicVolume = MusicVolume;
 	Save->GraphicsPreset = GraphicsPreset;
+	Save->SubtitleScale = SubtitleScale;
+	Save->bReducedCameraShake = bReducedCameraShake;
 	if (!UGameplayStatics::SaveGameToSlot(Save, UAshboundSaveGame::DefaultSlotName, UAshboundSaveGame::DefaultUserIndex))
 	{
 		UE_LOG(LogAshbound, Warning, TEXT("[Ashbound] SaveGameToSlot failed for slot '%s'"), UAshboundSaveGame::DefaultSlotName);
 	}
+}
+
+void AAshboundPlayerController::RegisterRestedCheckpoint(const FTransform& CheckpointTransform)
+{
+	if (!CheckpointTransform.IsValid())
+	{
+		return;
+	}
+	bHasSavedCheckpoint = true;
+	LoadedCheckpointTransform = CheckpointTransform;
+	LoadedCheckpointMapName = GetWorld() ? FName(UWorld::RemovePIEPrefix(GetWorld()->GetMapName())) : NAME_None;
+	SavePlayerProgress();
 }
 
 void AAshboundPlayerController::MarkBossDefeatedAndSave()
@@ -254,9 +889,49 @@ void AAshboundPlayerController::MarkBossDefeatedAndSave()
 	SavePlayerProgress();
 }
 
+void AAshboundPlayerController::MarkWorldGuardianDefeated(FName Id)
+{
+	if (!Id.IsNone() && !DefeatedWorldGuardians.Contains(Id))
+	{
+		DefeatedWorldGuardians.Add(Id);
+		SavePlayerProgress();
+	}
+}
+
+void AAshboundPlayerController::UnlockWorldRelic(FName GuardianId)
+{
+	if (GuardianId == TEXT("GroveGuardian")) { WorldRelicMask |= AshboundRelicBit(EAshboundRelic::RootSeed); }
+	else if (GuardianId == TEXT("FoundryGuardian")) { WorldRelicMask |= AshboundRelicBit(EAshboundRelic::EmberSeal); }
+	else if (GuardianId == TEXT("CitadelGuardian")) { WorldRelicMask |= AshboundRelicBit(EAshboundRelic::HollowLens); }
+}
+
+bool AAshboundPlayerController::EquipWorldRelic(EAshboundRelic Relic)
+{
+	if (Relic != EAshboundRelic::None && !(WorldRelicMask & AshboundRelicBit(Relic))) { return false; }
+	AAshboundCharacter* PlayerCharacter = Cast<AAshboundCharacter>(GetPawn());
+	if (!PlayerCharacter) { return false; }
+	EquippedWorldRelic = Relic;
+	PlayerCharacter->SetWorldRelic(Relic);
+	SavePlayerProgress();
+	return true;
+}
+
+void AAshboundPlayerController::ShowWorldNotice(const FText& Heading, const FText& Body)
+{
+	if (!ActiveHUDWidget || !GetWorld() || bMenuVisible || bInventoryVisible) { return; }
+	ActiveHUDWidget->SetWorldNotice(Heading, Body, true);
+	GetWorld()->GetTimerManager().SetTimer(WorldNoticeTimer, this, &AAshboundPlayerController::ClearWorldNotice, 6.0f, false);
+}
+
+void AAshboundPlayerController::ClearWorldNotice()
+{
+	if (ActiveHUDWidget) { ActiveHUDWidget->SetWorldNotice(FText::GetEmpty(), FText::GetEmpty(), false); }
+}
+
 void AAshboundPlayerController::RematchBoss()
 {
 	bBossDefeatedSaved = false;
+	bStoryStartedSaved = false;
 	if (ActiveMenuWidget)
 	{
 		ActiveMenuWidget->SetBossDefeatedFlag(false);
@@ -273,7 +948,7 @@ void AAshboundPlayerController::RematchBoss()
 		}
 	}
 	bAct2Scheduled = false;
-	bAct1PendingAfterTitle = true;
+	bAct1PendingAfterTitle = !IsPilgrimTrialMap() && !IsOpenWorldMap();
 	if (CinematicDirector)
 	{
 		CinematicDirector->ResetStoryFlags();
@@ -286,6 +961,16 @@ void AAshboundPlayerController::RematchBoss()
 void AAshboundPlayerController::StartNewGame()
 {
 	bBossDefeatedSaved = false;
+	DefeatedWorldGuardians.Reset();
+	WorldRelicMask = 0;
+	EquippedWorldRelic = EAshboundRelic::None;
+	bHasSavedCheckpoint = false;
+	JourneyGuideStep = 0;
+	bExplorationMemoryClaimedSaved = false;
+	ClaimedExplorationRewardsSaved.Reset();
+	bCheckpointRestorePending = false;
+	LoadedCheckpointTransform = FTransform::Identity;
+	LoadedCheckpointMapName = NAME_None;
 	LoadedWeapon = EPlayerWeaponType::Sword;
 	LoadedArmor = EPlayerArmorType::KnightPlate;
 	LoadedAshRunes = 0;
@@ -295,16 +980,17 @@ void AAshboundPlayerController::StartNewGame()
 	bSaveLoaded = true;
 	if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 	{
+		PlayerChar->SetWorldRelic(EAshboundRelic::None);
 		PlayerChar->ApplyStatLevels(1, 1, 1, 0);
 		PlayerChar->EquipArmor(EPlayerArmorType::KnightPlate, false);
 		PlayerChar->EquipWeapon(EPlayerWeaponType::Sword, false);
-		if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
+		if (!IsOpenWorldMap())
 		{
-			TArray<ASculptorsIdol*> Idols;
-			Reg->GetRegisteredIdols(Idols);
-			if (Idols.Num() > 0 && IsValid(Idols[0]))
+			if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 			{
-				Idols[0]->RestAtIdol(PlayerChar);
+				TArray<ASculptorsIdol*> Idols;
+				Reg->GetRegisteredIdols(Idols);
+				if (Idols.Num() > 0 && IsValid(Idols[0])) { Idols[0]->RestAtIdol(PlayerChar); }
 			}
 		}
 	}
@@ -313,14 +999,151 @@ void AAshboundPlayerController::StartNewGame()
 		ActiveMenuWidget->SetBossDefeatedFlag(false);
 	}
 	bAct2Scheduled = false;
-	bAct1PendingAfterTitle = true;
+	bAct1PendingAfterTitle = !IsPilgrimTrialMap() && !IsOpenWorldMap();
 	if (CinematicDirector)
 	{
 		CinematicDirector->ResetStoryFlags();
 	}
 	StopBossMusic();
 	SavePlayerProgress();
+	if (IsOpenWorldMap())
+	{
+		UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Ashbound/Maps/L_AshboundWorld")));
+		return;
+	}
 	CloseMenu();
+}
+
+void AAshboundPlayerController::OpenPilgrimTrial()
+{
+	SavePlayerProgress();
+	UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Ashbound/Maps/L_AshenPilgrimTrial")));
+}
+
+void AAshboundPlayerController::OpenAshboundArena()
+{
+	SavePlayerProgress();
+	UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Ashbound/Maps/L_AshboundArena")));
+}
+
+bool AAshboundPlayerController::IsPilgrimTrialMap() const
+{
+	return GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()).Contains(TEXT("L_AshenPilgrimTrial"));
+}
+
+bool AAshboundPlayerController::IsOpenWorldMap() const
+{
+	return GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()).Contains(TEXT("L_AshboundWorld"));
+}
+
+void AAshboundPlayerController::StartJourneyGuide()
+{
+	if (IsOpenWorldMap() || JourneyGuideStep >= 10 || bMenuVisible || bInventoryVisible || IsCutscenePlaying())
+	{
+		if (ActiveHUDWidget) { ActiveHUDWidget->SetJourneyGuide(FText::GetEmpty(), FText::GetEmpty(), false); }
+		return;
+	}
+	UpdateJourneyGuidePrompt();
+}
+
+void AAshboundPlayerController::UpdateJourneyGuidePrompt()
+{
+	if (!ActiveHUDWidget || bMenuVisible || bInventoryVisible || IsCutscenePlaying() || JourneyGuideStep >= 10)
+	{
+		return;
+	}
+	static const TCHAR* Headings[] = {
+		TEXT("THE ASHEN WAY  ·  MOVE"),
+		TEXT("FIRST DUEL  ·  LOCK ON"),
+		TEXT("FIRST DUEL  ·  ATTACK"),
+		TEXT("FIRST DUEL  ·  DODGE"),
+		TEXT("RECOVER  ·  HEAL"),
+		TEXT("PERILOUS TELLS  ·  READ THE RED GLINT"),
+		TEXT("DEATHBLOW  ·  PUNISH A BROKEN FOE"),
+		TEXT("SCULPTOR'S IDOL  ·  REST AND PREPARE"),
+		TEXT("GROW STRONGER  ·  SPEND ASH"),
+		TEXT("SIDE PATH  ·  FIND THE HIDDEN EMBER")
+	};
+	static const TCHAR* Bodies[] = {
+		TEXT("Move with WASD or the left stick. Follow the warm lanterns from the shrine approach toward the first courtyard guard."),
+		TEXT("Press Q or the middle mouse button to keep the nearest foe in view. Watch the target's shoulders and weapon before committing."),
+		TEXT("LMB strikes quickly. Hold RMB to charge a heavy blow; it spends more stamina. Leave enough stamina to roll clear."),
+		TEXT("Roll clear of ordinary swings. Do not block perilous attacks: evade a sweep, and jump then attack to counter it."),
+		TEXT("Use your Heal input when you have taken damage and the enemy is recovering. The flask has limited charges until you rest."),
+		TEXT("The red perilous cue means the attack cannot be guarded. For a thrust, dodge through the line; for a sweep, jump and attack."),
+		TEXT("When an enemy's posture breaks, close the gap and press Attack to perform a deathblow before the opening closes."),
+		TEXT("Rest at the Sculptor's Idol to recover, save your route, and restore healing. Follow the lanterns back toward the shrine."),
+		TEXT("At the Idol, spend Ash on Vigor, Endurance, or Strength. Endurance also raises stamina and its recovery rate."),
+		TEXT("An optional ember memory lies off the main lane. Follow the stepping stones beside the lanterns to find the one-time cache.")
+	};
+	const int32 Step = FMath::Clamp(static_cast<int32>(JourneyGuideStep), 0, 9);
+	const FText Heading = FText::FromString(FString::Printf(TEXT("ASHBOUND JOURNEY  ·  %02d / 10  ·  %s"), Step + 1, Headings[Step]));
+	ActiveHUDWidget->SetJourneyGuide(Heading, FText::FromString(Bodies[Step]), true);
+}
+
+void AAshboundPlayerController::NotifyJourneyAction(EAshboundJourneyAction Action)
+{
+	if (IsOpenWorldMap() || JourneyGuideStep >= 10 || bMenuVisible || bInventoryVisible || IsCutscenePlaying())
+	{
+		return;
+	}
+	static const EAshboundJourneyAction Expected[] = {
+		EAshboundJourneyAction::Move,
+		EAshboundJourneyAction::LockOn,
+		EAshboundJourneyAction::Attack,
+		EAshboundJourneyAction::Dodge,
+		EAshboundJourneyAction::Heal,
+		EAshboundJourneyAction::PerilousRead,
+		EAshboundJourneyAction::Deathblow,
+		EAshboundJourneyAction::Grace,
+		EAshboundJourneyAction::LevelUp,
+		EAshboundJourneyAction::ExplorationReward
+	};
+	if (Expected[JourneyGuideStep] != Action)
+	{
+		return;
+	}
+	++JourneyGuideStep;
+	if (JourneyGuideStep == 9 && bExplorationMemoryClaimedSaved)
+	{
+		JourneyGuideStep = 10;
+	}
+	SavePlayerProgress();
+	if (JourneyGuideStep >= 10)
+	{
+		if (ActiveHUDWidget) { ActiveHUDWidget->SetJourneyGuide(FText::FromString(TEXT("ASHBOUND JOURNEY COMPLETE")), FText::FromString(TEXT("You have the tools to explore the cloister and face the Reaper of Ash.")), true); }
+		return;
+	}
+	UpdateJourneyGuidePrompt();
+}
+
+bool AAshboundPlayerController::HasClaimedExplorationReward(FName RewardId) const
+{
+	const FName ResolvedId = RewardId.IsNone() ? FName(TEXT("DefaultEmberMemory")) : RewardId;
+	if (ClaimedExplorationRewardsSaved.Contains(ResolvedId))
+	{
+		return true;
+	}
+	return ResolvedId == TEXT("DefaultEmberMemory") && bExplorationMemoryClaimedSaved;
+}
+
+bool AAshboundPlayerController::TryClaimExplorationMemory(AAshboundCharacter* PlayerChar, FName RewardId)
+{
+	const FName ResolvedId = RewardId.IsNone() ? FName(TEXT("DefaultEmberMemory")) : RewardId;
+	if (!PlayerChar || HasClaimedExplorationReward(ResolvedId))
+	{
+		return false;
+	}
+	ClaimedExplorationRewardsSaved.Add(ResolvedId);
+	if (ResolvedId == TEXT("DefaultEmberMemory"))
+	{
+		bExplorationMemoryClaimedSaved = true;
+	}
+	PlayerChar->AddAshRunes(180);
+	NotifyJourneyAction(EAshboundJourneyAction::ExplorationReward);
+	SavePlayerProgress();
+	ShowWorldNotice(FText::FromString(TEXT("EMBER MEMORY FOUND")), FText::FromString(TEXT("180 Ash recovered. Return to the Sculptor's Idol to spend it.")));
+	return true;
 }
 
 void AAshboundPlayerController::ApplyAudioSettings(float InMaster, float InSFX, float InAmb, float InMusic)
@@ -382,6 +1205,7 @@ void AAshboundPlayerController::EnsureCinematicDirector()
 	if (CinematicDirector)
 	{
 		CinematicDirector->OnCutsceneFinished.AddUObject(this, &AAshboundPlayerController::HandleCutsceneFinished);
+		CinematicDirector->SetSubtitleScale(SubtitleScale);
 	}
 }
 
@@ -453,10 +1277,15 @@ void AAshboundPlayerController::HandleCutsceneFinished(EAshboundCutsceneId Finis
 		}
 		PendingBossAfterAct3.Reset();
 	}
+	else if (FinishedId == EAshboundCutsceneId::Act1_CourtyardOath)
+	{
+		StartJourneyGuide();
+	}
 }
 
 void AAshboundPlayerController::CheckCourtyardCleared()
 {
+	if (IsOpenWorldMap()) { return; }
 	if (bAct2Scheduled || bMenuVisible || IsCutscenePlaying() || bBossDefeatedSaved || !GetWorld())
 	{
 		return;
@@ -556,6 +1385,24 @@ void AAshboundPlayerController::FreezeCutsceneShot(int32 ActNum, int32 ShotIdx, 
 	CinematicDirector->DebugFreezeShot(Id, ShotIdx, NormT, JawOpen);
 }
 
+void AAshboundPlayerController::FreezePerfShot(int32 ActNum, int32 ShotIdx, float SpeechTimeSec)
+{
+	if (bMenuVisible)
+	{
+		bMenuVisible = false;
+		bAct1PendingAfterTitle = false;
+		SetPause(false);
+		if (ActiveMenuWidget) { ActiveMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
+		ApplyUIMode(nullptr, false);
+	}
+	EnsureCinematicDirector();
+	if (!IsValid(CinematicDirector)) { return; }
+	EAshboundCutsceneId Id = EAshboundCutsceneId::Act1_CourtyardOath;
+	if (ActNum == 2) { Id = EAshboundCutsceneId::Act2_ToriiThreshold; }
+	else if (ActNum == 3) { Id = EAshboundCutsceneId::Act3_SanctumConfrontation; }
+	CinematicDirector->DebugFreezePerformanceFrame(Id, ShotIdx, SpeechTimeSec);
+}
+
 void AAshboundPlayerController::SkipActiveCutscene()
 {
 	if (IsValid(CinematicDirector))
@@ -578,6 +1425,23 @@ void AAshboundPlayerController::ApplyGraphicsPreset(int32 PresetIndex)
 		Settings->ApplyNonResolutionSettings();
 		Settings->SaveSettings();
 	}
+	SavePlayerProgress();
+}
+
+void AAshboundPlayerController::ApplySubtitleScale(float InSubtitleScale)
+{
+	SubtitleScale = FMath::Clamp(InSubtitleScale, 0.8f, 1.5f);
+	EnsureCinematicDirector();
+	if (IsValid(CinematicDirector))
+	{
+		CinematicDirector->SetSubtitleScale(SubtitleScale);
+	}
+	SavePlayerProgress();
+}
+
+void AAshboundPlayerController::ApplyReducedCameraShake(bool bEnabled)
+{
+	bReducedCameraShake = bEnabled;
 	SavePlayerProgress();
 }
 
@@ -675,7 +1539,7 @@ void AAshboundPlayerController::UpdatePlayerInputBlock()
 {
 	if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 	{
-		PlayerChar->SetInventoryOpen(bInventoryVisible || bMenuVisible);
+		PlayerChar->SetInventoryOpen(bInventoryVisible || bMenuVisible || bWorldMapVisible);
 	}
 }
 
@@ -699,7 +1563,8 @@ void AAshboundPlayerController::ApplyUIMode(UUserWidget* FocusWidget, bool bShow
 
 void AAshboundPlayerController::ToggleInventory()
 {
-	if (!IsLocalPlayerController())
+	if (bWorldMapVisible) { return; }
+	if (!IsLocalPlayerController() || IsCutscenePlaying())
 	{
 		return;
 	}
@@ -737,6 +1602,7 @@ void AAshboundPlayerController::ToggleInventory()
 	}
 	ActiveInventoryWidget->SetVisibility(ESlateVisibility::Visible);
 	bInventoryVisible = true;
+	SetPause(true);
 	UpdatePlayerInputBlock();
 	ApplyUIMode(ActiveInventoryWidget, true);
 	PlayUIToggleSound(true);
@@ -749,6 +1615,7 @@ void AAshboundPlayerController::CloseInventory()
 		return;
 	}
 	bInventoryVisible = false;
+	if (!bMenuVisible) { SetPause(false); }
 	if (ActiveInventoryWidget)
 	{
 		ActiveInventoryWidget->SetVisibility(ESlateVisibility::Collapsed);
@@ -763,6 +1630,7 @@ void AAshboundPlayerController::CloseInventory()
 
 void AAshboundPlayerController::OpenGraceMenu(ASculptorsIdol* Idol)
 {
+	NotifyJourneyAction(EAshboundJourneyAction::Grace);
 	ActiveGraceIdol = Idol;
 	if (bInventoryVisible)
 	{
@@ -779,7 +1647,7 @@ void AAshboundPlayerController::OpenGraceMenu(ASculptorsIdol* Idol)
 		}
 		return;
 	}
-	ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset);
+	ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset, SubtitleScale, bReducedCameraShake);
 	ActiveMenuWidget->SetBossDefeatedFlag(bBossDefeatedSaved);
 	if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 	{
@@ -792,6 +1660,7 @@ void AAshboundPlayerController::OpenGraceMenu(ASculptorsIdol* Idol)
 	}
 	ActiveMenuWidget->SetVisibility(ESlateVisibility::Visible);
 	bMenuVisible = true;
+	SetPause(true);
 	UpdatePlayerInputBlock();
 	ApplyUIMode(ActiveMenuWidget, true);
 	PlayUIToggleSound(true);
@@ -807,7 +1676,7 @@ void AAshboundPlayerController::OpenPauseMenu()
 	{
 		return;
 	}
-	ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset);
+	ActiveMenuWidget->SyncSettingsValues(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume, GraphicsPreset, SubtitleScale, bReducedCameraShake);
 	ActiveMenuWidget->SetBossDefeatedFlag(bBossDefeatedSaved);
 	ActiveMenuWidget->SetMenuMode(EAshboundMenuMode::Pause);
 	if (!ActiveMenuWidget->IsInViewport())
@@ -844,11 +1713,21 @@ void AAshboundPlayerController::CloseMenu()
 	if (bWasTitle && bAct1PendingAfterTitle)
 	{
 		bAct1PendingAfterTitle = false;
+		bStoryStartedSaved = true;
+		SavePlayerProgress();
 		EnsureCinematicDirector();
 		if (IsValid(CinematicDirector))
 		{
 			CinematicDirector->PlayCutscene(EAshboundCutsceneId::Act1_CourtyardOath, false);
 		}
+	}
+	else if (bWasTitle)
+	{
+		if (IsOpenWorldMap())
+		{
+			ShowWorldNotice(FText::FromString(TEXT("ASH REFUGE")), FText::FromString(TEXT("Follow the trails from the crossroads to the Grove, Foundry, and Citadel. Rest at an idol to save your route.")));
+		}
+		else { StartJourneyGuide(); }
 	}
 }
 
@@ -862,7 +1741,8 @@ void AAshboundPlayerController::HandleMenuRestAtGrace()
 	}
 	Idol->RestAtIdol(PlayerChar);
 	bAct2Scheduled = false;
-	bAct1PendingAfterTitle = true;
+	const FString RestMapName = GetWorld() ? UWorld::RemovePIEPrefix(GetWorld()->GetMapName()) : FString();
+	bAct1PendingAfterTitle = RestMapName.Contains(TEXT("L_AshboundArena"));
 	if (CinematicDirector)
 	{
 		CinematicDirector->ResetStoryFlags();
@@ -891,26 +1771,54 @@ void AAshboundPlayerController::OnPossess(APawn* InPawn)
 	{
 		if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(InPawn))
 		{
+			PlayerChar->SetWorldRelic(EquippedWorldRelic);
 			PlayerChar->ApplyStatLevels(LoadedVigorLevel, LoadedEnduranceLevel, LoadedStrengthLevel, LoadedAshRunes);
 			PlayerChar->EquipArmor(LoadedArmor, /*bPlayAudio=*/false);
 			PlayerChar->EquipWeapon(LoadedWeapon, /*bPlayAudio=*/false);
+			RestorePendingCheckpoint(PlayerChar);
 		}
 	}
 	if (IsLocalPlayerController())
 	{
+		UpdatePlayerInputBlock();
 		StartAmbientAudio();
+	}
+}
+
+void AAshboundPlayerController::RestorePendingCheckpoint(AAshboundCharacter* PlayerChar)
+{
+	if (!bCheckpointRestorePending || !PlayerChar || !GetWorld()) { return; }
+	bCheckpointRestorePending = false;
+	const FName CurrentMapName(*UWorld::RemovePIEPrefix(GetWorld()->GetMapName()));
+	if (LoadedCheckpointMapName.IsNone() || CurrentMapName != LoadedCheckpointMapName)
+	{
+		UE_LOG(LogAshbound, Warning, TEXT("[Ashbound] Checkpoint belongs to another map. Keeping player start."));
+		return;
+	}
+	FVector SafeLocation = LoadedCheckpointTransform.GetLocation();
+	const FRotator SavedRotation = LoadedCheckpointTransform.Rotator();
+	FHitResult Ground;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CheckpointGround), false, PlayerChar);
+	if (!GetWorld()->LineTraceSingleByChannel(Ground, SafeLocation, SafeLocation - FVector(0, 0, 180), ECC_Pawn, Params) || Ground.ImpactNormal.Z < 0.5f ||
+		!GetWorld()->FindTeleportSpot(PlayerChar, SafeLocation, SavedRotation) || !PlayerChar->TeleportTo(SafeLocation, SavedRotation, false, true))
+	{
+		UE_LOG(LogAshbound, Warning, TEXT("[Ashbound] Checkpoint has no safe ground or is blocked. Keeping player start."));
 	}
 }
 
 void AAshboundPlayerController::OnUnPossess()
 {
-	CloseInventory();
-	CloseMenu();
+	bInventoryVisible = false;
+	bMenuVisible = false;
+	if (ActiveInventoryWidget) { ActiveInventoryWidget->SetVisibility(ESlateVisibility::Collapsed); }
+	if (ActiveMenuWidget) { ActiveMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
+	SetPause(false);
 	Super::OnUnPossess();
 }
 
 void AAshboundPlayerController::HandleEscapePressed()
 {
+	if (bWorldMapVisible) { CloseWorldMap(); return; }
 	if (IsCutscenePlaying())
 	{
 		SkipActiveCutscene();
@@ -961,4 +1869,205 @@ void AAshboundPlayerController::PlayUIToggleSound(bool bOpening)
 bool AAshboundPlayerController::ShouldUseTouchControls() const
 {
 	return SVirtualJoystick::ShouldDisplayTouchInterface() || bForceTouchControls;
+}
+
+void AAshboundPlayerController::ToggleWorldMap()
+{
+	if (bWorldMapVisible) { CloseWorldMap(); return; }
+	if (!IsLocalPlayerController() || !IsOpenWorldMap() || bMenuVisible || bInventoryVisible || IsCutscenePlaying()) { return; }
+	ActiveWorldMap = CreateWidget<UAshboundWorldMapWidget>(this, UAshboundWorldMapWidget::StaticClass());
+	if (!ActiveWorldMap) { return; }
+	bWorldMapVisible = true;
+	ActiveWorldMap->AddToViewport(100);
+	SetPause(true);
+	UpdatePlayerInputBlock();
+	ApplyUIMode(ActiveWorldMap, true);
+}
+
+void AAshboundPlayerController::CloseWorldMap()
+{
+	if (!bWorldMapVisible) { return; }
+	bWorldMapVisible = false;
+	if (ActiveWorldMap) { ActiveWorldMap->RemoveFromParent(); ActiveWorldMap = nullptr; }
+	SetPause(false);
+	UpdatePlayerInputBlock();
+	ApplyUIMode(nullptr, false);
+}
+
+void AAshboundPlayerController::SetWorldMapWaypoint(FVector2D Position, const FText& Name)
+{
+	if (!GetWorld() || !IsOpenWorldMap()) { return; }
+	Position.X = FMath::Clamp(Position.X, -200000.0, 200000.0);
+	Position.Y = FMath::Clamp(Position.Y, -200000.0, 200000.0);
+	FCollisionQueryParams TraceParams(SCENE_QUERY_STAT(MapWaypoint), false, GetPawn());
+	if (WorldMapPin.IsValid()) { TraceParams.AddIgnoredActor(WorldMapPin.Get()); }
+	for (TActorIterator<AAshboundWildlife> It(GetWorld()); It; ++It) { TraceParams.AddIgnoredActor(*It); }
+	for (TActorIterator<AAshboundMapPin> It(GetWorld()); It; ++It) { TraceParams.AddIgnoredActor(*It); }
+	FHitResult Hit;
+	const bool bFound = GetWorld()->LineTraceSingleByChannel(
+		Hit,
+		FVector(Position.X, Position.Y, 50000.0),
+		FVector(Position.X, Position.Y, -50000.0),
+		ECC_WorldStatic,
+		TraceParams);
+	if (!bFound) { return; }
+	if (WorldMapPin.IsValid()) { WorldMapPin->Destroy(); }
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	WorldMapPin = GetWorld()->SpawnActor<AAshboundMapPin>(Hit.ImpactPoint + FVector(0,0,250), FRotator::ZeroRotator, SpawnParams);
+	if (WorldMapPin.IsValid()) { WorldMapPin->PinName = Name; }
+}
+
+void AAshboundPlayerController::ClearWorldMapWaypoint()
+{
+	if (WorldMapPin.IsValid())
+	{
+		WorldMapPin->Destroy();
+		WorldMapPin.Reset();
+	}
+}
+
+bool AAshboundPlayerController::FastTravelToWorldLocation(FVector2D Position, const FText& DestinationName)
+{
+	UWorld* World = GetWorld();
+	AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn());
+	if (!World || !IsOpenWorldMap() || !IsValid(PlayerChar))
+	{
+		return false;
+	}
+
+	const float CapsuleHalfHeight = PlayerChar->GetCapsuleComponent()
+		? PlayerChar->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()
+		: 96.0f;
+
+	FCollisionQueryParams TraceParams(SCENE_QUERY_STAT(FastTravelGround), false, PlayerChar);
+	if (WorldMapPin.IsValid()) { TraceParams.AddIgnoredActor(WorldMapPin.Get()); }
+	for (TActorIterator<AAshboundWildlife> It(World); It; ++It) { TraceParams.AddIgnoredActor(*It); }
+	for (TActorIterator<AAshboundMapPin> It(World); It; ++It) { TraceParams.AddIgnoredActor(*It); }
+	for (TActorIterator<ASculptorsIdol> It(World); It; ++It) { TraceParams.AddIgnoredActor(*It); }
+
+	FVector SafeLocation = FVector::ZeroVector;
+	bool bFoundSafeSpot = false;
+	const FRotator FacingRot = PlayerChar->GetActorRotation();
+
+	// Try exact point first, then a small ring around it so we never land inside an idol base or steep rock.
+	auto TryOffset = [&](double DX, double DY) -> bool
+	{
+		const FVector2D Sample(
+			FMath::Clamp(Position.X + DX, -200000.0, 200000.0),
+			FMath::Clamp(Position.Y + DY, -200000.0, 200000.0));
+		FHitResult GroundHit;
+		if (!World->LineTraceSingleByChannel(
+				GroundHit,
+				FVector(Sample.X, Sample.Y, 50000.0),
+				FVector(Sample.X, Sample.Y, -50000.0),
+				ECC_WorldStatic,
+				TraceParams))
+		{
+			return false;
+		}
+		if (GroundHit.ImpactNormal.Z < 0.50f)
+		{
+			return false;
+		}
+		FVector Candidate = GroundHit.ImpactPoint + FVector(0.0, 0.0, CapsuleHalfHeight + 10.0);
+		if (World->FindTeleportSpot(PlayerChar, Candidate, FacingRot))
+		{
+			SafeLocation = Candidate;
+			return true;
+		}
+		return false;
+	};
+
+	if (TryOffset(0.0, 0.0))
+	{
+		bFoundSafeSpot = true;
+	}
+	else
+	{
+		constexpr double RingRadius = 240.0;
+		for (int32 Step = 0; Step < 8; ++Step)
+		{
+			const double Angle = (UE_DOUBLE_TWO_PI * Step) / 8.0;
+			if (TryOffset(FMath::Cos(Angle) * RingRadius, FMath::Sin(Angle) * RingRadius))
+			{
+				bFoundSafeSpot = true;
+				break;
+			}
+		}
+	}
+
+	if (!bFoundSafeSpot)
+	{
+		// Final fallback: exact vertical ground trace without FindTeleportSpot blocking on decorative props.
+		FHitResult GroundHit;
+		if (World->LineTraceSingleByChannel(
+				GroundHit,
+				FVector(Position.X, Position.Y, 50000.0),
+				FVector(Position.X, Position.Y, -50000.0),
+				ECC_WorldStatic,
+				TraceParams))
+		{
+			SafeLocation = GroundHit.ImpactPoint + FVector(0.0, 0.0, CapsuleHalfHeight + 10.0);
+			bFoundSafeSpot = true;
+		}
+	}
+
+	if (!bFoundSafeSpot)
+	{
+		return false;
+	}
+
+	PlayerChar->ClearLockOn();
+	USpringArmComponent* Boom = PlayerChar->GetCameraBoom();
+	const bool bHadLag = Boom && Boom->bEnableCameraLag;
+	if (Boom) { Boom->bEnableCameraLag = false; }
+
+	const bool bTeleported = PlayerChar->TeleportTo(SafeLocation, FacingRot, false, true);
+	if (!bTeleported)
+	{
+		if (Boom) { Boom->bEnableCameraLag = bHadLag; }
+		return false;
+	}
+
+	if (UCharacterMovementComponent* MoveComp = PlayerChar->GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+		MoveComp->SetMovementMode(MOVE_Walking);
+	}
+	SetControlRotation(FRotator(-12.0f, FacingRot.Yaw, 0.0f));
+	if (PlayerCameraManager)
+	{
+		PlayerCameraManager->SetGameCameraCutThisFrame();
+	}
+	if (Boom) { Boom->bEnableCameraLag = bHadLag; }
+
+	if (WorldMapPin.IsValid() && FVector::Dist2D(WorldMapPin->GetActorLocation(), SafeLocation) < 400.0)
+	{
+		ClearWorldMapWaypoint();
+	}
+	CloseWorldMap();
+	if (bMenuVisible) { CloseMenu(); }
+	if (bInventoryVisible) { CloseInventory(); }
+	SetPause(false);
+	ApplyUIMode(nullptr, false);
+
+	if (const UCombatStateComponent* State = PlayerChar->GetCombatStateComponent())
+	{
+		if (State->FeedbackData)
+		{
+			USoundBase* TravelSFX = State->FeedbackData->LevelUpSFX
+				? State->FeedbackData->LevelUpSFX.Get()
+				: State->FeedbackData->UIOpenSFX.Get();
+			if (TravelSFX)
+			{
+				UGameplayStatics::PlaySound2D(World, TravelSFX, 0.55f * MasterVolume * SFXVolume, 1.08f);
+			}
+		}
+	}
+
+	ShowWorldNotice(
+		FText::FromString(TEXT("FAST TRAVEL")),
+		FText::Format(FText::FromString(TEXT("Arrived at {0}")), DestinationName));
+	return true;
 }

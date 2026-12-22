@@ -10,6 +10,15 @@ class UCombatStateComponent;
 class UPostureComponent;
 class AAIController;
 
+UENUM(BlueprintType)
+enum class ECombatAIStyle : uint8
+{
+	Auto,
+	Duelist,
+	Aggressor,
+	Sentinel
+};
+
 /**
  * Data-driven C++ AI controller component for Samurai dummies and Multi-Phase Katana Bosses.
  * Reads move weights, ranges, cooldowns, and phase gates from Data/DT_BossMoves.csv with seeded RNG.
@@ -52,8 +61,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Config")
 	int32 RandomSeed = 1337;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|Archetype")
+	ECombatAIStyle CombatStyle = ECombatAIStyle::Auto;
+
 	UFUNCTION(BlueprintPure, Category = "AI|State")
 	int32 GetCurrentPhase() const { return CurrentPhase; }
+
+	UFUNCTION(BlueprintPure, Category = "AI|State")
+	ECombatAIStyle GetCombatStyle() const { return CombatStyle; }
 
 	UFUNCTION(BlueprintPure, Category = "AI|State")
 	bool HasEncounterStarted() const { return bEncounterActivated; }

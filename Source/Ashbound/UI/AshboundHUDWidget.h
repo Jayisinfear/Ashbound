@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "Combat/AshboundCombatTypes.h"
+#include "World/AshboundRelicTypes.h"
 #include "AshboundHUDWidget.generated.h"
 
 class UProgressBar;
@@ -29,6 +30,9 @@ class ASHBOUND_API UAshboundHUDWidget : public UUserWidget
 public:
 	UFUNCTION(BlueprintCallable, Category = "HUD|Cinematic")
 	void SetCinematicMode(bool bActive);
+
+	void SetJourneyGuide(const FText& Heading, const FText& Body, bool bVisible);
+	void SetWorldNotice(const FText& Heading, const FText& Body, bool bVisible);
 
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
@@ -121,6 +125,14 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UWidget> AshClusterRoot;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> AshCounterText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> AshGainPopupText;
+	UPROPERTY(Transient) TObjectPtr<UBorder> JourneyGuideRoot;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> JourneyGuideHeading;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> JourneyGuideBody;
+	UPROPERTY(Transient) TObjectPtr<UBorder> WorldNoticeRoot;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> WorldNoticeHeading;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> WorldNoticeBody;
+	UPROPERTY(Transient) TObjectPtr<UBorder> RelicBadgeRoot;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> RelicBadgeText;
 
 	UPROPERTY(Transient) TObjectPtr<UTexture2D> IconSwordTex;
 	UPROPERTY(Transient) TObjectPtr<UTexture2D> IconHammerTex;
@@ -138,6 +150,10 @@ private:
 	bool bLastStaminaMode = true;
 	bool bDestroyed = false;
 	bool bCinematicHidden = false;
+	bool bJourneyGuideVisible = false;
+	bool bWorldNoticeVisible = false;
+	EAshboundRelic LastRelicShown = EAshboundRelic::None;
+	bool bRelicShownInitialized = false;
 
 	float PlayerTrailPercent = 1.0f;
 	float PlayerStamTrailPercent = 1.0f;
