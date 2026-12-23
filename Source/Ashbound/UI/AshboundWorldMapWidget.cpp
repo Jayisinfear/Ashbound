@@ -117,7 +117,7 @@ public:
 
 	double GetExtent() const
 	{
-		return (Owner.IsValid() && Owner->WorldMapExtent > 1000.0) ? Owner->WorldMapExtent : 34000.0;
+		return (Owner.IsValid() && Owner->WorldMapExtent > 1000.0) ? Owner->WorldMapExtent : 44000.0;
 	}
 
 	FVector2D Project(FVector2D World, FVector2D Size) const

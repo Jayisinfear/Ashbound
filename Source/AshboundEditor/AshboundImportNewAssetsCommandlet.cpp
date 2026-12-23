@@ -1,0 +1,837 @@
+#include "AshboundImportNewAssetsCommandlet.h"
+
+#include "Animation/AnimBlueprint.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/Skeleton.h"
+#include "AnimGraphNode_ComponentToLocalSpace.h"
+#include "AnimGraphNode_ModifyBone.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetToolsModule.h"
+#include "AutomatedAssetImportData.h"
+#include "EdGraph/EdGraph.h"
+#include "EdGraph/EdGraphNode.h"
+#include "K2Node_VariableGet.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Animation/AshboundAnimInstance.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/SkeletalMeshSocket.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
+#include "Factories/FbxAnimSequenceImportData.h"
+#include "Factories/FbxFactory.h"
+#include "Factories/FbxImportUI.h"
+#include "Factories/FbxSkeletalMeshImportData.h"
+#include "Factories/FbxStaticMeshImportData.h"
+#include "Factories/TextureFactory.h"
+#include "IAssetTools.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
+#include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "PhysicsEngine/AggregateGeom.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/BoxElem.h"
+#include "UObject/SavePackage.h"
+
+namespace AshboundImportNew
+{
+	static bool SavePkg(UObject* Asset)
+	{
+		if (!Asset) { return false; }
+		UPackage* Pkg = Asset->GetOutermost();
+		Pkg->MarkPackageDirty();
+		const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(File), true);
+		FSavePackageArgs Args;
+		Args.TopLevelFlags = RF_Public | RF_Standalone;
+		const bool bOk = UPackage::SavePackage(Pkg, Asset, *File, Args);
+		if (!bOk)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Failed to save %s"), *File);
+		}
+		return bOk;
+	}
+
+	static UTexture2D* ImportTexture(const FString& SrcFile, const FString& DestPkg, const FString& AssetName, bool bSRGB, TextureCompressionSettings Compression)
+	{
+		TArray<uint8> Bytes;
+		if (!FFileHelper::LoadFileToArray(Bytes, *SrcFile))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Missing texture file: %s"), *SrcFile);
+			return nullptr;
+		}
+		UPackage* Pkg = CreatePackage(*DestPkg);
+		if (FPackageName::DoesPackageExist(DestPkg)) { Pkg->FullyLoad(); }
+		UTextureFactory* Factory = NewObject<UTextureFactory>();
+		Factory->SuppressImportOverwriteDialog();
+		Factory->bFlipNormalMapGreenChannel = false;
+		const FString Ext = FPaths::GetExtension(SrcFile).ToLower();
+		const uint8* Ptr = Bytes.GetData();
+		UTexture2D* Tex = Cast<UTexture2D>(Factory->FactoryCreateBinary(
+			UTexture2D::StaticClass(), Pkg, *AssetName, RF_Public | RF_Standalone, nullptr, *Ext, Ptr, Ptr + Bytes.Num(), GWarn));
+		if (Tex)
+		{
+			Tex->SRGB = bSRGB;
+			Tex->CompressionSettings = Compression;
+			Tex->UpdateResource();
+			FAssetRegistryModule::AssetCreated(Tex);
+			SavePkg(Tex);
+			UE_LOG(LogTemp, Display, TEXT("[ImportNew] Texture OK: %s"), *DestPkg);
+		}
+		return Tex;
+	}
+
+	static UMaterial* CreatePBRMaterial(const FString& DestPkg, const FString& MatName,
+		UTexture2D* BaseColor, UTexture2D* NormalTex, UTexture2D* PackedTex,
+		bool bPackedIsORM, const FLinearColor& TintColor = FLinearColor::White, float RoughnessScale = 1.0f)
+	{
+		UPackage* Pkg = CreatePackage(*DestPkg);
+		if (FPackageName::DoesPackageExist(DestPkg)) { Pkg->FullyLoad(); }
+		UMaterial* Mat = FindObject<UMaterial>(Pkg, *MatName);
+		if (!Mat)
+		{
+			Mat = NewObject<UMaterial>(Pkg, *MatName, RF_Public | RF_Standalone);
+		}
+		Mat->GetExpressionCollection().Empty();
+
+		if (BaseColor)
+		{
+			auto* BaseSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+			BaseSample->Texture = BaseColor;
+			BaseSample->SamplerType = SAMPLERTYPE_Color;
+			BaseSample->MaterialExpressionEditorX = -520;
+			BaseSample->MaterialExpressionEditorY = -200;
+			Mat->GetExpressionCollection().AddExpression(BaseSample);
+
+			if (!TintColor.Equals(FLinearColor::White))
+			{
+				auto* Tint = NewObject<UMaterialExpressionVectorParameter>(Mat);
+				Tint->ParameterName = TEXT("AlbedoTint");
+				Tint->DefaultValue = TintColor;
+				Tint->MaterialExpressionEditorX = -520;
+				Tint->MaterialExpressionEditorY = -20;
+				Mat->GetExpressionCollection().AddExpression(Tint);
+
+				auto* Mul = NewObject<UMaterialExpressionMultiply>(Mat);
+				Mul->A.Connect(0, BaseSample);
+				Mul->B.Connect(0, Tint);
+				Mul->MaterialExpressionEditorX = -240;
+				Mul->MaterialExpressionEditorY = -140;
+				Mat->GetExpressionCollection().AddExpression(Mul);
+				Mat->GetEditorOnlyData()->BaseColor.Connect(0, Mul);
+			}
+			else
+			{
+				Mat->GetEditorOnlyData()->BaseColor.Connect(0, BaseSample);
+			}
+		}
+
+		if (PackedTex)
+		{
+			auto* PackSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+			PackSample->Texture = PackedTex;
+			PackSample->SamplerType = SAMPLERTYPE_Masks;
+			PackSample->MaterialExpressionEditorX = -520;
+			PackSample->MaterialExpressionEditorY = 200;
+			Mat->GetExpressionCollection().AddExpression(PackSample);
+
+			auto* RoughMask = NewObject<UMaterialExpressionComponentMask>(Mat);
+			RoughMask->Input.Connect(0, PackSample);
+			RoughMask->R = 0; RoughMask->G = 1; RoughMask->B = 0; RoughMask->A = 0;
+			RoughMask->MaterialExpressionEditorX = -260;
+			RoughMask->MaterialExpressionEditorY = 220;
+			Mat->GetExpressionCollection().AddExpression(RoughMask);
+
+			if (!FMath::IsNearlyEqual(RoughnessScale, 1.0f))
+			{
+				auto* RScale = NewObject<UMaterialExpressionConstant>(Mat);
+				RScale->R = RoughnessScale;
+				RScale->MaterialExpressionEditorX = -260;
+				RScale->MaterialExpressionEditorY = 300;
+				Mat->GetExpressionCollection().AddExpression(RScale);
+
+				auto* RMul = NewObject<UMaterialExpressionMultiply>(Mat);
+				RMul->A.Connect(0, RoughMask);
+				RMul->B.Connect(0, RScale);
+				RMul->MaterialExpressionEditorX = -120;
+				RMul->MaterialExpressionEditorY = 220;
+				Mat->GetExpressionCollection().AddExpression(RMul);
+				Mat->GetEditorOnlyData()->Roughness.Connect(0, RMul);
+			}
+			else
+			{
+				Mat->GetEditorOnlyData()->Roughness.Connect(0, RoughMask);
+			}
+
+			auto* MetalMask = NewObject<UMaterialExpressionComponentMask>(Mat);
+			MetalMask->Input.Connect(0, PackSample);
+			MetalMask->R = 0; MetalMask->G = 0; MetalMask->B = 1; MetalMask->A = 0;
+			MetalMask->MaterialExpressionEditorX = -260;
+			MetalMask->MaterialExpressionEditorY = 380;
+			Mat->GetExpressionCollection().AddExpression(MetalMask);
+			Mat->GetEditorOnlyData()->Metallic.Connect(0, MetalMask);
+
+			if (bPackedIsORM)
+			{
+				auto* AOMask = NewObject<UMaterialExpressionComponentMask>(Mat);
+				AOMask->Input.Connect(0, PackSample);
+				AOMask->R = 1; AOMask->G = 0; AOMask->B = 0; AOMask->A = 0;
+				AOMask->MaterialExpressionEditorX = -260;
+				AOMask->MaterialExpressionEditorY = 140;
+				Mat->GetExpressionCollection().AddExpression(AOMask);
+				Mat->GetEditorOnlyData()->AmbientOcclusion.Connect(0, AOMask);
+			}
+		}
+
+		if (NormalTex)
+		{
+			auto* NrmSample = NewObject<UMaterialExpressionTextureSample>(Mat);
+			NrmSample->Texture = NormalTex;
+			NrmSample->SamplerType = SAMPLERTYPE_Normal;
+			NrmSample->MaterialExpressionEditorX = -520;
+			NrmSample->MaterialExpressionEditorY = 480;
+			Mat->GetExpressionCollection().AddExpression(NrmSample);
+			Mat->GetEditorOnlyData()->Normal.Connect(0, NrmSample);
+		}
+
+		Mat->PreEditChange(nullptr);
+		Mat->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Mat);
+		SavePkg(Mat);
+		UE_LOG(LogTemp, Display, TEXT("[ImportNew] Material OK: %s"), *DestPkg);
+		return Mat;
+	}
+
+	static USkeletalMesh* ImportSkeletalFbxAutomated(const FString& SrcFile, const FString& DestRoot, const FString& MeshName)
+	{
+		if (!FPaths::FileExists(SrcFile))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Missing SK FBX: %s"), *SrcFile);
+			return nullptr;
+		}
+		IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
+		UFbxFactory* Factory = NewObject<UFbxFactory>();
+		Factory->ImportUI = NewObject<UFbxImportUI>(Factory);
+		Factory->ImportUI->bAutomatedImportShouldDetectType = false;
+		Factory->ImportUI->bImportMesh = true;
+		Factory->ImportUI->bImportAsSkeletal = true;
+		Factory->ImportUI->bImportAnimations = false;
+		Factory->ImportUI->bImportMaterials = false;
+		Factory->ImportUI->bImportTextures = false;
+		Factory->ImportUI->bCreatePhysicsAsset = false;
+		Factory->ImportUI->MeshTypeToImport = FBXIT_SkeletalMesh;
+		Factory->ImportUI->OriginalImportType = FBXIT_SkeletalMesh;
+		Factory->ImportUI->SkeletalMeshImportData->bConvertScene = true;
+		Factory->ImportUI->SkeletalMeshImportData->bForceFrontXAxis = false;
+
+		UAutomatedAssetImportData* Data = NewObject<UAutomatedAssetImportData>();
+		Data->bReplaceExisting = true;
+		Data->DestinationPath = DestRoot;
+		Data->Factory = Factory;
+		Data->Filenames.Add(SrcFile);
+
+		TArray<UObject*> Results = AssetTools.ImportAssetsAutomated(Data);
+		USkeletalMesh* Skel = nullptr;
+		for (UObject* Obj : Results)
+		{
+			if (USkeletalMesh* SM = Cast<USkeletalMesh>(Obj)) { Skel = SM; }
+		}
+		if (!Skel)
+		{
+			Skel = LoadObject<USkeletalMesh>(nullptr, *(DestRoot / MeshName + TEXT(".") + MeshName));
+		}
+		if (Skel)
+		{
+			SavePkg(Skel);
+			if (USkeleton* S = Skel->GetSkeleton()) { SavePkg(S); }
+			UE_LOG(LogTemp, Display, TEXT("[ImportNew] SkeletalMesh OK: %s (Name=%s Ext=%s)"),
+				*Skel->GetPathName(), *Skel->GetName(), *Skel->GetBounds().BoxExtent.ToString());
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Failed to import SkeletalMesh from %s"), *SrcFile);
+		}
+		return Skel;
+	}
+
+	static int32 ImportAnimsBatchAutomated(const FString& SrcDir, const FString& DestRoot, const TArray<FString>& FbxFilenames, USkeleton* Skeleton)
+	{
+		if (!Skeleton || FbxFilenames.IsEmpty())
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Missing skeleton or empty anim list for %s"), *DestRoot);
+			return 0;
+		}
+		IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
+		UFbxFactory* AnimFactory = NewObject<UFbxFactory>();
+		AnimFactory->ImportUI = NewObject<UFbxImportUI>(AnimFactory);
+		AnimFactory->ImportUI->bImportAsSkeletal = false;
+		AnimFactory->ImportUI->bImportMesh = false;
+		AnimFactory->ImportUI->bImportAnimations = true;
+		AnimFactory->ImportUI->bImportMaterials = false;
+		AnimFactory->ImportUI->bImportTextures = false;
+		AnimFactory->ImportUI->MeshTypeToImport = FBXIT_Animation;
+		AnimFactory->ImportUI->OriginalImportType = FBXIT_Animation;
+		AnimFactory->ImportUI->Skeleton = Skeleton;
+		if (AnimFactory->ImportUI->AnimSequenceImportData)
+		{
+			AnimFactory->ImportUI->AnimSequenceImportData->AnimationLength = FBXALIT_ExportedTime;
+			AnimFactory->ImportUI->AnimSequenceImportData->bConvertScene = true;
+			AnimFactory->ImportUI->AnimSequenceImportData->bForceFrontXAxis = false;
+			AnimFactory->ImportUI->AnimSequenceImportData->bSnapToClosestFrameBoundary = true;
+			AnimFactory->ImportUI->AnimSequenceImportData->bImportCustomAttribute = false;
+		}
+
+		UAutomatedAssetImportData* AnimImport = NewObject<UAutomatedAssetImportData>();
+		AnimImport->bReplaceExisting = true;
+		AnimImport->DestinationPath = DestRoot;
+		AnimImport->Factory = AnimFactory;
+		for (const FString& Fn : FbxFilenames)
+		{
+			const FString Full = SrcDir / Fn;
+			if (FPaths::FileExists(Full))
+			{
+				AnimImport->Filenames.Add(Full);
+			}
+			else
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[ImportNew] Missing anim FBX: %s"), *Full);
+			}
+		}
+
+		TArray<UObject*> Imported = AssetTools.ImportAssetsAutomated(AnimImport);
+		int32 Count = 0;
+		for (UObject* Obj : Imported)
+		{
+			if (UAnimSequence* Seq = Cast<UAnimSequence>(Obj))
+			{
+				SavePkg(Seq);
+				++Count;
+				UE_LOG(LogTemp, Display, TEXT("[ImportNew] Anim OK: %s (Len=%.2fs)"), *Seq->GetPathName(), Seq->GetPlayLength());
+			}
+		}
+		if (Count == 0)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Zero animations imported into %s!"), *DestRoot);
+		}
+		return Count;
+	}
+
+	static UStaticMesh* ImportStaticFbx(const FString& SrcFile, const FString& DestPkg, const FString& AssetName, UMaterial* Mat, float ScaleFactor = 100.0f, bool bAddSimpleBox = true)
+	{
+		if (!FPaths::FileExists(SrcFile))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Missing SM FBX: %s"), *SrcFile);
+			return nullptr;
+		}
+		UPackage* Pkg = CreatePackage(*DestPkg);
+		if (FPackageName::DoesPackageExist(DestPkg)) { Pkg->FullyLoad(); }
+
+		UFbxFactory* Factory = NewObject<UFbxFactory>();
+		Factory->SetDetectImportTypeOnImport(false);
+		Factory->ImportUI->bAutomatedImportShouldDetectType = false;
+		Factory->ImportUI->MeshTypeToImport = FBXIT_StaticMesh;
+		Factory->ImportUI->OriginalImportType = FBXIT_StaticMesh;
+		Factory->ImportUI->bImportMesh = true;
+		Factory->ImportUI->bImportAsSkeletal = false;
+		Factory->ImportUI->bImportAnimations = false;
+		Factory->ImportUI->bImportMaterials = false;
+		Factory->ImportUI->bImportTextures = false;
+		Factory->ImportUI->StaticMeshImportData->bCombineMeshes = true;
+		Factory->ImportUI->StaticMeshImportData->bAutoGenerateCollision = false;
+		Factory->ImportUI->StaticMeshImportData->bConvertScene = true;
+		Factory->ImportUI->StaticMeshImportData->ImportUniformScale = ScaleFactor;
+
+		bool bCancelled = false;
+		UObject* Imported = Factory->ImportObject(UStaticMesh::StaticClass(), Pkg, *AssetName, RF_Public | RF_Standalone, SrcFile, nullptr, bCancelled);
+		UStaticMesh* Mesh = Cast<UStaticMesh>(Imported);
+		if (Mesh)
+		{
+			if (Mat)
+			{
+				for (int32 I = 0; I < Mesh->GetStaticMaterials().Num(); ++I)
+				{
+					Mesh->SetMaterial(I, Mat);
+				}
+			}
+			if (bAddSimpleBox)
+			{
+				Mesh->CreateBodySetup();
+				if (UBodySetup* BS = Mesh->GetBodySetup())
+				{
+					BS->CollisionTraceFlag = CTF_UseSimpleAsComplex;
+					BS->AggGeom.EmptyElements();
+					const FBox Box = Mesh->GetBoundingBox();
+					if (Box.IsValid)
+					{
+						FKBoxElem Elem;
+						const FVector Ext = Box.GetExtent();
+						Elem.Center = Box.GetCenter();
+						Elem.X = FMath::Max(10.0f, Ext.X * 2.0f);
+						Elem.Y = FMath::Max(10.0f, Ext.Y * 2.0f);
+						Elem.Z = FMath::Max(10.0f, Ext.Z * 2.0f);
+						BS->AggGeom.BoxElems.Add(Elem);
+					}
+					BS->InvalidatePhysicsData();
+					BS->CreatePhysicsMeshes();
+				}
+			}
+			Mesh->Build(false);
+			FAssetRegistryModule::AssetCreated(Mesh);
+			SavePkg(Mesh);
+			const FBox B = Mesh->GetBoundingBox();
+			UE_LOG(LogTemp, Display, TEXT("[ImportNew] StaticMesh OK: %s (Size=%.0fx%.0fx%.0f cm)"),
+				*DestPkg, B.GetSize().X, B.GetSize().Y, B.GetSize().Z);
+		}
+		return Mesh;
+	}
+
+	static void EnsureSocket(USkeleton* Skel, FName SocketName, FName BoneName)
+	{
+		if (!Skel) { return; }
+		if (Skel->FindSocket(SocketName)) { return; }
+		if (Skel->GetReferenceSkeleton().FindBoneIndex(BoneName) == INDEX_NONE)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[ImportNew] Bone %s missing on %s for socket %s"), *BoneName.ToString(), *Skel->GetName(), *SocketName.ToString());
+			return;
+		}
+		USkeletalMeshSocket* Sock = NewObject<USkeletalMeshSocket>(Skel);
+		Sock->SocketName = SocketName;
+		Sock->BoneName = BoneName;
+		Skel->Sockets.Add(Sock);
+		SavePkg(Skel);
+		UE_LOG(LogTemp, Display, TEXT("[ImportNew] Created socket %s on bone %s (%s)"), *SocketName.ToString(), *BoneName.ToString(), *Skel->GetName());
+	}
+
+	static void ImportCreatureSet(
+		const FString& SrcDir,
+		const FString& DestRoot,
+		const FString& MeshName,
+		const FString& TexPrefix,
+		const FString& MatName,
+		const TArray<FString>& AnimFiles,
+		const TArray<TPair<FName, FName>>& Sockets)
+	{
+		UTexture2D* Base = LoadObject<UTexture2D>(nullptr, *(DestRoot / (TexPrefix + TEXT("_BaseColor"))));
+		if (!Base) { Base = ImportTexture(SrcDir / (TexPrefix + TEXT("_BaseColor.png")), DestRoot / (TexPrefix + TEXT("_BaseColor")), TexPrefix + TEXT("_BaseColor"), true, TC_Default); }
+		UTexture2D* MR = LoadObject<UTexture2D>(nullptr, *(DestRoot / (TexPrefix + TEXT("_MetalRough"))));
+		if (!MR) { MR = ImportTexture(SrcDir / (TexPrefix + TEXT("_MetalRough.png")), DestRoot / (TexPrefix + TEXT("_MetalRough")), TexPrefix + TEXT("_MetalRough"), false, TC_Masks); }
+		UTexture2D* Nrm = LoadObject<UTexture2D>(nullptr, *(DestRoot / (TexPrefix + TEXT("_Normal"))));
+		if (!Nrm) { Nrm = ImportTexture(SrcDir / (TexPrefix + TEXT("_Normal.png")), DestRoot / (TexPrefix + TEXT("_Normal")), TexPrefix + TEXT("_Normal"), false, TC_Normalmap); }
+		UMaterial* Mat = LoadObject<UMaterial>(nullptr, *(DestRoot / MatName));
+		if (!Mat) { Mat = CreatePBRMaterial(DestRoot / MatName, MatName, Base, Nrm, MR, /*bPackedIsORM=*/false); }
+
+		USkeletalMesh* SkelMesh = LoadObject<USkeletalMesh>(nullptr, *(DestRoot / MeshName));
+		if (!SkelMesh)
+		{
+			SkelMesh = ImportSkeletalFbxAutomated(SrcDir / (MeshName + TEXT(".fbx")), DestRoot, MeshName);
+		}
+		if (!SkelMesh) { return; }
+		if (Mat && SkelMesh->GetMaterials().Num() > 0)
+		{
+			for (FSkeletalMaterial& SM : SkelMesh->GetMaterials()) { SM.MaterialInterface = Mat; }
+			SavePkg(SkelMesh);
+		}
+		USkeleton* Skel = SkelMesh->GetSkeleton();
+		for (const auto& S : Sockets) { EnsureSocket(Skel, S.Key, S.Value); }
+		ImportAnimsBatchAutomated(SrcDir, DestRoot, AnimFiles, Skel);
+	}
+	static bool WireRiderPoseInABP()
+	{
+		UAnimBlueprint* ABP = LoadObject<UAnimBlueprint>(nullptr, TEXT("/Game/Ashbound/Animations/Greystone/ABP_Greystone"));
+		if (!ABP)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[RiderWire] Missing ABP_Greystone"));
+			return false;
+		}
+		UEdGraph* AnimGraph = nullptr;
+		for (UEdGraph* G : ABP->FunctionGraphs)
+		{
+			if (G && G->GetFName() == TEXT("AnimGraph")) { AnimGraph = G; break; }
+		}
+		if (!AnimGraph)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[RiderWire] Missing AnimGraph in ABP_Greystone"));
+			return false;
+		}
+		const UEdGraphSchema* Schema = AnimGraph->GetSchema();
+		if (!Schema) { return false; }
+
+		// Idempotency: remove previous ASHBOUND_RIDER_V1 chain cleanly if re-running!
+		TArray<UEdGraphNode*> OldNodes;
+		for (UEdGraphNode* N : AnimGraph->Nodes)
+		{
+			if (N && N->NodeComment.Contains(TEXT("ASHBOUND_RIDER_V1")))
+			{
+				OldNodes.Add(N);
+			}
+		}
+		if (OldNodes.Num() > 0)
+		{
+			UE_LOG(LogTemp, Display, TEXT("[RiderWire] Removing %d previous ASHBOUND_RIDER_V1 nodes for clean rebuild"), OldNodes.Num());
+			// Find the single entry upstream & downstream pose pins across the old block before deleting
+			UEdGraphPin* OldUpstream = nullptr;
+			UEdGraphPin* OldDownstream = nullptr;
+			for (UEdGraphNode* N : OldNodes)
+			{
+				if (UAnimGraphNode_ModifyBone* MB = Cast<UAnimGraphNode_ModifyBone>(N))
+				{
+					for (UEdGraphPin* P : MB->Pins)
+					{
+						if (P->PinType.PinCategory != TEXT("struct")) { continue; }
+						if (P->Direction == EGPD_Input && P->PinName == TEXT("ComponentPose") && P->LinkedTo.Num() > 0 && !OldNodes.Contains(P->LinkedTo[0]->GetOwningNode()))
+						{
+							OldUpstream = P->LinkedTo[0];
+						}
+						else if (P->Direction == EGPD_Output && P->LinkedTo.Num() > 0 && !OldNodes.Contains(P->LinkedTo[0]->GetOwningNode()))
+						{
+							OldDownstream = P->LinkedTo[0];
+						}
+					}
+				}
+			}
+			for (UEdGraphNode* N : OldNodes)
+			{
+				N->BreakAllNodeLinks();
+				AnimGraph->RemoveNode(N);
+			}
+			if (OldUpstream && OldDownstream)
+			{
+				Schema->TryCreateConnection(OldUpstream, OldDownstream);
+			}
+		}
+
+		UAnimGraphNode_ComponentToLocalSpace* C2L = nullptr;
+		for (UEdGraphNode* N : AnimGraph->Nodes)
+		{
+			if (auto* Found = Cast<UAnimGraphNode_ComponentToLocalSpace>(N)) { C2L = Found; break; }
+		}
+		if (!C2L)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[RiderWire] Missing ComponentToLocalSpace node in ABP_Greystone"));
+			return false;
+		}
+		auto FindPosePin = [](UEdGraphNode* Node, EEdGraphPinDirection Dir) -> UEdGraphPin*
+		{
+			for (UEdGraphPin* P : Node->Pins)
+			{
+				if (P && P->Direction == Dir && (P->PinName == TEXT("ComponentPose") || P->PinName == TEXT("Pose")))
+				{
+					return P;
+				}
+			}
+			return nullptr;
+		};
+		auto FindBoolAlphaPin = [](UAnimGraphNode_ModifyBone* MB) -> UEdGraphPin*
+		{
+			for (UEdGraphPin* P : MB->Pins)
+			{
+				if (P && P->Direction == EGPD_Input && P->PinName == TEXT("bAlphaBoolEnabled")) { return P; }
+			}
+			return nullptr;
+		};
+
+		UEdGraphPin* TargetIn = FindPosePin(C2L, EGPD_Input);
+		if (!TargetIn || TargetIn->LinkedTo.Num() == 0)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[RiderWire] ComponentToLocalSpace input pose is unlinked"));
+			return false;
+		}
+		UEdGraphPin* ChainOut = TargetIn->LinkedTo[0];
+		TargetIn->BreakAllPinLinks();
+
+		auto SpawnVar = [&](FName PropName, int32 X, int32 Y) -> UEdGraphPin*
+		{
+			FGraphNodeCreator<UK2Node_VariableGet> VC(*AnimGraph);
+			UK2Node_VariableGet* VG = VC.CreateNode();
+			VG->NodePosX = X;
+			VG->NodePosY = Y;
+			VG->NodeComment = TEXT("ASHBOUND_RIDER_V1");
+			VG->VariableReference.SetSelfMember(PropName);
+			VC.Finalize();
+			for (UEdGraphPin* P : VG->Pins)
+			{
+				if (P && P->Direction == EGPD_Output) { return P; }
+			}
+			return nullptr;
+		};
+
+		struct FRiderBoneCfg
+		{
+			const TCHAR* Bone;
+			FName PropName;
+			bool bIsTranslation;
+		};
+		const FRiderBoneCfg Cfgs[] = {
+			{ TEXT("pelvis"),     TEXT("RiderPelvisOffset"), true  },
+			{ TEXT("thigh_l"),    TEXT("RiderThighLRot"),    false },
+			{ TEXT("thigh_r"),    TEXT("RiderThighRRot"),    false },
+			{ TEXT("calf_l"),     TEXT("RiderCalfLRot"),     false },
+			{ TEXT("calf_r"),     TEXT("RiderCalfRRot"),     false },
+			{ TEXT("foot_l"),     TEXT("RiderFootLRot"),     false },
+			{ TEXT("foot_r"),     TEXT("RiderFootRRot"),     false },
+			{ TEXT("spine_02"),   TEXT("RiderSpineRot"),     false },
+			{ TEXT("upperarm_l"), TEXT("RiderUpperArmLRot"), false },
+			{ TEXT("lowerarm_l"), TEXT("RiderLowerArmLRot"), false },
+			{ TEXT("upperarm_r"), TEXT("RiderUpperArmRRot"), false },
+			{ TEXT("lowerarm_r"), TEXT("RiderLowerArmRRot"), false },
+		};
+
+		int32 CurX = C2L->NodePosX - 240 * UE_ARRAY_COUNT(Cfgs);
+		const int32 BaseY = C2L->NodePosY + 420;
+		UEdGraphPin* SharedMountedPin = SpawnVar(TEXT("bIsMounted"), CurX - 180, BaseY + 250);
+		if (!SharedMountedPin) { return false; }
+
+		bool bOk = true;
+		for (const FRiderBoneCfg& C : Cfgs)
+		{
+			FGraphNodeCreator<UAnimGraphNode_ModifyBone> Creator(*AnimGraph);
+			UAnimGraphNode_ModifyBone* MB = Creator.CreateNode();
+			MB->NodePosX = CurX;
+			MB->NodePosY = BaseY;
+			MB->NodeComment = TEXT("ASHBOUND_RIDER_V1");
+			MB->Node.BoneToModify = FBoneReference(C.Bone);
+			MB->Node.ScaleMode = EBoneModificationMode::BMM_Ignore;
+			if (C.bIsTranslation)
+			{
+				MB->Node.TranslationMode = EBoneModificationMode::BMM_Additive;
+				MB->Node.TranslationSpace = EBoneControlSpace::BCS_ComponentSpace;
+				MB->Node.RotationMode = EBoneModificationMode::BMM_Ignore;
+			}
+			else
+			{
+				MB->Node.TranslationMode = EBoneModificationMode::BMM_Ignore;
+				MB->Node.RotationMode = EBoneModificationMode::BMM_Additive;
+				MB->Node.RotationSpace = EBoneControlSpace::BCS_ComponentSpace;
+			}
+			MB->Node.AlphaInputType = EAnimAlphaInputType::Bool;
+			MB->Node.bAlphaBoolEnabled = false;
+			MB->Node.AlphaBoolBlend.BlendInTime = 0.14f;
+			MB->Node.AlphaBoolBlend.BlendOutTime = 0.14f;
+			Creator.Finalize();
+
+			UEdGraphPin* MBIn = FindPosePin(MB, EGPD_Input);
+			UEdGraphPin* MBOut = FindPosePin(MB, EGPD_Output);
+			if (!MBIn || !MBOut || !Schema->TryCreateConnection(ChainOut, MBIn))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[RiderWire] Failed pose link on %s"), C.Bone);
+				bOk = false;
+				break;
+			}
+			ChainOut = MBOut;
+
+			UEdGraphPin* ValPin = SpawnVar(C.PropName, CurX, BaseY + 170);
+			UEdGraphPin* DstPin = MB->FindPin(C.bIsTranslation ? TEXT("Translation") : TEXT("Rotation"));
+			if (!ValPin || !DstPin || !Schema->TryCreateConnection(ValPin, DstPin))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[RiderWire] Failed var link %s -> %s"), *C.PropName.ToString(), C.Bone);
+				bOk = false;
+			}
+			if (UEdGraphPin* AlphaPin = FindBoolAlphaPin(MB); !AlphaPin || !Schema->TryCreateConnection(SharedMountedPin, AlphaPin))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[RiderWire] Failed bIsMounted link on %s"), C.Bone);
+				bOk = false;
+			}
+			CurX += 240;
+		}
+		if (!bOk || !Schema->TryCreateConnection(ChainOut, TargetIn))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[RiderWire] Failed final link to ComponentToLocalSpace!"));
+			return false;
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(ABP);
+		FKismetEditorUtilities::CompileBlueprint(ABP);
+		const bool bSaved = (ABP->Status != BS_Error) && SavePkg(ABP);
+		UE_LOG(LogTemp, Display, TEXT("[RiderWire] ABP_Greystone wired with 12 Torrent Rider ModifyBone nodes! Status=%d Saved=%d"), (int32)ABP->Status, bSaved ? 1 : 0);
+		return bSaved;
+	}
+	static int32 FixCreatureSkeletalMaterials()
+	{
+		struct FMatRebuild
+		{
+			const TCHAR* MatPkg;
+			const TCHAR* MatName;
+			const TCHAR* BasePkg;
+			const TCHAR* NrmPkg;
+			const TCHAR* PackPkg;
+			bool bIsORM;
+			FLinearColor Tint;
+			float RoughScale;
+			const TCHAR* MeshPath;
+			bool bSkeletal;
+		};
+		const FMatRebuild List[] = {
+			{ TEXT("/Game/Ashbound/Mounts/Warhorse/M_Warhorse"),             TEXT("M_Warhorse"),             TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_BaseColor"),           TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_Normal"),           TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_MetalRough"),           false, FLinearColor::White, 1.0f,  TEXT("/Game/Ashbound/Mounts/Warhorse/SK_Warhorse"),           true  },
+			{ TEXT("/Game/Ashbound/Creatures/AshwingDrake/M_AshwingDrake"),  TEXT("M_AshwingDrake"),         TEXT("/Game/Ashbound/Creatures/AshwingDrake/T_AshwingDrake_BaseColor"), TEXT("/Game/Ashbound/Creatures/AshwingDrake/T_AshwingDrake_Normal"), TEXT("/Game/Ashbound/Creatures/AshwingDrake/T_AshwingDrake_MetalRough"), false, FLinearColor::White, 1.0f,  TEXT("/Game/Ashbound/Creatures/AshwingDrake/SK_AshwingDrake"), true  },
+			{ TEXT("/Game/Ashbound/Creatures/GiantSpider/M_GiantSpider"),    TEXT("M_GiantSpider"),          TEXT("/Game/Ashbound/Creatures/GiantSpider/T_GiantSpider_BaseColor"),   TEXT("/Game/Ashbound/Creatures/GiantSpider/T_GiantSpider_Normal"),   TEXT("/Game/Ashbound/Creatures/GiantSpider/T_GiantSpider_MetalRough"),   false, FLinearColor::White, 1.0f,  TEXT("/Game/Ashbound/Creatures/GiantSpider/SK_GiantSpider"),  true  },
+			{ TEXT("/Game/Ashbound/Creatures/DireWolf/M_DireWolf"),          TEXT("M_DireWolf"),             TEXT("/Game/Ashbound/Creatures/DireWolf/T_DireWolf_BaseColor"),         TEXT("/Game/Ashbound/Creatures/DireWolf/T_DireWolf_Normal"),         TEXT("/Game/Ashbound/Creatures/DireWolf/T_DireWolf_MetalRough"),         false, FLinearColor::White, 1.0f,  TEXT("/Game/Ashbound/Creatures/DireWolf/SK_DireWolf"),        true  },
+			{ TEXT("/Game/Ashbound/Props/Buildings/M_SM_GraniteWatchtower"), TEXT("M_SM_GraniteWatchtower"), TEXT("/Game/Ashbound/Props/Buildings/T_SM_GraniteWatchtower_Base"),     TEXT("/Game/Ashbound/Props/Buildings/T_SM_GraniteWatchtower_Normal"),TEXT("/Game/Ashbound/Props/Buildings/T_SM_GraniteWatchtower_ORM"),      true,  FLinearColor(0.68f, 0.70f, 0.74f, 1.0f), 1.15f, TEXT("/Game/Ashbound/Props/Buildings/SM_GraniteWatchtower"), false },
+			{ TEXT("/Game/Ashbound/Props/Buildings/M_SM_WolfholdBarracks"),  TEXT("M_SM_WolfholdBarracks"),  TEXT("/Game/Ashbound/Props/Buildings/T_SM_WolfholdBarracks_Base"),      TEXT("/Game/Ashbound/Props/Buildings/T_SM_WolfholdBarracks_Normal"), TEXT("/Game/Ashbound/Props/Buildings/T_SM_WolfholdBarracks_ORM"),       true,  FLinearColor(0.64f, 0.63f, 0.66f, 1.0f), 1.15f, TEXT("/Game/Ashbound/Props/Buildings/SM_WolfholdBarracks"),  false },
+			{ TEXT("/Game/Ashbound/Props/Medieval/M_SM_Barrel"),             TEXT("M_SM_Barrel"),            TEXT("/Game/Ashbound/Props/Medieval/T_SM_Barrel_Base"),                 TEXT("/Game/Ashbound/Props/Medieval/T_SM_Barrel_Normal"),            TEXT("/Game/Ashbound/Props/Medieval/T_SM_Barrel_ORM"),                  true,  FLinearColor(0.76f, 0.72f, 0.68f, 1.0f), 1.10f, TEXT("/Game/Ashbound/Props/Medieval/SM_Barrel"),             false },
+			{ TEXT("/Game/Ashbound/Props/Medieval/M_SM_Crates"),             TEXT("M_SM_Crates"),            TEXT("/Game/Ashbound/Props/Medieval/T_SM_Crates_Base"),                 TEXT("/Game/Ashbound/Props/Medieval/T_SM_Crates_Normal"),            TEXT("/Game/Ashbound/Props/Medieval/T_SM_Crates_ORM"),                  true,  FLinearColor(0.76f, 0.72f, 0.68f, 1.0f), 1.10f, TEXT("/Game/Ashbound/Props/Medieval/SM_Crates"),             false },
+			{ TEXT("/Game/Ashbound/Props/Medieval/M_SM_GrainSacks"),         TEXT("M_SM_GrainSacks"),        TEXT("/Game/Ashbound/Props/Medieval/T_SM_GrainSacks_Base"),             TEXT("/Game/Ashbound/Props/Medieval/T_SM_GrainSacks_Normal"),        TEXT("/Game/Ashbound/Props/Medieval/T_SM_GrainSacks_ORM"),              true,  FLinearColor(0.76f, 0.72f, 0.68f, 1.0f), 1.10f, TEXT("/Game/Ashbound/Props/Medieval/SM_GrainSacks"),         false },
+			{ TEXT("/Game/Ashbound/Props/Medieval/M_SM_HayBale"),            TEXT("M_SM_HayBale"),           TEXT("/Game/Ashbound/Props/Medieval/T_SM_HayBale_Base"),                TEXT("/Game/Ashbound/Props/Medieval/T_SM_HayBale_Normal"),           TEXT("/Game/Ashbound/Props/Medieval/T_SM_HayBale_ORM"),                 true,  FLinearColor(0.76f, 0.72f, 0.68f, 1.0f), 1.10f, TEXT("/Game/Ashbound/Props/Medieval/SM_HayBale"),            false },
+		};
+		int32 Fixed = 0;
+		for (const FMatRebuild& E : List)
+		{
+			UTexture2D* Base = LoadObject<UTexture2D>(nullptr, E.BasePkg);
+			UTexture2D* Nrm  = LoadObject<UTexture2D>(nullptr, E.NrmPkg);
+			UTexture2D* Pack = LoadObject<UTexture2D>(nullptr, E.PackPkg);
+			if (Base) { Base->SRGB = true; Base->CompressionSettings = TC_Default; }
+			if (Nrm)  { Nrm->SRGB = false; Nrm->CompressionSettings = TC_Normalmap; }
+			if (Pack) { Pack->SRGB = false; Pack->CompressionSettings = TC_Masks; }
+			UMaterial* Mat = CreatePBRMaterial(E.MatPkg, E.MatName, Base, Nrm, Pack, E.bIsORM, E.Tint, E.RoughScale);
+			if (!Mat) { continue; }
+			if (E.bSkeletal)
+			{
+				bool bNeedsRecompile = false;
+				Mat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_SkeletalMesh);
+			}
+			else
+			{
+				bool bNeedsRecompile = false;
+				Mat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_InstancedStaticMeshes);
+			}
+			Mat->PreEditChange(nullptr);
+			Mat->PostEditChange();
+			Mat->MarkPackageDirty();
+			SavePkg(Mat);
+			if (E.bSkeletal)
+			{
+				if (USkeletalMesh* Skel = LoadObject<USkeletalMesh>(nullptr, E.MeshPath))
+				{
+					for (FSkeletalMaterial& SM : Skel->GetMaterials()) { SM.MaterialInterface = Mat; }
+					SavePkg(Skel);
+				}
+			}
+			else
+			{
+				if (UStaticMesh* St = LoadObject<UStaticMesh>(nullptr, E.MeshPath))
+				{
+					for (int32 I = 0; I < St->GetStaticMaterials().Num(); ++I) { St->SetMaterial(I, Mat); }
+					SavePkg(St);
+				}
+			}
+			++Fixed;
+			UE_LOG(LogTemp, Display, TEXT("[FixMats] Rebuilt w/ SAMPLERTYPE_Masks: %s (Base=%d Nrm=%d Pack=%d)"),
+				E.MatPkg, Base != nullptr, Nrm != nullptr, Pack != nullptr);
+		}
+		return Fixed == UE_ARRAY_COUNT(List) ? 0 : 1;
+	}
+}
+
+UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
+{
+	IsClient = false;
+	IsEditor = true;
+	IsServer = false;
+	LogToConsole = true;
+}
+
+int32 UAshboundImportNewAssetsCommandlet::Main(const FString& Params)
+{
+	using namespace AshboundImportNew;
+	if (Params.Contains(TEXT("FixCreatureMats")))
+	{
+		return FixCreatureSkeletalMaterials();
+	}
+	if (Params.Contains(TEXT("WireRiderOnly")))
+	{
+		return WireRiderPoseInABP() ? 0 : 1;
+	}
+	UE_LOG(LogTemp, Display, TEXT("[ImportNew] === STARTING NEW ASSETS IMPORT (v2 Automated Anims + LOD0 Buildings/Props) ==="));
+
+	ImportCreatureSet(
+		TEXT("C:/Dev/Ashbound_Sources/mounts/WarhorseReady"),
+		TEXT("/Game/Ashbound/Mounts/Warhorse"),
+		TEXT("SK_Warhorse"),
+		TEXT("T_Warhorse"),
+		TEXT("M_Warhorse"),
+		{
+			TEXT("AS_Horse_Idle.fbx"), TEXT("AS_Horse_Walk.fbx"), TEXT("AS_Horse_Trot.fbx"),
+			TEXT("AS_Horse_Canter.fbx"), TEXT("AS_Horse_Gallop.fbx"), TEXT("AS_Horse_JumpStart.fbx"),
+			TEXT("AS_Horse_JumpAir.fbx"), TEXT("AS_Horse_JumpLand.fbx"), TEXT("AS_Horse_Rear.fbx"),
+		},
+		{
+			{ TEXT("saddle_socket"), TEXT("saddle_socket") },
+			{ TEXT("stirrup_L"),     TEXT("stirrup_L") },
+			{ TEXT("stirrup_R"),     TEXT("stirrup_R") },
+		}
+	);
+
+	ImportCreatureSet(
+		TEXT("C:/Dev/Ashbound_Sources/bosses/AshwingReady"),
+		TEXT("/Game/Ashbound/Creatures/AshwingDrake"),
+		TEXT("SK_AshwingDrake"),
+		TEXT("T_AshwingDrake"),
+		TEXT("M_AshwingDrake"),
+		{
+			TEXT("AS_Drake_Idle.fbx"), TEXT("AS_Drake_Walk.fbx"), TEXT("AS_Drake_Roar.fbx"),
+			TEXT("AS_Drake_Bite.fbx"), TEXT("AS_Drake_Takeoff.fbx"), TEXT("AS_Drake_Fly.fbx"),
+			TEXT("AS_Drake_Death.fbx"),
+		},
+		{
+			{ TEXT("breath_socket"), TEXT("breath_socket") },
+		}
+	);
+
+	ImportCreatureSet(
+		TEXT("C:/Dev/Ashbound_Sources/bosses/SpiderReady"),
+		TEXT("/Game/Ashbound/Creatures/GiantSpider"),
+		TEXT("SK_GiantSpider"),
+		TEXT("T_GiantSpider"),
+		TEXT("M_GiantSpider"),
+		{
+			TEXT("AS_Spider_Idle.fbx"), TEXT("AS_Spider_Walk.fbx"), TEXT("AS_Spider_Run.fbx"),
+			TEXT("AS_Spider_Bite.fbx"), TEXT("AS_Spider_Death.fbx"),
+		},
+		{}
+	);
+
+	ImportCreatureSet(
+		TEXT("C:/Dev/Ashbound_Sources/bosses/DireWolfReady"),
+		TEXT("/Game/Ashbound/Creatures/DireWolf"),
+		TEXT("SK_DireWolf"),
+		TEXT("T_DireWolf"),
+		TEXT("M_DireWolf"),
+		{
+			TEXT("AS_Wolf_Idle.fbx"), TEXT("AS_Wolf_Walk.fbx"), TEXT("AS_Wolf_Run.fbx"),
+			TEXT("AS_Wolf_Bite.fbx"), TEXT("AS_Wolf_Death.fbx"),
+		},
+		{
+			{ TEXT("mouth_socket"), TEXT("mouth_socket") },
+		}
+	);
+
+	// Re-import clean single-LOD0 Buildings & Props at real cm scale (100x meters)!
+	const FString ReadyDir = TEXT("C:/Dev/Ashbound_Sources/props/Ready");
+	auto ReimportBuilding = [&](const FString& DestMeshName)
+	{
+		const FString DestRoot = TEXT("/Game/Ashbound/Props/Buildings");
+		UMaterial* Mat = LoadObject<UMaterial>(nullptr, *(DestRoot / (TEXT("M_") + DestMeshName)));
+		ImportStaticFbx(ReadyDir / (DestMeshName + TEXT(".fbx")), DestRoot / DestMeshName, DestMeshName, Mat, 100.0f, true);
+	};
+	ReimportBuilding(TEXT("SM_GraniteWatchtower"));
+	ReimportBuilding(TEXT("SM_WolfholdBarracks"));
+
+	auto ReimportProp = [&](const FString& DestMeshName)
+	{
+		const FString DestRoot = TEXT("/Game/Ashbound/Props/Medieval");
+		UMaterial* Mat = LoadObject<UMaterial>(nullptr, *(DestRoot / (TEXT("M_") + DestMeshName)));
+		ImportStaticFbx(ReadyDir / (DestMeshName + TEXT(".fbx")), DestRoot / DestMeshName, DestMeshName, Mat, 100.0f, true);
+	};
+	ReimportProp(TEXT("SM_Barrel"));
+	ReimportProp(TEXT("SM_Crates"));
+	ReimportProp(TEXT("SM_GrainSacks"));
+	ReimportProp(TEXT("SM_HayBale"));
+
+	UE_LOG(LogTemp, Display, TEXT("[ImportNew] === v2 IMPORT COMPLETE ==="));
+	return 0;
+}

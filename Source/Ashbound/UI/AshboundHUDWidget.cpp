@@ -1,6 +1,7 @@
 #include "UI/AshboundHUDWidget.h"
 #include "AshboundCharacter.h"
 #include "AI/AshboundBossCharacter.h"
+#include "AI/AshboundCreatureBoss.h"
 #include "AI/CombatAIComponent.h"
 #include "World/BossArenaGate.h"
 #include "World/GrapplePoint.h"
@@ -481,7 +482,7 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	HintBg->SetPadding(FMargin(10.0f, 3.0f));
 	UTextBlock* HintText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_Hint"));
 	const bool bWorldAtlas = GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()).Contains(TEXT("L_AshboundWorld"));
-	HintText->SetText(FText::FromString(bWorldAtlas ? TEXT("[M] Map   [I] Gear   [E] Grace   [Esc] Menu") : TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
+	HintText->SetText(FText::FromString(bWorldAtlas ? TEXT("[H] Horse   [M] Map   [I] Gear   [E] Interact   [Esc] Menu") : TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
 	HintText->SetFont(AshboundHUDStyle::MakeFont(11, true));
 	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.88f, 0.83f, 0.72f, 0.94f)));
 	HintText->SetShadowOffset(FVector2D(1.0f, 1.0f));
@@ -1196,6 +1197,19 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 					Target = Boss;
 				}
 			}
+			float BestCreatureDistSq = FMath::Square(4200.0f);
+			for (TActorIterator<AAshboundCreatureBoss> It(World); It; ++It)
+			{
+				AAshboundCreatureBoss* CB = *It;
+				if (!IsValid(CB) || !CB->bIsBoss || !CB->IsCreatureAlive() || !CB->IsEncounterActive()) { continue; }
+				const float DistSq = FVector::DistSquared(CB->GetActorLocation(), PlayerLoc);
+				if (DistSq <= BestCreatureDistSq && (!Target || DistSq < BestDistSq))
+				{
+					BestCreatureDistSq = DistSq;
+					BestDistSq = DistSq;
+					Target = CB;
+				}
+			}
 		}
 	}
 	const UPostureComponent* TargetPosture = Target ? Target->FindComponentByClass<UPostureComponent>() : nullptr;
@@ -1276,6 +1290,29 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 					: BossChar->BossDisplayName.ToString().ToUpper();
 				OrnateTargetNameText->SetText(FText::FromString(NameText));
 				OrnateTargetNameText->SetFont(AshboundHUDStyle::MakeFont(15, true));
+			}
+		}
+		else if (const AAshboundCreatureBoss* CreatureBoss = Cast<AAshboundCreatureBoss>(Target))
+		{
+			if (CreatureBoss->bIsBoss)
+			{
+				if (OrnateTargetHPSizeBox) { OrnateTargetHPSizeBox->SetWidthOverride(640.0f); OrnateTargetHPSizeBox->SetHeightOverride(16.0f); }
+				if (OrnateTargetPostSizeBox) { OrnateTargetPostSizeBox->SetWidthOverride(440.0f); }
+				if (OrnateTargetNameText)
+				{
+					OrnateTargetNameText->SetText(FText::FromString(CreatureBoss->DisplayName.ToString().ToUpper()));
+					OrnateTargetNameText->SetFont(AshboundHUDStyle::MakeFont(15, true));
+				}
+			}
+			else
+			{
+				if (OrnateTargetHPSizeBox) { OrnateTargetHPSizeBox->SetWidthOverride(320.0f); OrnateTargetHPSizeBox->SetHeightOverride(11.0f); }
+				if (OrnateTargetPostSizeBox) { OrnateTargetPostSizeBox->SetWidthOverride(220.0f); }
+				if (OrnateTargetNameText)
+				{
+					OrnateTargetNameText->SetText(CreatureBoss->DisplayName);
+					OrnateTargetNameText->SetFont(AshboundHUDStyle::MakeFont(12, true));
+				}
 			}
 		}
 		else

@@ -30,7 +30,7 @@ public:
 
 	/** Half-width/height of the painted world atlas in cm; expands dynamically if landmarks lie outside. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "World|Map")
-	double WorldMapExtent = 34000.0;
+	double WorldMapExtent = 44000.0;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> Atlas;

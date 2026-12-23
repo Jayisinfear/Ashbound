@@ -15,6 +15,9 @@
 #include "World/AshboundWorldSubsystem.h"
 #include "World/AshboundExplorationReward.h"
 #include "AI/AshboundBossCharacter.h"
+#include "AI/AshboundCreatureBoss.h"
+#include "Mount/AshboundHorseMount.h"
+#include "World/AshboundInteractables.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Components/AudioComponent.h"
@@ -166,6 +169,21 @@ void AAshboundPlayerController::BeginPlay()
 		{
 			TickFullAudit(DeltaSeconds);
 			return bFullAudit;
+		}));
+	}
+	bNewFeatureAudit = IsLocalPlayerController() && FParse::Param(FCommandLine::Get(), TEXT("AshboundNewAudit"));
+	if (bNewFeatureAudit)
+	{
+		bSuppressSave = true;
+		NewAuditStage = 0;
+		NewAuditShotStage = -1;
+		NewAuditActionStage = -1;
+		NewAuditStageStart = FPlatformTime::Seconds();
+		UE_LOG(LogAshbound, Display, TEXT("[NewAudit] Started in %s"), *GetWorld()->GetMapName());
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float DeltaSeconds)
+		{
+			TickNewFeatureAudit(DeltaSeconds);
+			return bNewFeatureAudit;
 		}));
 	}
 	bWildlifeReviewCapture = IsLocalPlayerController() && FParse::Param(FCommandLine::Get(), TEXT("AshboundWildlifeReview"));
@@ -837,6 +855,218 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 	}
 }
 
+void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
+{
+	if (!bNewFeatureAudit || !GetWorld()) { return; }
+	const double Now = FPlatformTime::Seconds();
+	const double Elapsed = Now - NewAuditStageStart;
+	const FString OutDir = FPaths::ProjectSavedDir() / TEXT("NewFeatureAudit");
+	IFileManager::Get().MakeDirectory(*OutDir, true);
+	auto TakeShot = [&](const TCHAR* Name)
+	{
+		if (NewAuditShotStage == NewAuditStage) { return; }
+		NewAuditShotStage = NewAuditStage;
+		FScreenshotRequest::RequestScreenshot(OutDir / Name, true, false);
+		UE_LOG(LogAshbound, Display, TEXT("[NewAudit] Shot %d: %s"), NewAuditStage, Name);
+	};
+	auto Advance = [&]() { ++NewAuditStage; NewAuditStageStart = Now; };
+	auto SetAuditCam = [&](const FVector& Eye, const FVector& LookAt, float FOV = 62.0f)
+	{
+		if (!ReviewArtCamera.IsValid()) { ReviewArtCamera = GetWorld()->SpawnActor<ACameraActor>(); }
+		if (ReviewArtCamera.IsValid())
+		{
+			ReviewArtCamera->GetCameraComponent()->SetFieldOfView(FOV);
+			ReviewArtCamera->SetActorLocationAndRotation(Eye, (LookAt - Eye).Rotation());
+			SetViewTarget(ReviewArtCamera.Get());
+		}
+	};
+	auto TraceGround = [&](double X, double Y) -> FVector
+	{
+		FHitResult Hit;
+		FCollisionQueryParams QP(SCENE_QUERY_STAT(NewAuditGnd), false, GetPawn());
+		if (GetWorld()->LineTraceSingleByChannel(Hit, FVector(X, Y, 15000.0), FVector(X, Y, -5000.0), ECC_WorldStatic, QP))
+		{
+			return Hit.ImpactPoint;
+		}
+		return FVector(X, Y, 400.0);
+	};
+	auto FindCreature = [&](const TCHAR* SubStr) -> AAshboundCreatureBoss*
+	{
+		for (TActorIterator<AAshboundCreatureBoss> It(GetWorld()); It; ++It)
+		{
+			if (It->DisplayName.ToString().ToUpper().Contains(SubStr)) { return *It; }
+		}
+		return nullptr;
+	};
+
+	AAshboundCharacter* PCChar = Cast<AAshboundCharacter>(GetPawn());
+	if (NewAuditStage == 0)
+	{
+		if (Elapsed > 2.2)
+		{
+			CloseMenu();
+			if (PCChar) { PCChar->ToggleHorseMount(); }
+			Advance();
+		}
+	}
+	else if (NewAuditStage == 1) // Horse Idle SIDE
+	{
+		if (NewAuditActionStage != 1 && PCChar && PCChar->GetActiveMount())
+		{
+			AAshboundHorseMount* H = PCChar->GetActiveMount();
+			const FVector P = H->GetActorLocation();
+			const FVector R = H->GetActorRightVector();
+			SetAuditCam(P + R * 485.0f + FVector(0, 0, 95.0f), P + FVector(0, 0, 75.0f), 56.0f);
+			NewAuditActionStage = 1;
+		}
+		if (Elapsed > 1.8) { TakeShot(TEXT("23_horse_idle_side.png")); }
+		if (Elapsed > 2.3) { Advance(); }
+	}
+	else if (NewAuditStage == 2) // Horse Idle FRONT-3/4
+	{
+		if (NewAuditActionStage != 2 && PCChar && PCChar->GetActiveMount())
+		{
+			AAshboundHorseMount* H = PCChar->GetActiveMount();
+			const FVector P = H->GetActorLocation();
+			SetAuditCam(P + H->GetActorForwardVector() * 440.0f + H->GetActorRightVector() * 260.0f + FVector(0, 0, 115.0f), P + FVector(0, 0, 80.0f), 56.0f);
+			NewAuditActionStage = 2;
+		}
+		if (Elapsed > 0.9) { TakeShot(TEXT("24_horse_idle_front.png")); }
+		if (Elapsed > 1.4) { Advance(); }
+	}
+	else if (NewAuditStage == 3) // Horse Idle BACK-3/4
+	{
+		if (NewAuditActionStage != 3 && PCChar && PCChar->GetActiveMount())
+		{
+			AAshboundHorseMount* H = PCChar->GetActiveMount();
+			const FVector P = H->GetActorLocation();
+			SetAuditCam(P - H->GetActorForwardVector() * 465.0f - H->GetActorRightVector() * 235.0f + FVector(0, 0, 125.0f), P + FVector(0, 0, 75.0f), 56.0f);
+			NewAuditActionStage = 3;
+		}
+		if (Elapsed > 0.9) { TakeShot(TEXT("25_horse_idle_back.png")); }
+		if (Elapsed > 1.4) { Advance(); }
+	}
+	else if (NewAuditStage == 4) // Horse GALLOP
+	{
+		if (PCChar && PCChar->GetActiveMount())
+		{
+			AAshboundHorseMount* H = PCChar->GetActiveMount();
+			if (NewAuditActionStage != 4)
+			{
+				H->SetGallopHeld(true);
+				SetViewTarget(PCChar);
+				NewAuditActionStage = 4;
+			}
+			H->FeedMoveInput(0.0f, 1.0f, GetControlRotation());
+		}
+		if (Elapsed > 0.9) { TakeShot(TEXT("26_horse_gallop.png")); }
+		if (Elapsed > 1.4) { Advance(); }
+	}
+	else if (NewAuditStage == 5) // Horse DOUBLE JUMP
+	{
+		if (PCChar && PCChar->GetActiveMount())
+		{
+			AAshboundHorseMount* H = PCChar->GetActiveMount();
+			if (NewAuditActionStage != 5) { H->TriggerMountJump(); NewAuditActionStage = 5; }
+			if (Elapsed > 0.35 && NewAuditActionStage == 5) { H->TriggerMountJump(); NewAuditActionStage = 55; }
+			H->FeedMoveInput(0.0f, 1.0f, GetControlRotation());
+		}
+		if (Elapsed > 0.6) { TakeShot(TEXT("27_horse_double_jump.png")); }
+		if (Elapsed > 1.1) { if (PCChar && PCChar->IsMounted()) { PCChar->ToggleHorseMount(); } Advance(); }
+	}
+	else if (NewAuditStage == 6) // Ashwing Drake boss wide + Boss Bar
+	{
+		if (NewAuditActionStage != 6)
+		{
+			if (AAshboundCreatureBoss* Drake = FindCreature(TEXT("ASHWING")))
+			{
+				const FVector DL = Drake->GetActorLocation();
+				if (PCChar)
+				{
+					PCChar->SetActorLocation(DL + Drake->GetActorForwardVector() * 1250.0f, false, nullptr, ETeleportType::TeleportPhysics);
+					Drake->ReceiveCreatureDamage(PCChar, 1.0f, 0.0f, DL);
+				}
+				SetAuditCam(DL + Drake->GetActorForwardVector() * 1350.0f + Drake->GetActorRightVector() * 720.0f + FVector(0, 0, 290.0f), DL + FVector(0, 0, 180.0f), 68.0f);
+			}
+			NewAuditActionStage = 6;
+		}
+		if (Elapsed > 1.5) { TakeShot(TEXT("28_boss_ashwing_drake.png")); }
+		if (Elapsed > 2.1) { Advance(); }
+	}
+	else if (NewAuditStage == 7) // Vexis Spider Queen boss
+	{
+		if (NewAuditActionStage != 7)
+		{
+			if (AAshboundCreatureBoss* Spider = FindCreature(TEXT("VEXIS")))
+			{
+				const FVector SL = Spider->GetActorLocation();
+				if (PCChar)
+				{
+					PCChar->SetActorLocation(SL + Spider->GetActorForwardVector() * 1150.0f, false, nullptr, ETeleportType::TeleportPhysics);
+					Spider->ReceiveCreatureDamage(PCChar, 1.0f, 0.0f, SL);
+				}
+				SetAuditCam(SL + Spider->GetActorForwardVector() * 1050.0f + Spider->GetActorRightVector() * 520.0f + FVector(0, 0, 290.0f), SL + FVector(0, 0, 85.0f), 64.0f);
+			}
+			NewAuditActionStage = 7;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("29_boss_vexis_spider.png")); }
+		if (Elapsed > 1.8) { Advance(); }
+	}
+	else if (NewAuditStage == 8) // Wolfhold Barracks + Fenrir Alpha + Dire Wolves
+	{
+		if (NewAuditActionStage != 8)
+		{
+			if (PCChar)
+			{
+				if (PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
+				const FVector SafeP = TraceGround(19500.0, 12500.0);
+				PCChar->SetActorLocation(SafeP + FVector(0, 0, 120.0f), false, nullptr, ETeleportType::TeleportPhysics);
+			}
+			const FVector G = TraceGround(23500.0, 12500.0);
+			SetAuditCam(G + FVector(-2050.0f, -950.0f, 440.0f), G + FVector(300.0f, 150.0f, 200.0f), 66.0f);
+			NewAuditActionStage = 8;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("30_wolfhold_barracks_wolves.png")); }
+		if (Elapsed > 1.8) { Advance(); }
+	}
+	else if (NewAuditStage == 9) // Ironhold Granite Watchtower + guards + breakables
+	{
+		if (NewAuditActionStage != 9)
+		{
+			if (PCChar && PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
+			const FVector G = TraceGround(24000.0, -22000.0);
+			SetAuditCam(G + FVector(-1250.0f, 950.0f, 420.0f), G + FVector(420.0f, -380.0f, 380.0f), 66.0f);
+			NewAuditActionStage = 9;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("31_ironhold_watchtower.png")); }
+		if (Elapsed > 1.8) { Advance(); }
+	}
+	else if (NewAuditStage == 10) // Shattered Causeway Bell + Spirit Spring
+	{
+		if (NewAuditActionStage != 10)
+		{
+			if (PCChar && PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
+			const FVector G = TraceGround(1000.0, 25500.0);
+			SetAuditCam(G + FVector(-950.0f, -1100.0f, 280.0f), G + FVector(0.0f, 100.0f, 160.0f), 64.0f);
+			NewAuditActionStage = 10;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("32_causeway_bell_spring.png")); }
+		if (Elapsed > 1.8) { Advance(); }
+	}
+	else if (NewAuditStage == 11) // Expanded 44k World Map Atlas
+	{
+		if (!bWorldMapVisible && Elapsed < 0.25) { ToggleWorldMap(); }
+		if (Elapsed > 0.9) { TakeShot(TEXT("33_expanded_world_map.png")); }
+		if (Elapsed > 1.5) { CloseWorldMap(); Advance(); }
+	}
+	else
+	{
+		UE_LOG(LogAshbound, Display, TEXT("[NewAudit] COMPLETE — 11 live screenshots saved to %s"), *OutDir);
+		bNewFeatureAudit = false;
+		FPlatformMisc::RequestExit(false);
+	}
+}
+
 void AAshboundPlayerController::TickRouteReview(float DeltaSeconds)
 {
 	if (!bRouteReview || !GetWorld()) { return; }
@@ -1155,6 +1385,8 @@ void AAshboundPlayerController::SetupInputComponent()
 			EscBind.bConsumeInput = false;
 			FInputKeyBinding& MapBind = InputComponent->BindKey(EKeys::M, IE_Pressed, this, &AAshboundPlayerController::ToggleWorldMap);
 			MapBind.bExecuteWhenPaused = true;
+			InputComponent->BindKey(EKeys::H, IE_Pressed, this, &AAshboundPlayerController::HandleToggleMountKey);
+			InputComponent->BindKey(EKeys::V, IE_Pressed, this, &AAshboundPlayerController::HandleHorseRearKey);
 		}
 	}
 }
@@ -1185,6 +1417,8 @@ void AAshboundPlayerController::LoadPlayerSave()
 		ClaimedExplorationRewardsSaved = Save->ClaimedExplorationRewards;
 		DiscoveredGracesSaved = Save->DiscoveredGraces;
 		PlayedGuardianIntrosSaved = Save->PlayedGuardianIntros;
+		RungBellsSaved = Save->RungBells;
+		LitBraziersSaved = Save->LitBraziers;
 		BonusMaxGourdsSaved = FMath::Max(0, Save->BonusMaxGourds);
 		BonusMaxEmblemsSaved = FMath::Max(0, Save->BonusMaxEmblems);
 		bExplorationMemoryClaimedSaved = Save->bExplorationMemoryClaimed;
@@ -1279,6 +1513,8 @@ void AAshboundPlayerController::SavePlayerProgress()
 	Save->ClaimedExplorationRewards = ClaimedExplorationRewardsSaved;
 	Save->DiscoveredGraces = DiscoveredGracesSaved;
 	Save->PlayedGuardianIntros = PlayedGuardianIntrosSaved;
+	Save->RungBells = RungBellsSaved;
+	Save->LitBraziers = LitBraziersSaved;
 	Save->BonusMaxGourds = BonusMaxGourdsSaved;
 	Save->BonusMaxEmblems = BonusMaxEmblemsSaved;
 	Save->bHasCheckpoint = bHasSavedCheckpoint;
@@ -1401,6 +1637,8 @@ void AAshboundPlayerController::StartNewGame()
 	ClaimedExplorationRewardsSaved.Reset();
 	DiscoveredGracesSaved.Reset();
 	PlayedGuardianIntrosSaved.Reset();
+	RungBellsSaved.Reset();
+	LitBraziersSaved.Reset();
 	PendingBossAfterAct3.Reset();
 	PendingGuardianAfterIntro.Reset();
 	PendingGuardianIntroId = NAME_None;
@@ -2535,6 +2773,38 @@ void AAshboundPlayerController::ToggleWorldMap()
 	SetPause(true);
 	UpdatePlayerInputBlock();
 	ApplyUIMode(ActiveWorldMap, true);
+}
+
+void AAshboundPlayerController::MarkBellRung(FName BellId)
+{
+	if (BellId.IsNone()) { return; }
+	RungBellsSaved.Add(BellId);
+	SavePlayerProgress();
+}
+
+void AAshboundPlayerController::MarkBrazierLit(FName BrazierId)
+{
+	if (BrazierId.IsNone()) { return; }
+	LitBraziersSaved.Add(BrazierId);
+	SavePlayerProgress();
+}
+
+void AAshboundPlayerController::HandleToggleMountKey()
+{
+	if (bMenuVisible || bInventoryVisible || bWorldMapVisible || IsCutscenePlaying()) { return; }
+	if (AAshboundCharacter* PC = Cast<AAshboundCharacter>(GetPawn()))
+	{
+		PC->ToggleHorseMount();
+	}
+}
+
+void AAshboundPlayerController::HandleHorseRearKey()
+{
+	if (bMenuVisible || bInventoryVisible || bWorldMapVisible || IsCutscenePlaying()) { return; }
+	if (AAshboundCharacter* PC = Cast<AAshboundCharacter>(GetPawn()))
+	{
+		PC->TriggerHorseRear();
+	}
 }
 
 void AAshboundPlayerController::CloseWorldMap()

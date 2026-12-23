@@ -85,6 +85,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Animation|Face")
 	void SetManualFacePreview(bool bEnable, float OpenAlpha, float WideAlpha, float BlinkAlpha);
 
+	/** Drives Elden Ring Torrent-style saddle seating pose on Greystone bones in Component Space. */
+	UFUNCTION(BlueprintCallable, Category = "Animation|Mount")
+	void SetMountedPoseState(bool bMounted, float SpeedNorm, float BankRollDeg, float LeanPitchDeg, float BobZ, bool bSuppressRightArm);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animation|Face")
 	float JawOpenSign = 1.0f;
 
@@ -238,6 +242,46 @@ protected:
 
 	UPROPERTY(BlueprintReadOnly, Category = "Animation|Face")
 	float CurrentLipAmp = 0.0f;
+
+	// --- Torrent-style Warhorse Rider Seating Pose (Component Space additive offsets in ABP_Greystone) ---
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	bool bIsMounted = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FVector RiderPelvisOffset = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderThighLRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderThighRRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderCalfLRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderCalfRRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderFootLRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderFootRRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderSpineRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderUpperArmLRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderLowerArmLRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderUpperArmRRot = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Animation|Mount")
+	FRotator RiderLowerArmRRot = FRotator::ZeroRotator;
 
 private:
 	void CacheOwnerReferences();

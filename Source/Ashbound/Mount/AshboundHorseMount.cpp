@@ -1,0 +1,523 @@
+#include "Mount/AshboundHorseMount.h"
+#include "AshboundCharacter.h"
+#include "AI/AshboundCreatureBoss.h"
+#include "AI/AshboundEnemy.h"
+#include "Combat/CombatFeedbackDataAsset.h"
+#include "Combat/CombatStateComponent.h"
+#include "Combat/PostureComponent.h"
+#include "World/AshboundInteractables.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "UObject/ConstructorHelpers.h"
+
+AAshboundHorseMount::AAshboundHorseMount()
+{
+	PrimaryActorTick.bCanEverTick = true;
+
+	GetCapsuleComponent()->InitCapsuleSize(54.0f, 96.0f);
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+
+	GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
+	GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	GetMesh()->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+
+	static ConstructorHelpers::FObjectFinder<USkeletalMesh> HorseMesh(TEXT("/Game/Ashbound/Mounts/Warhorse/SK_Warhorse.SK_Warhorse"));
+	if (HorseMesh.Succeeded()) { GetMesh()->SetSkeletalMesh(HorseMesh.Object); }
+
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> AIdle(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Idle.AS_Horse_Idle"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> AWalk(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Walk.AS_Horse_Walk"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> ATrot(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Trot.AS_Horse_Trot"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> ACanter(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Canter.AS_Horse_Canter"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> AGallop(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Gallop.AS_Horse_Gallop"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> AJStart(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_JumpStart.AS_Horse_JumpStart"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> AJAir(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_JumpAir.AS_Horse_JumpAir"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> AJLand(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_JumpLand.AS_Horse_JumpLand"));
+	static ConstructorHelpers::FObjectFinder<UAnimSequence> ARear(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Rear.AS_Horse_Rear"));
+	if (AIdle.Succeeded())   { AnimIdle = AIdle.Object; }
+	if (AWalk.Succeeded())   { AnimWalk = AWalk.Object; }
+	if (ATrot.Succeeded())   { AnimTrot = ATrot.Object; }
+	if (ACanter.Succeeded()) { AnimCanter = ACanter.Object; }
+	if (AGallop.Succeeded()) { AnimGallop = AGallop.Object; }
+	if (AJStart.Succeeded()) { AnimJumpStart = AJStart.Object; }
+	if (AJAir.Succeeded())   { AnimJumpAir = AJAir.Object; }
+	if (AJLand.Succeeded())  { AnimJumpLand = AJLand.Object; }
+	if (ARear.Succeeded())   { AnimRear = ARear.Object; }
+
+	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Embers(TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
+	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Dust(TEXT("/Game/Ashbound/VFX/NS_DodgeDust.NS_DodgeDust"));
+	if (Embers.Succeeded()) { EmberVFX = Embers.Object; }
+	if (Dust.Succeeded())   { DustVFX = Dust.Object; }
+
+	bUseControllerRotationYaw = false;
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	Move->bRunPhysicsWithNoController = true;
+	Move->bOrientRotationToMovement = true;
+	Move->RotationRate = FRotator(0.0f, 260.0f, 0.0f);
+	Move->MaxWalkSpeed = 780.0f;
+	Move->MaxAcceleration = 1650.0f;
+	Move->BrakingDecelerationWalking = 1300.0f;
+	Move->JumpZVelocity = 760.0f;
+	Move->AirControl = 0.65f;
+	Move->GravityScale = 1.65f;
+	Move->SetWalkableFloorAngle(58.0f);
+	Move->MaxStepHeight = 72.0f;
+}
+
+void AAshboundHorseMount::AutoAlignMeshForward()
+{
+	USkeletalMeshComponent* MC = GetMesh();
+	if (!MC || !MC->GetSkeletalMeshAsset()) { return; }
+	const FReferenceSkeleton& Ref = MC->GetSkeletalMeshAsset()->GetRefSkeleton();
+	const auto GetCompLoc = [&](FName Bone) -> TOptional<FVector>
+	{
+		int32 Idx = Ref.FindBoneIndex(Bone);
+		if (Idx == INDEX_NONE) { return {}; }
+		FTransform Acc = FTransform::Identity;
+		while (Idx != INDEX_NONE)
+		{
+			Acc = Acc * Ref.GetRefBonePose()[Idx];
+			Idx = Ref.GetParentIndex(Idx);
+		}
+		return Acc.GetLocation();
+	};
+	const TOptional<FVector> Head = GetCompLoc(TEXT("head"));
+	const TOptional<FVector> Tail = GetCompLoc(TEXT("tail_01"));
+	if (Head && Tail)
+	{
+		const FVector FwdLocal = (*Head - *Tail).GetSafeNormal2D();
+		if (!FwdLocal.IsNearlyZero())
+		{
+			BaseMeshYaw = -FwdLocal.Rotation().Yaw;
+			MC->SetRelativeRotation(FRotator(0.0f, BaseMeshYaw, 0.0f));
+		}
+	}
+}
+
+void AAshboundHorseMount::BeginPlay()
+{
+	Super::BeginPlay();
+	AutoAlignMeshForward();
+	LastYaw = GetActorRotation().Yaw;
+	PlayGaitClip(AnimIdle, true, 1.0f);
+	SpawnSummonBurst(GetActorLocation(), 1.6f);
+}
+
+void AAshboundHorseMount::SpawnSummonBurst(const FVector& Loc, float Scale)
+{
+	if (!GetWorld()) { return; }
+	if (EmberVFX)
+	{
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), EmberVFX, Loc + FVector(0, 0, 55), FRotator::ZeroRotator, FVector(Scale));
+	}
+	if (DustVFX)
+	{
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DustVFX, Loc - FVector(0, 0, 65), FRotator::ZeroRotator, FVector(Scale * 0.9f));
+	}
+}
+
+void AAshboundHorseMount::PlayMountedSFX(bool bJump)
+{
+	if (!GetWorld() || !Rider.IsValid()) { return; }
+	if (UCombatStateComponent* CS = Rider->GetCombatStateComponent())
+	{
+		if (CS->FeedbackData)
+		{
+			USoundBase* SFX = bJump ? CS->FeedbackData->DashStepSFX.Get() : CS->FeedbackData->LevelUpSFX.Get();
+			if (SFX)
+			{
+				UGameplayStatics::PlaySoundAtLocation(GetWorld(), SFX, GetActorLocation(), bJump ? 0.95f : 0.72f, bJump ? 1.15f : 1.35f);
+			}
+		}
+	}
+}
+
+void AAshboundHorseMount::MountRider(AAshboundCharacter* NewRider)
+{
+	if (!NewRider) { return; }
+	Rider = NewRider;
+	NewRider->ClearLockOn();
+	if (UCombatStateComponent* CS = NewRider->GetCombatStateComponent())
+	{
+		CS->StopGuard();
+	}
+	NewRider->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	NewRider->GetCharacterMovement()->SetMovementMode(MOVE_None);
+	NewRider->GetCharacterMovement()->StopMovementImmediately();
+
+	// Snap rider directly onto Warhorse saddle_socket!
+	USkeletalMeshComponent* HorseMesh = GetMesh();
+	const FName SaddleSock = (HorseMesh && HorseMesh->DoesSocketExist(TEXT("saddle_socket"))) ? FName(TEXT("saddle_socket")) : NAME_None;
+	NewRider->AttachToComponent(HorseMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale, SaddleSock);
+	// Rider capsule origin is 96 cm above pelvis; offset cleanly so rider hips seat flush in leather saddle!
+	NewRider->SetActorRelativeLocation(FVector(0.0f, 0.0f, 0.0f));
+	NewRider->SetActorRotation(FRotator(0.0f, GetActorRotation().Yaw, 0.0f));
+	if (NewRider->GetMesh())
+	{
+		SavedRiderMeshRelLoc = NewRider->GetMesh()->GetRelativeLocation();
+		bHasSavedRiderMeshLoc = true;
+		NewRider->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -108.0f));
+	}
+
+	PlayMountedSFX(false);
+	SpawnSummonBurst(GetActorLocation(), 1.8f);
+	LastYaw = GetActorRotation().Yaw;
+}
+
+void AAshboundHorseMount::DismountRider(bool bDismissHorse)
+{
+	if (AAshboundCharacter* R = Rider.Get())
+	{
+		// Probe clear ground beside horse (Left -> Right -> Rear) before detaching/re-enabling collision!
+		FVector SafeLoc = GetActorLocation() + FVector(0.0f, 0.0f, 100.0f);
+		bool bFoundSafeSpot = false;
+		if (GetWorld())
+		{
+			const FVector Offsets[] = { -GetActorRightVector() * 115.0f, GetActorRightVector() * 115.0f, -GetActorForwardVector() * 155.0f, FVector(0.0f, 0.0f, 160.0f) };
+			FCollisionQueryParams QP(SCENE_QUERY_STAT(HorseDismount), false, this);
+			QP.AddIgnoredActor(R);
+			for (const FVector& Off : Offsets)
+			{
+				const FVector Base = GetActorLocation() + Off;
+				FHitResult Hit;
+				FVector Candidate = Base + FVector(0.0f, 0.0f, 96.0f);
+				if (GetWorld()->LineTraceSingleByChannel(Hit, Base + FVector(0, 0, 260), Base - FVector(0, 0, 520), ECC_WorldStatic, QP) && Hit.ImpactNormal.Z > 0.55f)
+				{
+					Candidate = Hit.ImpactPoint + FVector(0.0f, 0.0f, 100.0f);
+				}
+				if (GetWorld()->FindTeleportSpot(R, Candidate, FRotator(0.0f, GetActorRotation().Yaw, 0.0f)))
+				{
+					SafeLoc = Candidate;
+					bFoundSafeSpot = true;
+					break;
+				}
+			}
+		}
+		R->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+		if (R->GetMesh())
+		{
+			R->GetMesh()->SetRelativeLocation(bHasSavedRiderMeshLoc ? SavedRiderMeshRelLoc : FVector(0.0f, 0.0f, -96.0f));
+			bHasSavedRiderMeshLoc = false;
+		}
+		R->SetActorLocationAndRotation(bFoundSafeSpot ? SafeLoc : (GetActorLocation() + FVector(0, 0, 120.0f)), FRotator(0.0f, GetActorRotation().Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		R->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		R->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+		R->ResetExplorationSafeTransform();
+		Rider.Reset();
+	}
+	bGallopHeld = false;
+	if (bDismissHorse)
+	{
+		SpawnSummonBurst(GetActorLocation(), 1.3f);
+		Destroy();
+	}
+}
+
+void AAshboundHorseMount::FeedMoveInput(float Right, float Forward, const FRotator& ControlRot)
+{
+	const FRotator YawRot(0.0f, ControlRot.Yaw, 0.0f);
+	const FVector FwdDir = FRotationMatrix(YawRot).GetUnitAxis(EAxis::X);
+	const FVector RightDir = FRotationMatrix(YawRot).GetUnitAxis(EAxis::Y);
+	PendingMoveDir = (FwdDir * Forward + RightDir * Right).GetClampedToMaxSize(1.0f);
+}
+
+void AAshboundHorseMount::SetGallopHeld(bool bHeld)
+{
+	bGallopHeld = bHeld;
+	GetCharacterMovement()->MaxWalkSpeed = bHeld ? 1120.0f : 780.0f;
+}
+
+bool AAshboundHorseMount::IsHorseAirborne() const
+{
+	return GetCharacterMovement() && GetCharacterMovement()->IsFalling();
+}
+
+void AAshboundHorseMount::TriggerMountJump()
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (!Move) { return; }
+
+	// Check if standing inside a Spirit Spring column first!
+	if (GetWorld())
+	{
+		for (TActorIterator<AAshboundSpiritSpring> It(GetWorld()); It; ++It)
+		{
+			if (It->TryLaunchActor(this)) { return; }
+		}
+	}
+
+	if (!Move->IsFalling())
+	{
+		AirJumpsRemaining = 1;
+		Jump();
+		OneShotTimer = 0.28f;
+		PlayGaitClip(AnimJumpStart, false, 1.15f);
+		PlayMountedSFX(true);
+		if (DustVFX && GetWorld())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DustVFX, GetActorLocation() - FVector(0, 0, 75), FRotator::ZeroRotator, FVector(1.2f));
+		}
+	}
+	else if (AirJumpsRemaining > 0)
+	{
+		// Torrent mid-air double jump w/ golden ember ring!
+		--AirJumpsRemaining;
+		LaunchCharacter(FVector(GetVelocity().X * 0.35f, GetVelocity().Y * 0.35f, 820.0f), false, true);
+		OneShotTimer = 0.25f;
+		PlayGaitClip(AnimJumpStart, false, 1.25f);
+		PlayMountedSFX(false);
+		if (EmberVFX && GetWorld())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), EmberVFX, GetActorLocation() - FVector(0, 0, 75), FRotator::ZeroRotator, FVector(1.9f));
+		}
+	}
+}
+
+void AAshboundHorseMount::LaunchFromSpiritSpring(float LaunchZ)
+{
+	AirJumpsRemaining = 1;
+	bSpringProtected = true;
+	LaunchCharacter(FVector(GetVelocity().X * 0.25f, GetVelocity().Y * 0.25f, LaunchZ), false, true);
+	OneShotTimer = 0.35f;
+	PlayGaitClip(AnimJumpStart, false, 1.1f);
+	PlayMountedSFX(false);
+}
+
+void AAshboundHorseMount::TriggerRearFlourish()
+{
+	if (IsHorseAirborne() || GetVelocity().Size2D() > 120.0f) { return; }
+	OneShotTimer = 1.6f;
+	PlayGaitClip(AnimRear, false, 1.15f);
+	PlayMountedSFX(false);
+}
+
+void AAshboundHorseMount::TriggerMountedSlash(bool bRightSide)
+{
+	if (MountedSlashCooldown > 0.0f || !Rider.IsValid() || !GetWorld()) { return; }
+	MountedSlashCooldown = 0.42f;
+	AAshboundCharacter* R = Rider.Get();
+	UCombatStateComponent* CS = R->GetCombatStateComponent();
+	if (!CS || !CS->TryStartAttackById(bRightSide ? TEXT("Player_Light_1") : TEXT("Player_Light_2")))
+	{
+		return;
+	}
+	const FVector SideDir = GetActorRightVector() * (bRightSide ? 1.0f : -1.0f);
+	const FVector SweepOrigin = GetActorLocation() + GetActorForwardVector() * 110.0f + SideDir * 105.0f + FVector(0, 0, 45);
+	const float Radius = 210.0f;
+	const float Dmg = (bRightSide ? 32.0f : 42.0f) * CS->GetStrengthMultiplier();
+
+	for (TActorIterator<AAshboundEnemy> It(GetWorld()); It; ++It)
+	{
+		if (FVector::Dist(It->GetActorLocation(), SweepOrigin) <= Radius)
+		{
+			if (UPostureComponent* EP = It->GetPostureComponent(); EP && EP->IsAlive())
+			{
+				EP->ApplyHealthDamage(Dmg);
+				EP->ApplyPostureDamage(Dmg * 0.85f);
+			}
+		}
+	}
+	for (TActorIterator<AAshboundCreatureBoss> It(GetWorld()); It; ++It)
+	{
+		if (It->IsCreatureAlive() && FVector::Dist(It->GetActorLocation(), SweepOrigin) <= Radius + 110.0f)
+		{
+			It->ReceiveCreatureDamage(R, Dmg, Dmg * 0.8f, It->GetActorLocation());
+		}
+	}
+	for (TActorIterator<AAshboundBreakableProp> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsBroken() && FVector::Dist(It->GetActorLocation(), SweepOrigin) <= Radius + 60.0f)
+		{
+			It->Shatter(this, GetActorForwardVector());
+		}
+	}
+}
+
+void AAshboundHorseMount::PlayGaitClip(UAnimSequence* Seq, bool bLoop, float Rate)
+{
+	if (!Seq || !GetMesh()) { return; }
+	if (CurrentClip == Seq && bLoop)
+	{
+		GetMesh()->SetPlayRate(Rate);
+		return;
+	}
+	CurrentClip = Seq;
+	GetMesh()->PlayAnimation(Seq, bLoop);
+	GetMesh()->SetPlayRate(Rate);
+}
+
+void AAshboundHorseMount::UpdateSlopeAndBank(float DeltaSeconds)
+{
+	if (!GetWorld() || !GetMesh()) { return; }
+	const float CurYaw = GetActorRotation().Yaw;
+	const float YawDelta = FMath::FindDeltaAngleDegrees(LastYaw, CurYaw);
+	LastYaw = CurYaw;
+	const float SpeedNorm = GetNormalizedSpeed();
+	const float TargetBank = FMath::Clamp((YawDelta / FMath::Max(DeltaSeconds, 0.001f)) * 0.095f * SpeedNorm, -16.0f, 16.0f);
+	CurrentBankRoll = FMath::FInterpTo(CurrentBankRoll, TargetBank, DeltaSeconds, 7.5f);
+
+	float TargetSlope = 0.0f;
+	if (!IsHorseAirborne())
+	{
+		const FVector Fwd = GetActorForwardVector();
+		const FVector P = GetActorLocation();
+		FHitResult HF, HB;
+		FCollisionQueryParams QP(SCENE_QUERY_STAT(HorseSlope), false, this);
+		const bool bF = GetWorld()->LineTraceSingleByChannel(HF, P + Fwd * 95 + FVector(0, 0, 140), P + Fwd * 95 - FVector(0, 0, 220), ECC_WorldStatic, QP);
+		const bool bB = GetWorld()->LineTraceSingleByChannel(HB, P - Fwd * 95 + FVector(0, 0, 140), P - Fwd * 95 - FVector(0, 0, 220), ECC_WorldStatic, QP);
+		if (bF && bB)
+		{
+			TargetSlope = FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan2(HF.ImpactPoint.Z - HB.ImpactPoint.Z, 190.0f)), -26.0f, 26.0f);
+		}
+	}
+	else
+	{
+		TargetSlope = FMath::Clamp(GetVelocity().Z * 0.022f, -18.0f, 22.0f);
+	}
+	CurrentSlopePitch = FMath::FInterpTo(CurrentSlopePitch, TargetSlope, DeltaSeconds, 8.0f);
+	CurrentLeanPitch = FMath::FInterpTo(CurrentLeanPitch, IsGalloping() ? 18.0f : (SpeedNorm * 10.0f), DeltaSeconds, 6.0f);
+
+	// Apply slope pitch & turn banking cleanly around actor forward regardless of BaseMeshYaw!
+	GetMesh()->SetRelativeRotation(FRotator(0.0f, BaseMeshYaw, 0.0f));
+	const FQuat BaseQ(FRotator(0.0f, BaseMeshYaw, 0.0f));
+	const FQuat TiltQ(FRotator(CurrentSlopePitch, 0.0f, CurrentBankRoll));
+	GetMesh()->SetRelativeRotation((TiltQ * BaseQ).Rotator());
+}
+
+void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
+{
+	const bool bAir = IsHorseAirborne();
+	if (bWasAirborne && !bAir)
+	{
+		AirJumpsRemaining = 1;
+		bSpringProtected = false;
+		OneShotTimer = 0.24f;
+		PlayGaitClip(AnimJumpLand, false, 1.25f);
+		if (DustVFX && GetWorld())
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DustVFX, GetActorLocation() - FVector(0, 0, 75), FRotator::ZeroRotator, FVector(1.5f));
+		}
+	}
+	bWasAirborne = bAir;
+
+	if (OneShotTimer > 0.0f)
+	{
+		OneShotTimer = FMath::Max(0.0f, OneShotTimer - DeltaSeconds);
+		return;
+	}
+
+	const float Speed = GetVelocity().Size2D();
+	if (bAir)
+	{
+		PlayGaitClip(AnimJumpAir, true, 1.0f);
+		GaitBobOffset = 0.0f;
+		return;
+	}
+
+	if (Speed < 30.0f)
+	{
+		PlayGaitClip(AnimIdle, true, 1.0f);
+		GaitBobOffset = FMath::FInterpTo(GaitBobOffset, 0.0f, DeltaSeconds, 8.0f);
+	}
+	else if (Speed < 340.0f)
+	{
+		PlayGaitClip(AnimWalk, true, FMath::Clamp(Speed / 220.0f, 0.7f, 1.3f));
+		GaitPhase += DeltaSeconds * 6.5f;
+		GaitBobOffset = FMath::Sin(GaitPhase) * 2.2f;
+	}
+	else if (Speed < 590.0f)
+	{
+		PlayGaitClip(AnimTrot, true, FMath::Clamp(Speed / 460.0f, 0.8f, 1.3f));
+		GaitPhase += DeltaSeconds * 9.5f;
+		GaitBobOffset = FMath::Sin(GaitPhase) * 3.8f;
+	}
+	else if (Speed < 850.0f)
+	{
+		PlayGaitClip(AnimCanter, true, FMath::Clamp(Speed / 700.0f, 0.85f, 1.25f));
+		GaitPhase += DeltaSeconds * 11.5f;
+		GaitBobOffset = FMath::Sin(GaitPhase) * 5.2f;
+	}
+	else
+	{
+		PlayGaitClip(AnimGallop, true, FMath::Clamp(Speed / 980.0f, 0.9f, 1.35f));
+		GaitPhase += DeltaSeconds * 14.0f;
+		GaitBobOffset = FMath::Sin(GaitPhase) * 6.4f;
+		if (DustVFX && GetWorld() && HoofTimer <= 0.05f)
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DustVFX, GetActorLocation() - FVector(0, 0, 82), FRotator::ZeroRotator, FVector(0.85f));
+		}
+	}
+
+	if (Speed > 80.0f && Rider.IsValid())
+	{
+		HoofTimer -= DeltaSeconds;
+		if (HoofTimer <= 0.0f)
+		{
+			HoofTimer = (Speed > 850.0f) ? 0.19f : (Speed > 560.0f ? 0.25f : 0.36f);
+			if (UCombatStateComponent* CS = Rider->GetCombatStateComponent(); CS && CS->FeedbackData)
+			{
+				USoundBase* SFX = CS->FeedbackData->FootstepDirtSFX ? CS->FeedbackData->FootstepDirtSFX.Get() : CS->FeedbackData->FootstepSFX.Get();
+				if (SFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SFX, GetActorLocation() - FVector(0, 0, 85),
+						FMath::Lerp(0.55f, 1.0f, GetNormalizedSpeed()), FMath::FRandRange(0.72f, 0.88f));
+				}
+			}
+		}
+	}
+}
+
+void AAshboundHorseMount::CheckGallopTrample()
+{
+	if (!IsGalloping() || !GetWorld()) { return; }
+	const FVector Pos = GetActorLocation();
+	for (TActorIterator<AAshboundBreakableProp> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsBroken() && FVector::Dist2D(It->GetActorLocation(), Pos) < 175.0f && FMath::Abs(It->GetActorLocation().Z - Pos.Z) < 160.0f)
+		{
+			It->Shatter(this, GetActorForwardVector());
+		}
+	}
+}
+
+void AAshboundHorseMount::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	MountedSlashCooldown = FMath::Max(0.0f, MountedSlashCooldown - DeltaSeconds);
+
+	// Drive unpossessed horse capsule directly from PendingMoveDir (so WASD + Shift gallop + audit inputs ALWAYS move smoothly!)
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		const float MaxSpd = bGallopHeld ? 1120.0f : 780.0f;
+		const FVector DesiredVel2D = PendingMoveDir.GetSafeNormal2D() * MaxSpd;
+		const float Rate = PendingMoveDir.IsNearlyZero() ? 7.5f : 5.5f;
+		const FVector CurVel2D(Move->Velocity.X, Move->Velocity.Y, 0.0f);
+		const FVector NewVel2D = FMath::VInterpTo(CurVel2D, DesiredVel2D, DeltaSeconds, Rate);
+		Move->Velocity.X = NewVel2D.X;
+		Move->Velocity.Y = NewVel2D.Y;
+		if (!PendingMoveDir.IsNearlyZero())
+		{
+			const FRotator DesiredYaw(0.0f, PendingMoveDir.Rotation().Yaw, 0.0f);
+			SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredYaw, DeltaSeconds, 5.2f));
+		}
+		PendingMoveDir = FVector::ZeroVector;
+	}
+
+	UpdateSlopeAndBank(DeltaSeconds);
+	UpdateGaitAndHoofsteps(DeltaSeconds);
+	CheckGallopTrample();
+
+	// Keep rider firmly facing along horse heading!
+	if (AAshboundCharacter* R = Rider.Get())
+	{
+		R->SetActorRotation(GetActorRotation());
+	}
+}

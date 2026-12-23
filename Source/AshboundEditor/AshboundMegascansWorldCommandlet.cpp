@@ -6,9 +6,11 @@
 #include "Combat/PostureComponent.h"
 #include "World/AshboundExploration.h"
 #include "World/AshboundExplorationReward.h"
+#include "World/AshboundInteractables.h"
 #include "World/AshboundWorldEncounter.h"
 #include "World/AshboundWorldScenery.h"
 #include "World/SculptorsIdol.h"
+#include "AI/AshboundCreatureBoss.h"
 #include "Animation/AnimBlueprint.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Builders/CubeBuilder.h"
@@ -68,8 +70,8 @@
 
 namespace AshboundMSWorld
 {
-	static constexpr double HalfSize = 34000.0;
-	static constexpr int32 GridRes = 200; // 3.4 m vertex spacing!
+	static constexpr double HalfSize = 44000.0;
+	static constexpr int32 GridRes = 230; // ~3.8 m vertex spacing across 880 m x 880 m valley!
 	static const FString MapPackage = TEXT("/Game/Ashbound/Maps/L_AshboundWorld");
 	static const FString TerrainPackage = TEXT("/Game/Ashbound/World/SM_AshboundTerrain");
 	static const FString GroundMatPackage = TEXT("/Game/Ashbound/World/M_AshboundWorldPBR");
@@ -88,11 +90,16 @@ namespace AshboundMSWorld
 	};
 
 	static const FSiteDef Sites[] = {
-		{ TEXT("Refuge"),     TEXT("Ash Refuge"),     FVector2D(-12000.0, -11000.0),   0.0f, 2600.0f, TEXT("refuge"),     NAME_None },
-		{ TEXT("Crossroads"), TEXT("Ruined Gate"),    FVector2D(     0.0,      0.0), 240.0f, 2400.0f, TEXT("crossroads"), NAME_None },
-		{ TEXT("Grove"),      TEXT("Hollow Grove"),   FVector2D(-13500.0,  12500.0), 520.0f, 2700.0f, TEXT("boss"),       TEXT("GroveGuardian") },
-		{ TEXT("Foundry"),    TEXT("Cinder Foundry"), FVector2D( 13500.0, -11500.0), -80.0f, 2800.0f, TEXT("boss"),       TEXT("FoundryGuardian") },
-		{ TEXT("Citadel"),    TEXT("Hollow Citadel"), FVector2D( 12500.0,  13500.0), 980.0f, 2900.0f, TEXT("boss"),       TEXT("CitadelGuardian") },
+		{ TEXT("Refuge"),     TEXT("Ash Refuge"),         FVector2D(-12000.0, -11000.0),   0.0f, 2600.0f, TEXT("refuge"),     NAME_None },
+		{ TEXT("Crossroads"), TEXT("Ruined Gate"),        FVector2D(     0.0,      0.0), 240.0f, 2400.0f, TEXT("crossroads"), NAME_None },
+		{ TEXT("Grove"),      TEXT("Hollow Grove"),       FVector2D(-13500.0,  12500.0), 520.0f, 2700.0f, TEXT("boss"),       TEXT("GroveGuardian") },
+		{ TEXT("Foundry"),    TEXT("Cinder Foundry"),     FVector2D( 13500.0, -11500.0), -80.0f, 2800.0f, TEXT("boss"),       TEXT("FoundryGuardian") },
+		{ TEXT("Citadel"),    TEXT("Hollow Citadel"),     FVector2D( 12500.0,  13500.0), 980.0f, 2900.0f, TEXT("boss"),       TEXT("CitadelGuardian") },
+		{ TEXT("AshenRidge"), TEXT("Ashen Ridge"),        FVector2D(-27500.0,  -1500.0), 680.0f, 3300.0f, TEXT("boss"),       TEXT("AshwingDrake") },
+		{ TEXT("Silkwood"),   TEXT("Silkwood Hollow"),    FVector2D(-19500.0,  23500.0), 420.0f, 2900.0f, TEXT("boss"),       TEXT("VexisBroodweaver") },
+		{ TEXT("Ironhold"),   TEXT("Ironhold Watch"),     FVector2D( 24000.0, -22000.0), 440.0f, 2800.0f, TEXT("shrine"),     NAME_None },
+		{ TEXT("Wolfhold"),   TEXT("Wolfhold Outpost"),   FVector2D( 23500.0,  12500.0), 540.0f, 3100.0f, TEXT("boss"),       TEXT("FenrirAlpha") },
+		{ TEXT("Causeway"),   TEXT("Shattered Causeway"), FVector2D(  1000.0,  25500.0), 610.0f, 2500.0f, TEXT("shrine"),     NAME_None },
 	};
 
 	static const TArray<TArray<FVector2D>>& GetRoads()
@@ -103,6 +110,11 @@ namespace AshboundMSWorld
 			{ FVector2D(0, 0), FVector2D(3500, -2600), FVector2D(6200, -6400), FVector2D(9800, -8800), FVector2D(13500, -11500) },
 			{ FVector2D(0, 0), FVector2D(2600, 3800), FVector2D(6200, 6200), FVector2D(8800, 9800), FVector2D(12500, 13500) },
 			{ FVector2D(-12000, -11000), FVector2D(-16500, -4500), FVector2D(-17800, 2500), FVector2D(-16000, 8000), FVector2D(-13500, 12500) },
+			{ FVector2D(-17800, 2500), FVector2D(-22500, 400), FVector2D(-27500, -1500) },
+			{ FVector2D(-13500, 12500), FVector2D(-16500, 18000), FVector2D(-19500, 23500) },
+			{ FVector2D(13500, -11500), FVector2D(18800, -16800), FVector2D(24000, -22000) },
+			{ FVector2D(12500, 13500), FVector2D(18000, 13200), FVector2D(23500, 12500) },
+			{ FVector2D(0, 0), FVector2D(500, 12500), FVector2D(1000, 25500) },
 		};
 		return Roads;
 	}
@@ -176,9 +188,9 @@ namespace AshboundMSWorld
 		const double RimWarp = 0.08 * Fbm(X / 9000.0 + 3.1, Y / 9000.0 - 2.4);
 		const double EdgeSq = FMath::Max(FMath::Abs(X), FMath::Abs(Y)) / HalfSize;
 		const double Basin = FMath::Max(Rad * 0.86, EdgeSq * 0.94) + RimWarp;
-		const double RimT = SmoothStep(0.58, 0.98, Basin);
+		const double RimT = SmoothStep(0.66, 0.99, Basin);
 		const double RimRidge = 0.70 + 0.42 * FMath::Abs(Fbm(X / 4800.0 + 13.7, Y / 4800.0 + 4.9));
-		H += RimT * RimT * 6200.0 * RimRidge;
+		H += RimT * RimT * 6400.0 * RimRidge;
 
 		const double CitDist = FMath::Sqrt(FMath::Square(X - 12500.0) + FMath::Square(Y - 13500.0));
 		H += 620.0 * (1.0 - SmoothStep(2600.0, 11500.0, CitDist));
@@ -600,9 +612,9 @@ namespace AshboundMSWorld
 		UCubeBuilder* Cube = NewObject<UCubeBuilder>(Nav);
 		if (Cube)
 		{
-			Cube->X = 46000.0f;
-			Cube->Y = 46000.0f;
-			Cube->Z = 6200.0f;
+			Cube->X = 86000.0f;
+			Cube->Y = 86000.0f;
+			Cube->Z = 7500.0f;
 			Nav->BrushBuilder = Cube;
 			Cube->Build(Nav->GetWorld(), Nav);
 		}
@@ -1428,15 +1440,15 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		}
 	}
 
-	// 8. OUTER CLIFFS sealing ALL 4 horizon edges (kept OUTSIDE all arenas so zero cliffs intrude on Foundry!)
-	for (int32 I = 0; I < 68; ++I)
+	// 8. OUTER CLIFFS sealing ALL 4 horizon edges (pushed out for expanded 44k valley!)
+	for (int32 I = 0; I < 84; ++I)
 	{
-		const float Ang = (I / 68.0f) * 2.0f * PI;
-		const double R = Rng.FRandRange(29500.0, 33000.0);
+		const float Ang = (I / 84.0f) * 2.0f * PI;
+		const double R = Rng.FRandRange(38500.0, 42500.0);
 		const double CX = FMath::Cos(Ang) * R;
 		const double CY = FMath::Sin(Ang) * R;
 		const TCHAR* C = Cliffs[I % UE_ARRAY_COUNT(Cliffs)];
-		const float Scale = Rng.FRandRange(4.8f, 7.6f);
+		const float Scale = Rng.FRandRange(5.2f, 8.2f);
 		S.AddOnTerrain(C, CX, CY, FMath::RadiansToDegrees(Ang) + Rng.FRandRange(70.0f, 110.0f), FVector(Scale, Scale * Rng.FRandRange(0.9f, 1.25f), Scale * Rng.FRandRange(1.0f, 1.35f)), true, true, 0, 0, Scale * 240.0, false);
 	}
 	// Extra overlapping volcanic rock skirts well OUTSIDE Cinder Foundry ring so horizon is sealed with zero cliff wall inside arena!
@@ -1448,11 +1460,11 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const float Sc = Rng.FRandRange(3.8f, 5.4f);
 		S.AddOnTerrain(Cliffs[I % UE_ARRAY_COUNT(Cliffs)], SKX, SKY, Rng.FRandRange(110.0f, 175.0f), FVector(Sc, Sc * 1.15f, Sc * 1.1f), true, true, 0, 0, Sc * 260.0, false);
 	}
-	// Mid-ground organic Nordic rock formations & mossy embankments (deeply sunk, upright — zero floating overhang!)
-	for (int32 I = 0; I < 56; ++I)
+	// Mid-ground organic Nordic rock formations & mossy embankments across 44k valley
+	for (int32 I = 0; I < 78; ++I)
 	{
-		const double CX = Rng.FRandRange(-23000.0, 23000.0);
-		const double CY = Rng.FRandRange(-23000.0, 23000.0);
+		const double CX = Rng.FRandRange(-34000.0, 34000.0);
+		const double CY = Rng.FRandRange(-34000.0, 34000.0);
 		const FVector2D P(CX, CY);
 		if (MinDistToSite(P) < 1200.0f || MinRoadDistance(P) < 1200.0) { continue; }
 		const TCHAR* Rock = Boulders[Rng.RandHelper(UE_ARRAY_COUNT(Boulders))];
@@ -1461,29 +1473,29 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	}
 
 	// 9. DENSE REAL FOREST, DEADWOOD, BOULDERS, BUSHES, FERNS & DRY GRASS (RTX 4050 culled HISMs!)
-	for (int32 I = 0; I < 1500; ++I)
+	for (int32 I = 0; I < 2000; ++I)
 	{
-		const double X = Rng.FRandRange(-25500.0, 25500.0);
-		const double Y = Rng.FRandRange(-25500.0, 25500.0);
+		const double X = Rng.FRandRange(-35500.0, 35500.0);
+		const double Y = Rng.FRandRange(-35500.0, 35500.0);
 		const FVector2D P(X, Y);
 		if (MinDistToSite(P) < 350.0f || MinRoadDistance(P) < 620.0) { continue; }
 		const float Sc = Rng.FRandRange(1.05f, 2.35f);
 		const TCHAR* Tree = DeadTrees[Rng.RandHelper(UE_ARRAY_COUNT(DeadTrees))];
 		S.AddOnTerrain(Tree, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Sc, Sc, Sc * Rng.FRandRange(0.9f, 1.25f)), true, true, 22000, 38000, 26.0);
 	}
-	for (int32 I = 0; I < 320; ++I)
+	for (int32 I = 0; I < 420; ++I)
 	{
-		const double X = Rng.FRandRange(-24500.0, 24500.0);
-		const double Y = Rng.FRandRange(-24500.0, 24500.0);
+		const double X = Rng.FRandRange(-34000.0, 34000.0);
+		const double Y = Rng.FRandRange(-34000.0, 34000.0);
 		const FVector2D P(X, Y);
 		if (MinDistToSite(P) < 750.0f || MinRoadDistance(P) < 780.0) { continue; }
 		const TCHAR* Log = Deadwood[Rng.RandHelper(UE_ARRAY_COUNT(Deadwood))];
 		S.AddOnTerrain(Log, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.95f, 1.85f)), true, true, 12000, 22000, 32.0, false);
 	}
-	for (int32 I = 0; I < 420; ++I)
+	for (int32 I = 0; I < 560; ++I)
 	{
-		const double X = Rng.FRandRange(-25000.0, 25000.0);
-		const double Y = Rng.FRandRange(-25000.0, 25000.0);
+		const double X = Rng.FRandRange(-34500.0, 34500.0);
+		const double Y = Rng.FRandRange(-34500.0, 34500.0);
 		const FVector2D P(X, Y);
 		if (MinDistToSite(P) < 600.0f || MinRoadDistance(P) < 680.0) { continue; }
 		const bool bEmb = Rng.FRand() < 0.25f;
@@ -1491,25 +1503,87 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const float RS = Rng.FRandRange(0.85f, 2.25f);
 		S.AddOnTerrain(Rock, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(RS), true, true, 16000, 30000, RS * 45.0, false);
 	}
-	for (int32 I = 0; I < 1800; ++I)
+	for (int32 I = 0; I < 2300; ++I)
 	{
-		const double X = Rng.FRandRange(-23000.0, 23000.0);
-		const double Y = Rng.FRandRange(-23000.0, 23000.0);
+		const double X = Rng.FRandRange(-33000.0, 33000.0);
+		const double Y = Rng.FRandRange(-33000.0, 33000.0);
 		const FVector2D P(X, Y);
 		if (MinDistToSite(P) < 80.0f || MinRoadDistance(P) < 380.0) { continue; }
 		const TCHAR* Bush = Bushes[Rng.RandHelper(UE_ARRAY_COUNT(Bushes))];
 		S.AddOnTerrain(Bush, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.95f, 1.95f)), false, false, 7000, 14000, 10.0, true);
 	}
-	for (int32 I = 0; I < 5200; ++I)
+	for (int32 I = 0; I < 6500; ++I)
 	{
-		const double X = Rng.FRandRange(-22000.0, 22000.0);
-		const double Y = Rng.FRandRange(-22000.0, 22000.0);
+		const double X = Rng.FRandRange(-32000.0, 32000.0);
+		const double Y = Rng.FRandRange(-32000.0, 32000.0);
 		const FVector2D P(X, Y);
 		if (MinRoadDistance(P) < 300.0) { continue; }
 		const bool bGroveSide = (X < 4000.0 && Y > -2000.0);
 		const TCHAR* Fol = (bGroveSide || Rng.FRand() < 0.42f) ? Ferns[Rng.RandHelper(UE_ARRAY_COUNT(Ferns))] : Grass[Rng.RandHelper(UE_ARRAY_COUNT(Grass))];
 		S.AddOnTerrain(Fol, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(1.1f, 2.35f)), false, false, 5200, 11000, 6.0, true);
 	}
+
+	// 9a. NEW EXPANDED STRUCTURES (Ironhold Watchtower, Wolfhold Barracks + Stable Yard, Shattered Causeway, Ashen Ridge, Silkwood Hollow!)
+	const FVector2D Ridge = Sites[5].Pos;
+	const FVector2D Silk  = Sites[6].Pos;
+	const FVector2D Iron  = Sites[7].Pos;
+	const FVector2D Wolf  = Sites[8].Pos;
+	const FVector2D Cway  = Sites[9].Pos;
+
+	const TCHAR* WatchtowerSM = TEXT("/Game/Ashbound/Props/Buildings/SM_GraniteWatchtower");
+	const TCHAR* BarracksSM   = TEXT("/Game/Ashbound/Props/Buildings/SM_WolfholdBarracks");
+	const TCHAR* BarrelSM     = TEXT("/Game/Ashbound/Props/Medieval/SM_Barrel");
+	const TCHAR* CratesSM     = TEXT("/Game/Ashbound/Props/Medieval/SM_Crates");
+	const TCHAR* SacksSM      = TEXT("/Game/Ashbound/Props/Medieval/SM_GrainSacks");
+	const TCHAR* HaySM        = TEXT("/Game/Ashbound/Props/Medieval/SM_HayBale");
+
+	// Ironhold Watch: Imposing 13m Granite Watchtower fortress + brazier + perimeter lanterns!
+	S.AddOnTerrain(WatchtowerSM, Iron.X + 420.0, Iron.Y - 380.0, 135.0f, FVector(1.42f), true, true, 0, 0, 16.0, false);
+	S.AddOnTerrain(CastleWall, Iron.X - 1100.0, Iron.Y - 950.0, 40.0f, FVector(2.0f, 1.8f, 1.9f), true, true, 0, 0, 65.0);
+	S.AddOnTerrain(CastleWall, Iron.X + 1250.0, Iron.Y + 620.0, -50.0f, FVector(2.0f, 1.8f, 1.9f), true, true, 0, 0, 65.0);
+	BuildLanternPost(S, Iron.X - 420.0, Iron.Y + 520.0, FoundryFire, 1600.0f, 1350.0f);
+	BuildLanternPost(S, Iron.X + 680.0, Iron.Y + 420.0, FoundryFire, 1600.0f, 1350.0f);
+
+	// Wolfhold Outpost: Massive 18m Wolfhold Barracks + fenced horse stable yard!
+	S.AddOnTerrain(BarracksSM, Wolf.X + 650.0, Wolf.Y + 350.0, -165.0f, FVector(1.06f), true, true, 0, 0, 14.0, false);
+	S.AddOnTerrain(WoodTrough, Wolf.X - 960.0, Wolf.Y - 480.0, 15.0f, FVector(1.35f), true, true, 0, 18000, 4.0);
+	S.AddOnTerrain(BranchFence, Wolf.X - 1220.0, Wolf.Y - 880.0, 10.0f, FVector(1.1f), true, true, 0, 18000, 8.0);
+	S.AddOnTerrain(BranchFence, Wolf.X - 1020.0, Wolf.Y - 920.0, 10.0f, FVector(1.1f), true, true, 0, 18000, 8.0);
+	BuildLanternPost(S, Wolf.X - 720.0, Wolf.Y + 260.0, WarmLantern, 1650.0f, 1350.0f);
+	BuildLanternPost(S, Wolf.X - 520.0, Wolf.Y - 680.0, WarmLantern, 1650.0f, 1350.0f);
+
+	// Ashen Ridge: Ringed volcanic dragon aerie with jagged pillars & scorched coffins (wide open flight bowl!)
+	for (int32 I = 0; I < 8; ++I)
+	{
+		const float Ang = (I / 8.0f) * 2.0f * PI;
+		if (FMath::Abs(FMath::RadiansToDegrees(Ang) - 25.0f) < 40.0f) { continue; }
+		S.AddOnTerrain((I & 1) ? ExternalCol1 : RuinWall, Ridge.X + FMath::Cos(Ang) * 2700.0, Ridge.Y + FMath::Sin(Ang) * 2700.0, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.2f, 2.0f, 2.8f), true, true, 0, 0, 38.0);
+		if (I % 2 == 0)
+		{
+			BuildLanternPost(S, Ridge.X + FMath::Cos(Ang) * 2150.0, Ridge.Y + FMath::Sin(Ang) * 2150.0, FoundryFire, 1800.0f, 1450.0f);
+		}
+	}
+	S.AddOnTerrain(StoneCoffin, Ridge.X - 1600.0, Ridge.Y + 1200.0, 28.0f, FVector(1.5f), true, true, 0, 0, 12.0);
+
+	// Silkwood Hollow: Gnarled spider-queen basin w/ fallen logs, mossy boulders & jade lanterns!
+	for (int32 I = 0; I < 9; ++I)
+	{
+		const float Ang = (I / 9.0f) * 2.0f * PI;
+		if (FMath::Abs(FMath::RadiansToDegrees(Ang) - 315.0f) < 35.0f) { continue; }
+		S.AddOnTerrain(Deadwood[I % UE_ARRAY_COUNT(Deadwood)], Silk.X + FMath::Cos(Ang) * 2250.0, Silk.Y + FMath::Sin(Ang) * 2250.0, FMath::RadiansToDegrees(Ang) + 45.0f, FVector(1.65f), true, true, 0, 26000, 28.0);
+		if (I % 3 == 0)
+		{
+			BuildLanternPost(S, Silk.X + FMath::Cos(Ang) * 1850.0, Silk.Y + FMath::Sin(Ang) * 1850.0, GroveMist, 1500.0f, 1250.0f);
+		}
+	}
+
+	// Shattered Causeway: Towering ruined bridge arches leading north!
+	S.AddOnTerrain(ArchFlat, Cway.X, Cway.Y - 950.0, 0.0f, FVector(2.2f), true, true, 0, 0, 35.0);
+	S.AddOnTerrain(ArchGothic, Cway.X, Cway.Y + 750.0, 90.0f, FVector(2.5f), true, true, 0, 0, 42.0);
+	S.AddOnTerrain(BridgeCol, Cway.X - 750.0, Cway.Y - 350.0, 0.0f, FVector(2.2f), true, true, 0, 0, 25.0);
+	S.AddOnTerrain(BridgeCol, Cway.X + 750.0, Cway.Y - 350.0, 0.0f, FVector(2.2f), true, true, 0, 0, 25.0);
+	BuildLanternPost(S, Cway.X - 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 1300.0f);
+	BuildLanternPost(S, Cway.X + 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 1300.0f);
 
 	S.Flush();
 
@@ -1613,6 +1687,9 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		if (FCString::Strcmp(Key, TEXT("Grove")) == 0)      { return TEXT("Grace_HollowGrove"); }
 		if (FCString::Strcmp(Key, TEXT("Foundry")) == 0)    { return TEXT("Grace_CinderFoundry"); }
 		if (FCString::Strcmp(Key, TEXT("Citadel")) == 0)    { return TEXT("Grace_HollowCitadel"); }
+		if (FCString::Strcmp(Key, TEXT("AshenRidge")) == 0) { return TEXT("Grace_AshenRidge"); }
+		if (FCString::Strcmp(Key, TEXT("Ironhold")) == 0)   { return TEXT("Grace_IronholdWatch"); }
+		if (FCString::Strcmp(Key, TEXT("Wolfhold")) == 0)   { return TEXT("Grace_WolfholdOutpost"); }
 		return NAME_None;
 	};
 
@@ -1621,11 +1698,120 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		SpawnLandmark(Site.DisplayName, Site.SiteType, Site.Pos.X, Site.Pos.Y, Site.GuardianId, ResolveSiteGraceId(Site.Key));
 	}
 	// Only Ash Refuge starts discovered; all other Sites of Grace play their unlock animation on first visit!
-	SpawnIdol(TEXT("Grace_AshRefuge"),      TEXT("Ash Refuge"),             true,  Ref.X + 420.0,  Ref.Y + 320.0);
-	SpawnIdol(TEXT("Grace_Crossroads"),     TEXT("Ruined Gate"),            false, Xr.X - 740.0,   Xr.Y - 740.0);
-	SpawnIdol(TEXT("Grace_HollowGrove"),    TEXT("Hollow Grove Sanctuary"), false, Gr.X + 1850.0,  Gr.Y - 1900.0);
-	SpawnIdol(TEXT("Grace_CinderFoundry"),  TEXT("Cinder Foundry Gate"),    false, Fn.X - 1950.0,  Fn.Y + 1750.0);
-	SpawnIdol(TEXT("Grace_HollowCitadel"),  TEXT("Hollow Citadel Steps"),   false, Ct.X - 1950.0,  Ct.Y - 2100.0);
+	SpawnIdol(TEXT("Grace_AshRefuge"),       TEXT("Ash Refuge"),             true,  Ref.X + 420.0,   Ref.Y + 320.0);
+	SpawnIdol(TEXT("Grace_Crossroads"),      TEXT("Ruined Gate"),            false, Xr.X - 740.0,    Xr.Y - 740.0);
+	SpawnIdol(TEXT("Grace_HollowGrove"),     TEXT("Hollow Grove Sanctuary"), false, Gr.X + 1850.0,   Gr.Y - 1900.0);
+	SpawnIdol(TEXT("Grace_CinderFoundry"),   TEXT("Cinder Foundry Gate"),    false, Fn.X - 1950.0,   Fn.Y + 1750.0);
+	SpawnIdol(TEXT("Grace_HollowCitadel"),   TEXT("Hollow Citadel Steps"),   false, Ct.X - 1950.0,   Ct.Y - 2100.0);
+	SpawnIdol(TEXT("Grace_AshenRidge"),      TEXT("Ashen Ridge Approach"),   false, Ridge.X + 2700,  Ridge.Y + 750);
+	SpawnIdol(TEXT("Grace_IronholdWatch"),   TEXT("Ironhold Watch Gate"),    false, Iron.X - 1300,   Iron.Y + 1150);
+	SpawnIdol(TEXT("Grace_WolfholdOutpost"), TEXT("Wolfhold Courtyard"),     false, Wolf.X - 1650,   Wolf.Y - 450);
+
+	// 11a. INTERACTIVE WORLD GAMEPLAY (3 Sanctuary Bells, 6 Signal Braziers, 4 Spirit Springs, 5 Lore Stones, ~36 Breakables!)
+	auto SpawnBell = [&](FName Id, const TCHAR* Name, double X, double Y, float Yaw = 0.0f)
+	{
+		AAshboundInteractiveBell* B = World->SpawnActor<AAshboundInteractiveBell>(FVector(X, Y, SampleHeight(X, Y)), FRotator(0.0f, Yaw, 0.0f));
+		if (B) { B->BellId = Id; B->BellDisplayName = FText::FromString(Name); B->SetActorLabel(Id.ToString()); }
+	};
+	SpawnBell(TEXT("Bell_Grove"),    TEXT("HOLLOW GROVE BELL"),      Gr.X - 1760.0,   Gr.Y + 1720.0,  45.0f);
+	SpawnBell(TEXT("Bell_Citadel"),  TEXT("CITADEL VESPERS BELL"),   Ct.X + 1580.0,   Ct.Y + 1680.0, -135.0f);
+	SpawnBell(TEXT("Bell_Causeway"), TEXT("CAUSEWAY SANCTUARY BELL"), Cway.X,         Cway.Y + 120.0,   0.0f);
+
+	auto SpawnBrazier = [&](FName Id, const TCHAR* Name, double X, double Y)
+	{
+		AAshboundSignalBrazier* Br = World->SpawnActor<AAshboundSignalBrazier>(FVector(X, Y, SampleHeight(X, Y)), FRotator::ZeroRotator);
+		if (Br) { Br->BrazierId = Id; Br->BrazierDisplayName = FText::FromString(Name); Br->SetActorLabel(Id.ToString()); }
+	};
+	SpawnBrazier(TEXT("Brazier_Crossroads"), TEXT("RUINED GATE BEACON"),   Xr.X + 980.0,    Xr.Y + 980.0);
+	SpawnBrazier(TEXT("Brazier_AshenRidge"), TEXT("ASHEN RIDGE BEACON"),   Ridge.X + 1950,  Ridge.Y - 450);
+	SpawnBrazier(TEXT("Brazier_Silkwood"),   TEXT("SILKWOOD BEACON"),      Silk.X + 1550,   Silk.Y - 1400);
+	SpawnBrazier(TEXT("Brazier_Ironhold"),   TEXT("IRONHOLD BEACON"),      Iron.X - 650,    Iron.Y + 420);
+	SpawnBrazier(TEXT("Brazier_Wolfhold"),   TEXT("WOLFHOLD BEACON"),      Wolf.X - 950,    Wolf.Y + 520);
+	SpawnBrazier(TEXT("Brazier_Causeway"),   TEXT("CAUSEWAY BEACON"),      Cway.X + 560,    Cway.Y - 480);
+
+	auto SpawnSpring = [&](const TCHAR* Label, double X, double Y)
+	{
+		AAshboundSpiritSpring* Sp = World->SpawnActor<AAshboundSpiritSpring>(FVector(X, Y, SampleHeight(X, Y)), FRotator::ZeroRotator);
+		if (Sp) { Sp->SetActorLabel(Label); }
+	};
+	SpawnSpring(TEXT("Spring_AshenRidge"), -21800.0,  -400.0);
+	SpawnSpring(TEXT("Spring_Silkwood"),   -15900.0, 17800.0);
+	SpawnSpring(TEXT("Spring_Ironhold"),    18200.0, -16200.0);
+	SpawnSpring(TEXT("Spring_Wolfhold"),    17600.0, 13000.0);
+
+	auto SpawnLore = [&](FName Id, const TCHAR* Title, const TCHAR* Body, double X, double Y, float Yaw = 0.0f)
+	{
+		AAshboundLoreStone* L = World->SpawnActor<AAshboundLoreStone>(FVector(X, Y, SampleHeight(X, Y)), FRotator(0.0f, Yaw, 0.0f));
+		if (L) { L->LoreId = Id; L->Title = FText::FromString(Title); L->LoreBody = FText::FromString(Body); L->SetActorLabel(Id.ToString()); }
+	};
+	SpawnLore(TEXT("Lore_Refuge"),     TEXT("CHARTER OF ASH REFUGE"),     TEXT("Press [H] to summon your armored warhorse. [Space] mid-air double-jumps; glowing wind columns launch skyward."), Ref.X - 380.0, Ref.Y + 620.0, 35.0f);
+	SpawnLore(TEXT("Lore_Crossroads"), TEXT("THE FOUR ROADS"),            TEXT("West burns beneath Ashwing's shadow; northwest nests the Broodweaver; east guards Ironhold and the wolves of Wolfhold."), Xr.X - 960.0, Xr.Y + 460.0, -40.0f);
+	SpawnLore(TEXT("Lore_AshenRidge"), TEXT("FALL OF THE CINDER AERIE"),  TEXT("When the sun bled into ember, Ashwing claimed the western ridge and drove the watchmen down into ruin."), Ridge.X + 2350, Ridge.Y + 1150, 160.0f);
+	SpawnLore(TEXT("Lore_Silkwood"),   TEXT("WHISPERING COCOONS"),        TEXT("None return from Silkwood after dusk. Vexis spins iron-thick silk across the ancient stones."), Silk.X + 1950, Silk.Y - 1020, 120.0f);
+	SpawnLore(TEXT("Lore_Wolfhold"),   TEXT("OATH OF THE PACK"),          TEXT("Wolfhold held the eastern pass for a century before Fenrir and his pale pack tore through the timber gate."), Wolf.X - 1350, Wolf.Y - 220, 15.0f);
+
+	// Breakable wooden crates, barrels, sacks & hay bales (shatter on sword hit OR horse gallop!)
+	const TCHAR* BreakPaths[] = { BarrelSM, CratesSM, SacksSM, HaySM };
+	const float BreakScales[] = { 0.80f, 0.72f, 0.88f, 0.78f };
+	struct FBreakCluster { double X; double Y; int32 Count; };
+	const FBreakCluster BreakClusters[] = {
+		{ Ref.X + 940.0,   Ref.Y - 220.0,   5 },
+		{ -6200.0,         -5580.0,         4 },
+		{ Iron.X - 340.0,  Iron.Y - 260.0,  7 },
+		{ Wolf.X - 880.0,  Wolf.Y - 380.0,  9 },
+		{ Cway.X - 380.0,  Cway.Y - 260.0,  5 },
+		{ -3180.0,         -8350.0,         4 },
+		{ 9220.0,          -8380.0,         4 },
+	};
+	int32 BreakIdx = 0;
+	for (const FBreakCluster& Cl : BreakClusters)
+	{
+		for (int32 K = 0; K < Cl.Count; ++K)
+		{
+			const int32 Kind = (BreakIdx + K) % 4;
+			const double BX = Cl.X + FMath::Cos(K * 2.15) * (130.0 + K * 36.0);
+			const double BY = Cl.Y + FMath::Sin(K * 2.15) * (130.0 + K * 36.0);
+			AAshboundBreakableProp* BP = World->SpawnActor<AAshboundBreakableProp>(FVector(BX, BY, SampleHeight(BX, BY)), FRotator(0.0f, K * 53.0f, 0.0f));
+			if (BP && BP->PropMesh)
+			{
+				if (UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, BreakPaths[Kind]))
+				{
+					BP->PropMesh->SetStaticMesh(M);
+					BP->PropMesh->SetRelativeScale3D(FVector(BreakScales[Kind]));
+				}
+				BP->AshDrop = 20 + (Kind * 5);
+				BP->SetActorLabel(*FString::Printf(TEXT("Breakable_%02d"), BreakIdx++));
+			}
+		}
+	}
+
+	// 11d. NEW REAL SKELETAL CREATURE BOSSES & PACKS (Ashwing Drake, Vexis Broodweaver, Spider minions, Fenrir Alpha, Dire Wolves!)
+	auto SpawnCreature = [&](EAshboundCreatureKind Kind, FName GId, const TCHAR* Name, bool bBoss, int32 Ash, double X, double Y, float Yaw = -135.0f)
+	{
+		AAshboundCreatureBoss* C = World->SpawnActor<AAshboundCreatureBoss>(FVector(X, Y, SampleHeight(X, Y) + 125.0f), FRotator(0.0f, Yaw, 0.0f));
+		if (C)
+		{
+			C->CreatureKind = Kind;
+			C->GuardianId = GId;
+			C->DisplayName = FText::FromString(Name);
+			C->bIsBoss = bBoss;
+			C->AshReward = Ash;
+			C->SetActorLabel(Name);
+		}
+	};
+	// Boss #7: 12 m Wingspan Wyvern Dragon Boss!
+	SpawnCreature(EAshboundCreatureKind::AshwingDrake,     TEXT("AshwingDrake"),     TEXT("ASHWING, THE CINDER DRAKE"), true,  2200, Ridge.X, Ridge.Y, 20.0f);
+	// Boss #8: 7.9 m Spider Queen + 4 Spider minions!
+	SpawnCreature(EAshboundCreatureKind::GiantSpiderQueen, TEXT("VexisBroodweaver"), TEXT("VEXIS, BROODWEAVER"),        true,  1400, Silk.X,  Silk.Y, -45.0f);
+	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Silkwood Spider"),           false,   85, Silk.X + 750,  Silk.Y - 450, -30.0f);
+	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Silkwood Spider"),           false,   85, Silk.X - 650,  Silk.Y + 550,  60.0f);
+	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Causeway Spider"),           false,   85, Cway.X - 420,  Cway.Y - 380, -90.0f);
+	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Causeway Spider"),           false,   85, Cway.X + 460,  Cway.Y + 340, -120.0f);
+	// Mini-boss: Fenrir Ashen Alpha + 3 Dire Wolves patrolling Wolfhold Outpost!
+	SpawnCreature(EAshboundCreatureKind::DireWolfAlpha,    TEXT("FenrirAlpha"),      TEXT("FENRIR, ASHEN ALPHA"),       true,   680, Wolf.X - 580,  Wolf.Y + 120, -170.0f);
+	SpawnCreature(EAshboundCreatureKind::DireWolf,         NAME_None,                TEXT("Ash Dire Wolf"),             false,   95, Wolf.X - 960,  Wolf.Y + 620, -160.0f);
+	SpawnCreature(EAshboundCreatureKind::DireWolf,         NAME_None,                TEXT("Ash Dire Wolf"),             false,   95, Wolf.X - 1180, Wolf.Y - 380, -150.0f);
+	SpawnCreature(EAshboundCreatureKind::DireWolf,         NAME_None,                TEXT("Ash Dire Wolf"),             false,   95, 18200.0,       13100.0,      -175.0f);
 
 	// 3 Wayside Fast-Travel Shrines
 	SpawnIdol(TEXT("Grace_PilgrimsCrossing"), TEXT("Pilgrim's Crossing"), false, -6400.0, -5600.0);
@@ -1877,12 +2063,12 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
 	}
 	ANavMeshBoundsVolume* NavBoundsActor = World->SpawnActor<ANavMeshBoundsVolume>(FVector(-1000.0, 1000.0, 600.0), FRotator::ZeroRotator);
-	if (NavBoundsActor)
+	if (NavBoundsActor && NavBoundsActor->GetBrushComponent())
 	{
 		NavBoundsActor->SetActorLabel(TEXT("AshboundValleyNavBounds"));
 		SetValleyNavBrush(NavBoundsActor);
 		NavBoundsActor->GetBrushComponent()->SetMobility(EComponentMobility::Movable);
-		NavBoundsActor->SetActorLocation(FVector(-1000.0, 1000.0, 600.0));
+		NavBoundsActor->SetActorLocation(FVector(0.0, 0.0, 600.0));
 		NavBoundsActor->GetBrushComponent()->SetMobility(EComponentMobility::Static);
 		NavBoundsActor->GetBrushComponent()->UpdateBounds();
 	}
@@ -1959,7 +2145,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		It->MarkPackageDirty();
 		const int32 Tiles = It->GetNavMeshTilesCount();
 		TotalNavTiles += Tiles;
-		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Static NavMesh built: %s -> %d tiles (bForceRebuildOnLoad=false)"), *It->GetName(), Tiles);
+		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Dynamic NavMesh configured: %s -> %d tiles (bForceRebuildOnLoad=true)"), *It->GetName(), Tiles);
 	}
 	if (TotalNavActors == 0)
 	{
@@ -1970,11 +2156,11 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Dynamic RecastNavMesh configured: Actors=%d InitialTiles=%d (rebuilds cleanly on load)"), TotalNavActors, TotalNavTiles);
 	}
 
-	// Safety edge walls preventing leaving the cliff rim
-	AddAshboundFloorSupport(World, FVector(-33000, 0, 6000), FVector(500, 34000, 12000));
-	AddAshboundFloorSupport(World, FVector( 33000, 0, 6000), FVector(500, 34000, 12000));
-	AddAshboundFloorSupport(World, FVector(0, -33000, 6000), FVector(34000, 500, 12000));
-	AddAshboundFloorSupport(World, FVector(0,  33000, 6000), FVector(34000, 500, 12000));
+	// Safety edge walls preventing leaving the expanded 44k cliff rim
+	AddAshboundFloorSupport(World, FVector(-43000, 0, 6000), FVector(500, 44000, 12000));
+	AddAshboundFloorSupport(World, FVector( 43000, 0, 6000), FVector(500, 44000, 12000));
+	AddAshboundFloorSupport(World, FVector(0, -43000, 6000), FVector(44000, 500, 12000));
+	AddAshboundFloorSupport(World, FVector(0,  43000, 6000), FVector(44000, 500, 12000));
 
 	World->GetWorldSettings()->DefaultGameMode = GameMode->GeneratedClass;
 	FAssetRegistryModule::AssetCreated(World);

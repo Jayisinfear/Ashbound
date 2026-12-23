@@ -19,6 +19,7 @@ class UMotionWarpingComponent;
 class UProstheticComponent;
 class UGrappleComponent;
 class UStaticMeshComponent;
+class AAshboundHorseMount;
 struct FInputActionValue;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogTemplateCharacter, Log, All);
@@ -238,6 +239,19 @@ public:
 	/** Refreshes the safe exploration fallback transform after fast travel or teleport. */
 	void ResetExplorationSafeTransform();
 
+	/** Summons/mounts or dismounts/dismisses the Torrent-style armored Warhorse ([H]). */
+	UFUNCTION(BlueprintCallable, Category = "Mount")
+	void ToggleHorseMount();
+
+	UFUNCTION(BlueprintPure, Category = "Mount")
+	bool IsMounted() const { return ActiveMount.IsValid(); }
+
+	UFUNCTION(BlueprintPure, Category = "Mount")
+	AAshboundHorseMount* GetActiveMount() const { return ActiveMount.Get(); }
+
+	UFUNCTION(BlueprintCallable, Category = "Mount")
+	void TriggerHorseRear();
+
 	FORCEINLINE UStaticMeshComponent* GetBattleAxeMeshComponent() const { return BattleAxeMeshComp; }
 
 	FORCEINLINE USpringArmComponent* GetCameraBoom() const { return CameraBoom; }
@@ -289,6 +303,7 @@ private:
 	bool bGuardInputHeld = false;
 	bool bChargingHeavy = false;
 	bool bInventoryOpen = false;
+	TWeakObjectPtr<AAshboundHorseMount> ActiveMount;
 	EPlayerArmorType EquippedArmor = EPlayerArmorType::KnightPlate;
 	float BaseMaxHealth = 120.0f;
 	float BaseMaxStamina = 100.0f;

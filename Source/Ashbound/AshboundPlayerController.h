@@ -99,6 +99,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Save|Progress")
 	bool HasPlayedGuardianIntro(FName GuardianId) const;
 
+	UFUNCTION(BlueprintPure, Category = "Save|World")
+	bool HasRungBell(FName BellId) const { return RungBellsSaved.Contains(BellId); }
+	void MarkBellRung(FName BellId);
+
+	UFUNCTION(BlueprintPure, Category = "Save|World")
+	bool HasLitBrazier(FName BrazierId) const { return LitBraziersSaved.Contains(BrazierId); }
+	void MarkBrazierLit(FName BrazierId);
+
+	void HandleToggleMountKey();
+	void HandleHorseRearKey();
+
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	void PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent = true);
 
@@ -247,6 +258,8 @@ protected:
 	TSet<FName> ClaimedExplorationRewardsSaved;
 	TSet<FName> DiscoveredGracesSaved;
 	TSet<FName> PlayedGuardianIntrosSaved;
+	TSet<FName> RungBellsSaved;
+	TSet<FName> LitBraziersSaved;
 	int32 BonusMaxGourdsSaved = 0;
 	int32 BonusMaxEmblemsSaved = 0;
 	bool bFastTravelInProgress = false;
@@ -273,7 +286,13 @@ protected:
 	TWeakObjectPtr<class ACameraActor> ReviewArtCamera;
 	void TickRouteReview(float DeltaSeconds);
 	void TickFullAudit(float DeltaSeconds);
+	void TickNewFeatureAudit(float DeltaSeconds);
 	bool bFullAudit = false;
+	bool bNewFeatureAudit = false;
+	int32 NewAuditStage = 0;
+	int32 NewAuditShotStage = -1;
+	int32 NewAuditActionStage = -1;
+	double NewAuditStageStart = 0.0;
 	int32 FullAuditStage = 0;
 	int32 FullAuditShotStage = -1;
 	int32 FullAuditActionStage = -1;

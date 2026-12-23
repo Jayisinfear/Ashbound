@@ -87,6 +87,74 @@ void UAshboundAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	UpdateFacialAnimation(DeltaSeconds);
 }
 
+void UAshboundAnimInstance::SetMountedPoseState(bool bMounted, float SpeedNorm, float BankRollDeg, float LeanPitchDeg, float BobZ, bool bSuppressRightArm)
+{
+	bIsMounted = bMounted;
+	if (!bMounted)
+	{
+		RiderPelvisOffset = FVector::ZeroVector;
+		RiderThighLRot = RiderThighRRot = FRotator::ZeroRotator;
+		RiderCalfLRot = RiderCalfRRot = FRotator::ZeroRotator;
+		RiderFootLRot = RiderFootRRot = FRotator::ZeroRotator;
+		RiderSpineRot = FRotator::ZeroRotator;
+		RiderUpperArmLRot = RiderLowerArmLRot = FRotator::ZeroRotator;
+		RiderUpperArmRRot = RiderLowerArmRRot = FRotator::ZeroRotator;
+		return;
+	}
+
+	// Greystone Component Space axes (from our exact skeleton dump):
+	//   +X = Character LEFT   (-X = Character RIGHT)
+	//   +Y = Character FORWARD
+	//   +Z = Character UP
+	// Note: In UE FQuat(Axis, Rad), left-handed rotation around +X tilts +Z -> -Y and -Z -> +Y (i.e. +theta swings leg FORWARD and leans torso BACK!).
+	//       Verify visually from FRONT/SIDE/BACK screenshots and adjust signs/angles if needed!
+	const FVector AxisX(1.0f, 0.0f, 0.0f);
+	const FVector AxisY(0.0f, 1.0f, 0.0f);
+	const FVector AxisZ(0.0f, 0.0f, 1.0f);
+	const auto QDeg = [](const FVector& A, float Deg) { return FQuat(A, FMath::DegreesToRadians(Deg)); };
+
+	// Seat pelvis firmly down into leather war saddle + gentle gait bounce
+	RiderPelvisOffset = FVector(0.0f, -1.0f, -13.5f + FMath::Clamp(BobZ, -8.0f, 8.0f));
+
+	// Spread thighs wide around horse barrel (abduct around +Y) & swing thighs FORWARD (+X rot)
+	const FQuat ThighLQ = QDeg(AxisZ,  16.0f) * QDeg(AxisY, -38.0f) * QDeg(AxisX, 64.0f);
+	const FQuat ThighRQ = QDeg(AxisZ, -16.0f) * QDeg(AxisY,  38.0f) * QDeg(AxisX, 64.0f);
+	RiderThighLRot = ThighLQ.Rotator();
+	RiderThighRRot = ThighRQ.Rotator();
+
+	// Bend knees sharply downward & slot boots right inside stirrup irons!
+	const FQuat CalfLQ = QDeg(AxisY,  10.0f) * QDeg(AxisX, -64.0f);
+	const FQuat CalfRQ = QDeg(AxisY, -10.0f) * QDeg(AxisX, -64.0f);
+	RiderCalfLRot = CalfLQ.Rotator();
+	RiderCalfRRot = CalfRQ.Rotator();
+
+	// Keep boots level inside stirrups (slight heel-down equestrian posture)
+	RiderFootLRot = QDeg(AxisX, 18.0f).Rotator();
+	RiderFootRRot = QDeg(AxisX, 18.0f).Rotator();
+
+	// Forward athletic lean during gallop + subtle banking into turns!
+	const float Lean = FMath::Clamp(10.0f + LeanPitchDeg, 0.0f, 32.0f);
+	const float Bank = FMath::Clamp(BankRollDeg * 0.45f, -10.0f, 10.0f);
+	RiderSpineRot = (QDeg(AxisY, Bank) * QDeg(AxisX, -Lean)).Rotator();
+
+	// Left hand forward holding leather reins!
+	RiderUpperArmLRot = (QDeg(AxisY, -18.0f) * QDeg(AxisX, 42.0f)).Rotator();
+	RiderLowerArmLRot = (QDeg(AxisX, 34.0f)).Rotator();
+
+	// Right arm poised gripping weapon (releases cleanly when playing LMB/RMB slash montage!)
+	if (bSuppressRightArm)
+	{
+		RiderUpperArmRRot = FRotator::ZeroRotator;
+		RiderLowerArmRRot = FRotator::ZeroRotator;
+	}
+	else
+	{
+		RiderUpperArmRRot = (QDeg(AxisY, 24.0f) * QDeg(AxisX, 10.0f)).Rotator();
+		RiderLowerArmRRot = (QDeg(AxisX, 16.0f)).Rotator();
+	}
+	(void)SpeedNorm;
+}
+
 void UAshboundAnimInstance::PlayDialogueLipSync(const TArray<float>& AmpCurve, const TArray<float>& BrightCurve, float SampleFPS, float DurationSec, FRotator BaseHeadLook)
 {
 	LipAmpCurve = AmpCurve;
@@ -538,7 +606,7 @@ void UAshboundAnimInstance::UpdateFootIKGameThread(float DeltaSeconds)
 	const bool bMontageNow = IsAnyMontagePlaying();
 	const float Speed2DNow = CachedCharacter->GetVelocity().Size2D();
 	const float InterpSpd = FMath::IsFinite(DeltaSeconds) ? FMath::Clamp(DeltaSeconds, 0.0f, 0.1f) : 0.0f;
-	const bool bCanTraceFootIK = SkelMesh && World && !bAirNow && !bDeadNow && !bRolling && !bAttacking && !bMontageNow && !bIsBossOwner
+	const bool bCanTraceFootIK = !bIsMounted && SkelMesh && World && !bAirNow && !bDeadNow && !bRolling && !bAttacking && !bMontageNow && !bIsBossOwner
 		&& FMath::IsFinite(Speed2DNow) && Speed2DNow < 30.0f
 		&& SkelMesh->DoesSocketExist(TEXT("foot_l")) && SkelMesh->DoesSocketExist(TEXT("foot_r"));
 

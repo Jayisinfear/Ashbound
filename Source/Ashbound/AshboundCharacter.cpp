@@ -27,6 +27,9 @@
 #include "World/SculptorsIdol.h"
 #include "AI/AshboundEnemy.h"
 #include "AI/AshboundBossCharacter.h"
+#include "AI/AshboundCreatureBoss.h"
+#include "Mount/AshboundHorseMount.h"
+#include "World/AshboundInteractables.h"
 #include "AshboundPlayerController.h"
 #include "NiagaraFunctionLibrary.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
@@ -216,6 +219,11 @@ void AAshboundCharacter::BeginPlay()
 
 void AAshboundCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->DismountRider(true);
+		ActiveMount.Reset();
+	}
 	RestoreDeathblowTimeDilation();
 	Super::EndPlay(EndPlayReason);
 }
@@ -504,7 +512,7 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 	}
 	UpdateDeathblowCutsceneCamera(RealDelta);
 	// Crisp procedural footstep SFX synchronized with ground velocity (zero montage edits required!)
-	if (!bIsDead && !bInventoryOpen && IsLocallyControlled() && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData &&
+	if (!ActiveMount.IsValid() && !bIsDead && !bInventoryOpen && IsLocallyControlled() && GetWorld() && CombatStateComp && CombatStateComp->FeedbackData &&
 		(CombatStateComp->FeedbackData->FootstepSFX || CombatStateComp->FeedbackData->FootstepStoneSFX ||
 		 CombatStateComp->FeedbackData->FootstepDirtSFX || CombatStateComp->FeedbackData->FootstepWoodSFX ||
 		 CombatStateComp->FeedbackData->FootstepFoliageSFX))
@@ -561,41 +569,67 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 			}
 		}
 	}
-	// Thread-safe FootIK + upper-body breath update executed strictly on game thread!
+	// Thread-safe FootIK + upper-body breath + Torrent rider seating pose update executed strictly on game thread!
 	if (GetMesh())
 	{
 		if (UAshboundAnimInstance* AnimInst = Cast<UAshboundAnimInstance>(GetMesh()->GetAnimInstance()))
 		{
+			if (AAshboundHorseMount* Horse = ActiveMount.Get())
+			{
+				const bool bAttackingNow = CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Attacking);
+				AnimInst->SetMountedPoseState(true, Horse->GetNormalizedSpeed(), Horse->GetRiderBankRoll(), Horse->GetRiderLeanPitch(), Horse->GetRiderGaitBob(), bAttackingNow);
+			}
+			else
+			{
+				AnimInst->SetMountedPoseState(false, 0.0f, 0.0f, 0.0f, 0.0f, false);
+			}
 			AnimInst->UpdateFootIKGameThread(DeltaSeconds);
 		}
 	}
 	// Smooth boss fog-wall stride
-	if (FogGateWalkRemaining > 0.0f)
+	if (FogGateWalkRemaining > 0.0f && !ActiveMount.IsValid())
 	{
 		FogGateWalkRemaining = FMath::Max(0.0f, FogGateWalkRemaining - DeltaSeconds);
 		AddMovementInput(GetActorForwardVector().GetSafeNormal2D(), 0.72f);
 	}
 	if (!bDeathblowCameraActive)
 	{
-		UpdateLockOnCamera(DeltaSeconds);
-		UpdateMovementOrientation(DeltaSeconds);
-		EnforceMeleeCapsuleSeparation(DeltaSeconds);
-		if (CameraBoom)
+		if (AAshboundHorseMount* Horse = ActiveMount.Get())
 		{
-			const bool bLockedBoss = LockedTarget.IsValid() && Cast<AAshboundBossCharacter>(LockedTarget.Get()) != nullptr;
-			const bool bHeavyWindup = bChargingHeavy || (CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Attacking) && GetEquippedWeapon() != EPlayerWeaponType::Sword);
-			const float TargetArm = (bLockedBoss ? 595.0f : (LockedTarget.IsValid() ? 515.0f : 460.0f)) + (bHeavyWindup ? 32.0f : 0.0f);
-			const FVector TargetOffset = bLockedBoss
-				? FVector(0.0f, 102.0f, 134.0f)
-				: (LockedTarget.IsValid() ? FVector(0.0f, 90.0f, 114.0f) : FVector(0.0f, 68.0f, 90.0f));
-			CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 7.5f);
-			CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 7.5f);
+			if (CameraBoom)
+			{
+				const bool bGallop = Horse->IsGalloping();
+				CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, bGallop ? 645.0f : 565.0f, DeltaSeconds, 6.0f);
+				CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, FVector(0.0f, 62.0f, 92.0f), DeltaSeconds, 6.0f);
+			}
+			if (FollowCamera)
+			{
+				const float TargetFOV = Horse->IsGalloping() ? 100.0f : 92.0f;
+				FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 7.0f));
+			}
 		}
-		if (FollowCamera)
+		else
 		{
-			ImpactFOVPunch = FMath::FInterpTo(ImpactFOVPunch, 0.0f, DeltaSeconds, 11.0f);
-			const float TargetFOV = (LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f)) + ImpactFOVPunch;
-			FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 10.0f));
+			UpdateLockOnCamera(DeltaSeconds);
+			UpdateMovementOrientation(DeltaSeconds);
+			EnforceMeleeCapsuleSeparation(DeltaSeconds);
+			if (CameraBoom)
+			{
+				const bool bLockedBoss = LockedTarget.IsValid() && Cast<AAshboundBossCharacter>(LockedTarget.Get()) != nullptr;
+				const bool bHeavyWindup = bChargingHeavy || (CombatStateComp && CombatStateComp->HasTag(AshboundTags::Action_Attacking) && GetEquippedWeapon() != EPlayerWeaponType::Sword);
+				const float TargetArm = (bLockedBoss ? 595.0f : (LockedTarget.IsValid() ? 515.0f : 460.0f)) + (bHeavyWindup ? 32.0f : 0.0f);
+				const FVector TargetOffset = bLockedBoss
+					? FVector(0.0f, 102.0f, 134.0f)
+					: (LockedTarget.IsValid() ? FVector(0.0f, 90.0f, 114.0f) : FVector(0.0f, 68.0f, 90.0f));
+				CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetArm, DeltaSeconds, 7.5f);
+				CameraBoom->SocketOffset = FMath::VInterpTo(CameraBoom->SocketOffset, TargetOffset, DeltaSeconds, 7.5f);
+			}
+			if (FollowCamera)
+			{
+				ImpactFOVPunch = FMath::FInterpTo(ImpactFOVPunch, 0.0f, DeltaSeconds, 11.0f);
+				const float TargetFOV = (LockedTarget.IsValid() ? 86.0f : (bIsSprinting ? 95.0f : 90.0f)) + ImpactFOVPunch;
+				FollowCamera->SetFieldOfView(FMath::FInterpTo(FollowCamera->FieldOfView, TargetFOV, DeltaSeconds, 10.0f));
+			}
 		}
 	}
 }
@@ -702,6 +736,11 @@ void AAshboundCharacter::Move(const FInputActionValue& Value)
 void AAshboundCharacter::ClearMoveInput()
 {
 	LastMoveInput = FVector2D::ZeroVector;
+	if (AAshboundHorseMount* Horse = ActiveMount.Get())
+	{
+		const FRotator CtrlRot = GetController() ? GetController()->GetControlRotation() : GetActorRotation();
+		Horse->FeedMoveInput(0.0f, 0.0f, CtrlRot);
+	}
 }
 
 void AAshboundCharacter::Look(const FInputActionValue& Value)
@@ -1007,6 +1046,45 @@ void AAshboundCharacter::ResetExplorationSafeTransform()
 	ExplorationGroundCheckTimer = 0.25f;
 }
 
+void AAshboundCharacter::ToggleHorseMount()
+{
+	if (!GetWorld() || bInventoryOpen || bDeathblowCameraActive) { return; }
+	if (CombatStateComp && (CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken)))
+	{
+		return;
+	}
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->DismountRider(true);
+		ActiveMount.Reset();
+		return;
+	}
+	// Spawn armored warhorse cleanly beneath player's facing vector!
+	FVector SpawnLoc = GetActorLocation();
+	FHitResult Hit;
+	FCollisionQueryParams QP(SCENE_QUERY_STAT(HorseSpawn), false, this);
+	if (GetWorld()->LineTraceSingleByChannel(Hit, SpawnLoc + FVector(0, 0, 140), SpawnLoc - FVector(0, 0, 260), ECC_WorldStatic, QP))
+	{
+		SpawnLoc.Z = Hit.ImpactPoint.Z + 98.0f;
+	}
+	FActorSpawnParameters SP;
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AAshboundHorseMount* Horse = GetWorld()->SpawnActor<AAshboundHorseMount>(SpawnLoc, FRotator(0.0f, GetActorRotation().Yaw, 0.0f), SP);
+	if (Horse)
+	{
+		ActiveMount = Horse;
+		Horse->MountRider(this);
+	}
+}
+
+void AAshboundCharacter::TriggerHorseRear()
+{
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->TriggerRearFlourish();
+	}
+}
+
 void AAshboundCharacter::DoMove(float Right, float Forward)
 {
 	if (!GetController() || !CombatStateComp)
@@ -1015,6 +1093,12 @@ void AAshboundCharacter::DoMove(float Right, float Forward)
 	}
 	if (bInventoryOpen || bDeathblowCameraActive || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
+		return;
+	}
+
+	if (AAshboundHorseMount* Horse = ActiveMount.Get())
+	{
+		Horse->FeedMoveInput(Right, Forward, GetController()->GetControlRotation());
 		return;
 	}
 
@@ -1046,6 +1130,18 @@ void AAshboundCharacter::DoJumpStart()
 	{
 		return;
 	}
+	if (AAshboundHorseMount* Horse = ActiveMount.Get())
+	{
+		Horse->TriggerMountJump();
+		return;
+	}
+	if (GetWorld())
+	{
+		for (TActorIterator<AAshboundSpiritSpring> It(GetWorld()); It; ++It)
+		{
+			if (It->TryLaunchActor(this)) { return; }
+		}
+	}
 	Jump();
 }
 
@@ -1062,6 +1158,11 @@ void AAshboundCharacter::OnSprintStart()
 		return;
 	}
 	bIsSprinting = true;
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->SetGallopHeld(true);
+		return;
+	}
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
 		MoveComp->MaxWalkSpeed = SprintSpeed;
@@ -1075,6 +1176,10 @@ void AAshboundCharacter::OnSprintStart()
 void AAshboundCharacter::OnSprintEnd()
 {
 	bIsSprinting = false;
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->SetGallopHeld(false);
+	}
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
 		MoveComp->MaxWalkSpeed = WalkSpeed;
@@ -1089,6 +1194,11 @@ void AAshboundCharacter::OnAttackPressed()
 {
 	if (bInventoryOpen || !CombatStateComp || CombatStateComp->HasTag(AshboundTags::Status_Dead) || CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
+		return;
+	}
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->TriggerMountedSlash(true);
 		return;
 	}
 
@@ -1169,6 +1279,11 @@ void AAshboundCharacter::OnChargedAttackPressed()
 	{
 		return;
 	}
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->TriggerMountedSlash(true);
+		return;
+	}
 	if (CombatStateComp->TryStartChargedThrust())
 	{
 		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Attack); }
@@ -1179,6 +1294,11 @@ void AAshboundCharacter::OnGuardPressed()
 {
 	if (bInventoryOpen || !CombatStateComp)
 	{
+		return;
+	}
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->TriggerMountedSlash(false);
 		return;
 	}
 	if (!CombatStateComp->bEnableSekiroDeflect)
@@ -1232,7 +1352,7 @@ void AAshboundCharacter::OnGuardReleased()
 
 void AAshboundCharacter::OnDodgePressed()
 {
-	if (bInventoryOpen || !CombatStateComp ||
+	if (ActiveMount.IsValid() || bInventoryOpen || !CombatStateComp ||
 		CombatStateComp->HasTag(AshboundTags::Status_Dead) ||
 		CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
@@ -1400,6 +1520,7 @@ void AAshboundCharacter::OnInteractPressed()
 		{
 			if (IsValid(Idol) && FVector::Dist(GetActorLocation(), Idol->GetActorLocation()) <= Idol->InteractionRadius)
 			{
+				if (ActiveMount.IsValid()) { ToggleHorseMount(); }
 				if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetController()))
 				{
 					PC->OpenGraceMenu(Idol);
@@ -1408,9 +1529,25 @@ void AAshboundCharacter::OnInteractPressed()
 				{
 					Idol->RestAtIdol(this);
 				}
-				break;
+				return;
 			}
 		}
+	}
+	for (TActorIterator<AAshboundInteractiveBell> It(GetWorld()); It; ++It)
+	{
+		if (It->CanInteract(this)) { It->TollBell(this); return; }
+	}
+	for (TActorIterator<AAshboundSignalBrazier> It(GetWorld()); It; ++It)
+	{
+		if (It->CanInteract(this)) { It->Ignite(this); return; }
+	}
+	for (TActorIterator<AAshboundLoreStone> It(GetWorld()); It; ++It)
+	{
+		if (It->CanInteract(this)) { It->ReadLore(this); return; }
+	}
+	if (ActiveMount.IsValid())
+	{
+		ToggleHorseMount();
 	}
 }
 
@@ -1518,10 +1655,20 @@ AActor* AAshboundCharacter::FindBestLockOnTarget(float ScreenDirBias) const
 	}
 
 	const APlayerController* PC = Cast<APlayerController>(GetController());
-	TArray<AAshboundEnemy*> Enemies;
+	TArray<AActor*> Candidates;
 	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 	{
+		TArray<AAshboundEnemy*> Enemies;
 		Reg->GetRegisteredEnemies(Enemies);
+		for (AAshboundEnemy* E : Enemies) { Candidates.Add(E); }
+	}
+	// Also allow lock-on against real skeletal creature bosses & minions!
+	if (UWorld* W = GetWorld())
+	{
+		for (TActorIterator<AAshboundCreatureBoss> It(W); It; ++It)
+		{
+			if (IsValid(*It) && It->IsCreatureAlive()) { Candidates.Add(*It); }
+		}
 	}
 
 	struct FCandidateTarget
@@ -1533,7 +1680,7 @@ AActor* AAshboundCharacter::FindBestLockOnTarget(float ScreenDirBias) const
 	TArray<FCandidateTarget> ValidTargets;
 	const FVector MyLoc = GetActorLocation();
 
-	for (AActor* Candidate : Enemies)
+	for (AActor* Candidate : Candidates)
 	{
 		if (!IsValid(Candidate) || Candidate == this)
 		{
@@ -1725,17 +1872,26 @@ void AAshboundCharacter::EnforceMeleeCapsuleSeparation(float DeltaSeconds)
 	}
 	// Accumulate a bounded horizontal separation vector across nearby living duelists so bodies never fuse.
 	const FVector MyLoc = GetActorLocation();
-	TArray<AAshboundEnemy*> Enemies;
+	TArray<AActor*> Enemies;
 	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 	{
-		Reg->GetRegisteredEnemies(Enemies);
+		TArray<AAshboundEnemy*> RegEnemies;
+		Reg->GetRegisteredEnemies(RegEnemies);
+		for (AAshboundEnemy* E : RegEnemies) { Enemies.Add(E); }
+	}
+	if (UWorld* W = GetWorld())
+	{
+		for (TActorIterator<AAshboundCreatureBoss> It(W); It; ++It)
+		{
+			if (IsValid(*It) && It->IsCreatureAlive()) { Enemies.Add(*It); }
+		}
 	}
 	FVector AccumulatedPush = FVector::ZeroVector;
-	for (AAshboundEnemy* Enemy : Enemies)
+	for (AActor* Enemy : Enemies)
 	{
-		const UPostureComponent* EnemyPosture = Enemy ? Enemy->GetPostureComponent() : nullptr;
-		const UCombatStateComponent* EnemyState = Enemy ? Enemy->GetCombatStateComponent() : nullptr;
-		if (!Enemy || !EnemyPosture || !EnemyPosture->IsAlive() || (EnemyState && EnemyState->HasTag(AshboundTags::Status_Dead)))
+		const UPostureComponent* EnemyPosture = IsValid(Enemy) ? Enemy->FindComponentByClass<UPostureComponent>() : nullptr;
+		const UCombatStateComponent* EnemyState = IsValid(Enemy) ? Enemy->FindComponentByClass<UCombatStateComponent>() : nullptr;
+		if (!IsValid(Enemy) || !EnemyPosture || !EnemyPosture->IsAlive() || (EnemyState && EnemyState->HasTag(AshboundTags::Status_Dead)))
 		{
 			continue;
 		}

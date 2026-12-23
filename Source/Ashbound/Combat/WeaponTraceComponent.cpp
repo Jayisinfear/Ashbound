@@ -3,6 +3,8 @@
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatDebugSubsystem.h"
 #include "Combat/PostureComponent.h"
+#include "AI/AshboundCreatureBoss.h"
+#include "World/AshboundInteractables.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -272,6 +274,34 @@ void UWeaponTraceComponent::ProcessHits(const TArray<FHitResult>& Hits, const FV
 		{
 			continue;
 		}
+		// Allow player swings to shatter breakable crates/barrels/hay bales immediately!
+		if (AAshboundBreakableProp* Breakable = Cast<AAshboundBreakableProp>(HitActor))
+		{
+			if (!Breakable->IsBroken() && UCombatStateComponent::IsPlayerFactionActor(Owner))
+			{
+				Self->HitActorsThisSwing.Add(WeakHitActor);
+				Breakable->Shatter(Owner, Owner->GetActorForwardVector());
+			}
+			continue;
+		}
+		// Allow player swings to damage Ashwing Drake, Vexis Broodweaver & Dire Wolves!
+		if (AAshboundCreatureBoss* Creature = Cast<AAshboundCreatureBoss>(HitActor))
+		{
+			if (Creature->IsCreatureAlive() && UCombatStateComponent::IsPlayerFactionActor(Owner))
+			{
+				Self->HitActorsThisSwing.Add(WeakHitActor);
+				const FVector ImpactLoc = Hit.bBlockingHit ? FVector(Hit.ImpactPoint) : FallbackLoc;
+				float Dmg = 30.0f;
+				float PostDmg = 24.0f;
+				if (const UCombatStateComponent* OwnerCS = Owner->FindComponentByClass<UCombatStateComponent>())
+				{
+					Dmg *= OwnerCS->GetWeaponDamageMultiplier() * OwnerCS->GetStrengthMultiplier();
+					PostDmg *= OwnerCS->GetWeaponPostureMultiplier();
+				}
+				Creature->ReceiveCreatureDamage(Owner, Dmg, PostDmg, ImpactLoc);
+			}
+			continue;
+		}
 		// Faction check: enemies never damage other enemies!
 		if (!UCombatStateComponent::AreActorsHostile(Owner, HitActor))
 		{
@@ -334,6 +364,7 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AshboundBladeSweep), false, WeakOwner.Get());
 	FCollisionObjectQueryParams ObjParams;
 	ObjParams.AddObjectTypesToQuery(ECC_Pawn);
+	ObjParams.AddObjectTypesToQuery(ECC_WorldDynamic);
 
 	// Wall-clank check: reject player swings slicing through vertical stone walls/columns (current blade + temporal tip sweep!).
 	if (!Self->bClankedThisSwing && CurrPoints.Num() >= 2 && WeakOwner.IsValid())
@@ -362,7 +393,7 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 				if (bHitWall)
 				{
 					AActor* WallActor = WallHit.GetActor();
-					const bool bIsCombatant = WallActor && (WallActor->FindComponentByClass<UPostureComponent>() != nullptr);
+					const bool bIsCombatant = WallActor && (WallActor->FindComponentByClass<UPostureComponent>() != nullptr || Cast<AAshboundBreakableProp>(WallActor) != nullptr);
 					if (!bIsCombatant && FMath::Abs(WallHit.ImpactNormal.Z) < 0.65f)
 					{
 						Self->bClankedThisSwing = true;

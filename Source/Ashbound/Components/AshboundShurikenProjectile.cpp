@@ -1,4 +1,5 @@
 #include "Components/AshboundShurikenProjectile.h"
+#include "AI/AshboundCreatureBoss.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/ProjectileMovementComponent.h"
@@ -165,7 +166,7 @@ void AAshboundShurikenProjectile::OnSphereOverlap(
 	{
 		return;
 	}
-	if (OtherActor->FindComponentByClass<UPostureComponent>())
+	if (OtherActor->FindComponentByClass<UPostureComponent>() || Cast<AAshboundCreatureBoss>(OtherActor))
 	{
 		const FVector Loc = bFromSweep ? FVector(SweepResult.ImpactPoint) : GetActorLocation();
 		HandleImpact(OtherActor, Loc);
@@ -183,7 +184,11 @@ void AAshboundShurikenProjectile::HandleImpact(AActor* HitActor, const FVector& 
 	bool bSpawnWorldClank = (HitActor == nullptr);
 	if (HitActor)
 	{
-		if (UCombatStateComponent* TargetCombat = HitActor->FindComponentByClass<UCombatStateComponent>())
+		if (AAshboundCreatureBoss* Creature = Cast<AAshboundCreatureBoss>(HitActor))
+		{
+			Creature->ReceiveCreatureDamage(InstigatorActor.Get(), HealthDamage, PostureDamage, ImpactPoint);
+		}
+		else if (UCombatStateComponent* TargetCombat = HitActor->FindComponentByClass<UCombatStateComponent>())
 		{
 			// Route strictly through ReceiveBladeHit so i-frames, invulnerability, Deathblow armor & blocks are respected!
 			FAttackFrameDataRow ShurikenRow;
