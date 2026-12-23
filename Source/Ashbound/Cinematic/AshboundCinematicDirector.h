@@ -129,6 +129,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	void PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent = true);
 	void SetSubtitleScale(float Scale);
+	void SetActiveVoiceVolume(float Gain);
 
 	UFUNCTION(BlueprintPure, Category = "Cinematic")
 	bool IsCutscenePlaying() const { return ActiveCutscene != EAshboundCutsceneId::None; }
@@ -161,6 +162,13 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> ActiveVOComp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> FloatingVOComp;
+
+	TArray<TWeakObjectPtr<UAudioComponent>> FadingVOComps;
+
+	void StopAllTrackedVO(bool bStopFading);
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAshboundCinematicWidget> CineWidget;

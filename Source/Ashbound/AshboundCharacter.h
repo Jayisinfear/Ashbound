@@ -235,6 +235,9 @@ public:
 	/** Triggers a short cinematic fog-wall stride when entering the boss sanctum. */
 	void TriggerFogGateWalkThrough(float DurationSec = 1.05f);
 
+	/** Refreshes the safe exploration fallback transform after fast travel or teleport. */
+	void ResetExplorationSafeTransform();
+
 	FORCEINLINE UStaticMeshComponent* GetBattleAxeMeshComponent() const { return BattleAxeMeshComp; }
 
 	FORCEINLINE USpringArmComponent* GetCameraBoom() const { return CameraBoom; }

@@ -6,6 +6,8 @@
 #include "EngineUtils.h"
 #include "Styling/CoreStyle.h"
 #include "Rendering/DrawElements.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Fonts/FontMeasure.h"
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/Layout/SBackgroundBlur.h"
 #include "Widgets/Layout/SBox.h"
@@ -265,12 +267,20 @@ public:
 				{
 					FString LabelStr = Point.Name.ToString();
 					if (bBoss && Point.bDefeated) { LabelStr += TEXT(" (Defeated)"); }
-					// Shorten Grace/Shrine labels on the map canvas (grey hollow diamond already indicates locked!)
-					LabelStr.ReplaceInline(TEXT(" Sanctuary"), TEXT(""));
-					LabelStr.ReplaceInline(TEXT(" Gate"), TEXT(""));
-					LabelStr.ReplaceInline(TEXT(" Steps"), TEXT(""));
+					if (bGrace || bHub)
+					{
+						// Shorten Grace/Shrine labels on the map canvas (grey hollow diamond already indicates locked!)
+						LabelStr.ReplaceInline(TEXT(" Sanctuary"), TEXT(""));
+						LabelStr.ReplaceInline(TEXT(" Steps"), TEXT(""));
+					}
 					const FSlateFontInfo SmallFont = AshboundMapStyle::Font(9, true);
-					const float BoxW = FMath::Clamp(LabelStr.Len() * 6.0f + 12.0f, 64.0f, 152.0f);
+					float MeasuredWidth = LabelStr.Len() * 6.2f;
+					if (FSlateApplication::IsInitialized() && FSlateApplication::Get().GetRenderer())
+					{
+						const TSharedRef<FSlateFontMeasure> MeasureSvc = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+						MeasuredWidth = static_cast<float>(MeasureSvc->Measure(LabelStr, SmallFont).X);
+					}
+					const float BoxW = FMath::Clamp(MeasuredWidth + 14.0f, 64.0f, 190.0f);
 					const FVector2D LabelSize(BoxW, 18.0f);
 					const double RightX = FMath::Clamp(P.X + 10.0, 4.0, FMath::Max(4.0, Size.X - BoxW - 4.0));
 					const double LeftX = FMath::Clamp(P.X - BoxW - 10.0, 4.0, FMath::Max(4.0, Size.X - BoxW - 4.0));

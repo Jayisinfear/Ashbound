@@ -13,7 +13,24 @@
 #include "Kismet/GameplayStatics.h"
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
+#include "UObject/ObjectKey.h"
 #include "Ashbound.h"
+
+namespace
+{
+	struct FCombatAIRuntimeState
+	{
+		bool bReturningHome = false;
+		bool bIsPhase2OpenerQueue = false;
+		double PendingQueueExpireTime = 0.0;
+	};
+
+	TMap<FObjectKey, FCombatAIRuntimeState>& GetAIRuntimeStates()
+	{
+		static TMap<FObjectKey, FCombatAIRuntimeState> States;
+		return States;
+	}
+}
 
 UCombatAIComponent::UCombatAIComponent()
 {
@@ -23,6 +40,15 @@ UCombatAIComponent::UCombatAIComponent()
 void UCombatAIComponent::BeginPlay()
 {
 	Super::BeginPlay();
+
+	TMap<FObjectKey, FCombatAIRuntimeState>& RuntimeStates = GetAIRuntimeStates();
+	for (auto It = RuntimeStates.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().ResolveObjectPtr())
+		{
+			It.RemoveCurrent();
+		}
+	}
 
 	if (AActor* Owner = GetOwner())
 	{
@@ -199,6 +225,9 @@ void UCombatAIComponent::QueuePhase2TransitionOpener()
 		PendingComboQueue.Add(TEXT("Boss_RollCatch_Cleaver"));
 	}
 	RemainingComboFollowups = PendingComboQueue.Num();
+	FCombatAIRuntimeState& RuntimeState = GetAIRuntimeStates().FindOrAdd(FObjectKey(this));
+	RuntimeState.bIsPhase2OpenerQueue = (PendingComboQueue.Num() > 0);
+	RuntimeState.PendingQueueExpireTime = 0.0;
 	if (GetWorld())
 	{
 		NextDecisionTime = GetWorld()->GetTimeSeconds() + 0.55;
@@ -221,6 +250,7 @@ void UCombatAIComponent::ResetAI()
 	NextOrbitFlipTime = 0.0;
 	OrbitSign = 1.0f;
 	MoveCooldownReadyTimes.Empty();
+	GetAIRuntimeStates().Remove(FObjectKey(this));
 	RngStream.Initialize(RandomSeed);
 	TargetPlayer.Reset();
 
@@ -254,10 +284,14 @@ void UCombatAIComponent::AcquireTarget()
 		{
 			if (!bEncounterActivated)
 			{
-				// Boss waits cleanly inside arena until Fog Gate triggers or player is well inside (> +80cm).
-				if (PlayerPawn->GetActorLocation().X <= 80.0f)
+				const AAshboundBossCharacter* BossOwner = Cast<AAshboundBossCharacter>(Owner);
+				if (BossOwner && BossOwner->bUseArenaStoryEffects)
 				{
-					return;
+					// Boss waits cleanly inside arena until Fog Gate triggers or player is well inside (> +80cm).
+					if (PlayerPawn->GetActorLocation().X <= 80.0f)
+					{
+						return;
+					}
 				}
 				bEncounterActivated = true;
 			}
@@ -386,6 +420,66 @@ void UCombatAIComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 			}
 		}
 		return;
+	}
+
+	if (AAshboundEnemy* OwnerEnemy = Cast<AAshboundEnemy>(GetOwner());
+		OwnerEnemy && OwnerEnemy->bWorldEnemy && OwnerEnemy->PatrolLeashRadius > 0.0f)
+	{
+		FCombatAIRuntimeState& RuntimeState = GetAIRuntimeStates().FindOrAdd(FObjectKey(this));
+		const FVector HomeLoc = OwnerEnemy->GetHomeLocation();
+		const float DistFromHome = FVector::Dist(OwnerEnemy->GetActorLocation(), HomeLoc);
+		if (!RuntimeState.bReturningHome && DistFromHome > OwnerEnemy->PatrolLeashRadius)
+		{
+			RuntimeState.bReturningHome = true;
+			RuntimeState.bIsPhase2OpenerQueue = false;
+			RuntimeState.PendingQueueExpireTime = 0.0;
+			TargetPlayer.Reset();
+			CombatStateComp->SetCurrentTarget(nullptr);
+			PendingComboQueue.Empty();
+			RemainingComboFollowups = 0;
+			bPendingCounterRiposte = false;
+			CombatStateComp->StopGuard();
+			CombatStateComp->InterruptCurrentAction();
+		}
+		if (RuntimeState.bReturningHome)
+		{
+			const float ReturnResetDistance = FMath::Min(220.0f, OwnerEnemy->PatrolLeashRadius);
+			if (DistFromHome <= ReturnResetDistance)
+			{
+				if (AAIController* AIC = Cast<AAIController>(OwnerEnemy->GetController()))
+				{
+					AIC->StopMovement();
+				}
+				CombatStateComp->StopGuard();
+				CombatStateComp->ResetToIdle();
+				ResetAI();
+			}
+			else
+			{
+				bool bNavMoving = false;
+				if (AAIController* AIC = Cast<AAIController>(OwnerEnemy->GetController()))
+				{
+					if (AIC->GetMoveStatus() != EPathFollowingStatus::Moving)
+					{
+						const EPathFollowingRequestResult::Type Req = AIC->MoveToLocation(HomeLoc, 100.0f);
+						bNavMoving = (Req == EPathFollowingRequestResult::RequestSuccessful);
+					}
+					else
+					{
+						bNavMoving = true;
+					}
+				}
+				if (!bNavMoving)
+				{
+					const FVector DirHome = (HomeLoc - OwnerEnemy->GetActorLocation()).GetSafeNormal2D();
+					if (!DirHome.IsNearlyZero())
+					{
+						OwnerEnemy->AddMovementInput(DirHome, 1.0f);
+					}
+				}
+			}
+			return;
+		}
 	}
 
 	if (TargetPlayer.IsValid())
@@ -628,10 +722,67 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		const bool bRangeOk = FollowupRow ? (Dist >= FollowupRow->MinRange && Dist <= FMath::Max(FollowupRow->MaxRange, 310.0f)) : (Dist <= 310.0f);
 		const double* ReadyTime = MoveCooldownReadyTimes.Find(FollowupId);
 		const bool bCooldownReady = (!ReadyTime || Now >= *ReadyTime);
-		if (!bRowValid || !bPhaseOk || !bRangeOk)
+		if (!bRowValid || !bPhaseOk)
 		{
 			PendingComboQueue.Empty();
 			RemainingComboFollowups = 0;
+			if (FCombatAIRuntimeState* RuntimeState = GetAIRuntimeStates().Find(FObjectKey(this)))
+			{
+				RuntimeState->bIsPhase2OpenerQueue = false;
+				RuntimeState->PendingQueueExpireTime = 0.0;
+			}
+			return;
+		}
+		if (!bRangeOk)
+		{
+			FCombatAIRuntimeState& RuntimeState = GetAIRuntimeStates().FindOrAdd(FObjectKey(this));
+			const bool bChaseOpener = RuntimeState.bIsPhase2OpenerQueue ||
+				FollowupId == TEXT("Boss_KW_AirSlam") ||
+				FollowupId == TEXT("Boss_GS_SprintSlash") ||
+				FollowupId == TEXT("Boss_GS_Hammer_Charge") ||
+				FollowupId == TEXT("Boss_AerialSlam") ||
+				FollowupId == TEXT("Boss_RollCatch_Cleaver");
+			if (bChaseOpener)
+			{
+				if (RuntimeState.PendingQueueExpireTime <= 0.0)
+				{
+					RuntimeState.PendingQueueExpireTime = Now + 3.0;
+				}
+				if (Now < RuntimeState.PendingQueueExpireTime)
+				{
+					const float MaxAllowedDist = FollowupRow ? FMath::Max(FollowupRow->MaxRange, 310.0f) : 310.0f;
+					if (APawn* OwnerPawn = Cast<APawn>(GetOwner()); OwnerPawn && TargetPlayer.IsValid() && Dist > MaxAllowedDist)
+					{
+						bool bNavMoving = false;
+						if (AAIController* AIC = Cast<AAIController>(OwnerPawn->GetController()))
+						{
+							if (AIC->GetMoveStatus() != EPathFollowingStatus::Moving)
+							{
+								const EPathFollowingRequestResult::Type Req = AIC->MoveToActor(TargetPlayer.Get(), FMath::Max(80.0f, MaxAllowedDist * 0.75f));
+								bNavMoving = (Req == EPathFollowingRequestResult::RequestSuccessful);
+							}
+							else
+							{
+								bNavMoving = true;
+							}
+						}
+						if (!bNavMoving)
+						{
+							const FVector DirToTarget = (TargetPlayer->GetActorLocation() - OwnerPawn->GetActorLocation()).GetSafeNormal2D();
+							if (!DirToTarget.IsNearlyZero())
+							{
+								OwnerPawn->AddMovementInput(DirToTarget, 1.0f);
+							}
+						}
+					}
+					NextDecisionTime = Now + 0.12;
+					return;
+				}
+			}
+			PendingComboQueue.Empty();
+			RemainingComboFollowups = 0;
+			RuntimeState.bIsPhase2OpenerQueue = false;
+			RuntimeState.PendingQueueExpireTime = 0.0;
 			return;
 		}
 		if (!bCooldownReady)
@@ -651,6 +802,14 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 			}
 			PendingComboQueue.RemoveAt(0);
 			RemainingComboFollowups = PendingComboQueue.Num();
+			if (FCombatAIRuntimeState* RuntimeState = GetAIRuntimeStates().Find(FObjectKey(this)))
+			{
+				RuntimeState->PendingQueueExpireTime = 0.0;
+				if (PendingComboQueue.Num() == 0)
+				{
+					RuntimeState->bIsPhase2OpenerQueue = false;
+				}
+			}
 			LastStartedAttackId = FollowupId;
 			if (FollowupRow)
 			{
@@ -663,6 +822,11 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 			// Drop an unplayable/missing follow-up cleanly so the AI never retries it indefinitely.
 			PendingComboQueue.Empty();
 			RemainingComboFollowups = 0;
+			if (FCombatAIRuntimeState* RuntimeState = GetAIRuntimeStates().Find(FObjectKey(this)))
+			{
+				RuntimeState->bIsPhase2OpenerQueue = false;
+				RuntimeState->PendingQueueExpireTime = 0.0;
+			}
 			NextDecisionTime = Now + static_cast<double>(DecisionIntervalSec);
 		}
 		return;

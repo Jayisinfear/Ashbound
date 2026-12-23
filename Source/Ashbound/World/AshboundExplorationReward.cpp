@@ -2,12 +2,15 @@
 #include "AshboundCharacter.h"
 #include "AshboundPlayerController.h"
 #include "CollisionQueryParams.h"
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -55,30 +58,36 @@ AAshboundExplorationReward::AAshboundExplorationReward()
 
 	BeaconMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BeaconMesh"));
 	BeaconMesh->SetupAttachment(CollectionTrigger);
-	BeaconMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 65.0f));
-	BeaconMesh->SetRelativeRotation(FRotator(45.0f, 0.0f, 45.0f));
-	BeaconMesh->SetRelativeScale3D(FVector(0.085f, 0.085f, 0.14f));
+	BeaconMesh->SetRelativeLocation(FVector::ZeroVector);
 	BeaconMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BeaconMesh->SetGenerateOverlapEvents(false);
 	BeaconMesh->SetCastShadow(false);
+	BeaconMesh->SetStaticMesh(nullptr);
 	BeaconMesh->SetVisibility(false);
 	BeaconMesh->SetHiddenInGame(true);
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> BeaconAsset(TEXT("/Engine/BasicShapes/Cube.Cube"));
-	if (BeaconAsset.Succeeded())
+
+	UNiagaraComponent* ChestEmberVFX = CreateDefaultSubobject<UNiagaraComponent>(TEXT("ChestEmberVFX"));
+	ChestEmberVFX->SetupAttachment(CollectionTrigger);
+	ChestEmberVFX->SetRelativeLocation(FVector(0.0f, 0.0f, 22.0f));
+	ChestEmberVFX->SetRelativeScale3D(FVector(0.75f));
+	ChestEmberVFX->bAutoActivate = false;
+	ChestEmberVFX->SetVisibility(false);
+	ChestEmberVFX->SetHiddenInGame(true);
+	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> EmberVFXAsset(
+		TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
+	if (EmberVFXAsset.Succeeded())
 	{
-		BeaconMesh->SetStaticMesh(BeaconAsset.Object);
-	}
-	if (DefaultLanternMaterial)
-	{
-		BeaconMesh->SetMaterial(0, DefaultLanternMaterial);
+		ChestEmberVFX->SetAsset(EmberVFXAsset.Object);
 	}
 
 	EmberLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("EmberLight"));
 	EmberLight->SetupAttachment(CollectionTrigger);
 	EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, 28.0f));
-	EmberLight->SetIntensity(1050.0f);
+	EmberLight->SetIntensity(950.0f);
 	EmberLight->SetAttenuationRadius(420.0f);
-	EmberLight->SetLightColor(FLinearColor(1.0f, 0.39f, 0.10f));
+	EmberLight->SetSoftSourceRadius(24.0f);
+	EmberLight->SetSpecularScale(0.25f);
+	EmberLight->SetLightColor(FLinearColor(1.0f, 0.68f, 0.24f));
 	EmberLight->SetCastShadows(false);
 }
 
@@ -92,7 +101,7 @@ void AAshboundExplorationReward::BeginPlay()
 {
 	Super::BeginPlay();
 	ApplyVisualStyle();
-	SetActorTickEnabled(bIsTreasureChest);
+	SetActorTickEnabled(false);
 
 	if (CollectionTrigger)
 	{
@@ -108,14 +117,6 @@ void AAshboundExplorationReward::BeginPlay()
 void AAshboundExplorationReward::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (!bIsTreasureChest || !BeaconMesh || !BeaconMesh->IsVisible())
-	{
-		return;
-	}
-	FloatClock += DeltaSeconds;
-	const float BobOffset = FMath::Sin(FloatClock * 2.6f) * 9.0f;
-	BeaconMesh->SetRelativeLocation(FVector(0.0f, 0.0f, BeaconBaseZ + BobOffset));
-	BeaconMesh->SetRelativeRotation(FRotator(45.0f, FloatClock * 52.0f, 45.0f));
 }
 
 void AAshboundExplorationReward::ApplyVisualStyle()
@@ -124,12 +125,41 @@ void AAshboundExplorationReward::ApplyVisualStyle()
 	if (UWorld* World = GetWorld())
 	{
 		const FVector Loc = GetActorLocation();
-		FHitResult Hit;
+		TArray<FHitResult> Hits;
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(AshboundRewardGround), false, this);
-		if (World->LineTraceSingleByChannel(Hit, Loc + FVector(0.0f, 0.0f, 60.0f), Loc - FVector(0.0f, 0.0f, 480.0f), ECC_WorldStatic, Params))
+		if (World->LineTraceMultiByChannel(Hits, Loc + FVector(0.0f, 0.0f, 60.0f), Loc - FVector(0.0f, 0.0f, 480.0f), ECC_WorldStatic, Params))
 		{
-			GroundLocalZ = GetActorTransform().InverseTransformPosition(Hit.ImpactPoint).Z;
+			const FHitResult* BestHit = nullptr;
+			for (const FHitResult& Hit : Hits)
+			{
+				// Skip scattered scenery props (HISM clusters) when looking for the ground surface.
+				if (Hit.Component.IsValid() && Cast<UHierarchicalInstancedStaticMeshComponent>(Hit.Component.Get()))
+				{
+					continue;
+				}
+				const AActor* HitActor = Hit.GetActor();
+				if (HitActor && HitActor->GetName().Contains(TEXT("AshboundTerrain")))
+				{
+					BestHit = &Hit;
+					break;
+				}
+				if (!BestHit)
+				{
+					BestHit = &Hit;
+				}
+			}
+			if (BestHit)
+			{
+				GroundLocalZ = GetActorTransform().InverseTransformPosition(BestHit->ImpactPoint).Z;
+			}
 		}
+	}
+
+	if (BeaconMesh)
+	{
+		BeaconMesh->SetStaticMesh(nullptr);
+		BeaconMesh->SetVisibility(false);
+		BeaconMesh->SetHiddenInGame(true);
 	}
 
 	if (bIsTreasureChest && !ChestMesh)
@@ -145,6 +175,7 @@ void AAshboundExplorationReward::ApplyVisualStyle()
 		DefaultLanternMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Ashbound/Materials/M_IdolEmber.M_IdolEmber"));
 	}
 
+	UNiagaraComponent* ChestEmberVFX = FindComponentByClass<UNiagaraComponent>();
 	if (!RelicMesh)
 	{
 		return;
@@ -153,7 +184,11 @@ void AAshboundExplorationReward::ApplyVisualStyle()
 	if (bIsTreasureChest && ChestMesh)
 	{
 		RelicMesh->SetStaticMesh(ChestMesh);
-		RelicMesh->SetMaterial(0, nullptr); // Use native Megascans PBR chest material.
+		const int32 NumMats = RelicMesh->GetNumMaterials();
+		for (int32 SlotIdx = 0; SlotIdx < NumMats; ++SlotIdx)
+		{
+			RelicMesh->SetMaterial(SlotIdx, nullptr); // Use clean native Megascans PBR chest material.
+		}
 
 		const FBox Box = ChestMesh->GetBoundingBox();
 		const FVector Size = Box.IsValid ? Box.GetSize() : FVector(90.0f, 60.0f, 65.0f);
@@ -169,25 +204,33 @@ void AAshboundExplorationReward::ApplyVisualStyle()
 		RelicMesh->SetRelativeLocation(FVector(0.0f, 0.0f, GroundLocalZ - MinZ));
 		RelicMesh->SetCastShadow(true);
 
-		BeaconBaseZ = GroundLocalZ + ChestHeight + 62.0f;
-		if (BeaconMesh)
+		if (ChestEmberVFX)
 		{
-			if (DefaultLanternMaterial)
+			if (!ChestEmberVFX->GetAsset())
 			{
-				BeaconMesh->SetMaterial(0, DefaultLanternMaterial);
+				if (UNiagaraSystem* EmberSys = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers")))
+				{
+					ChestEmberVFX->SetAsset(EmberSys);
+				}
 			}
-			BeaconMesh->SetRelativeLocation(FVector(0.0f, 0.0f, BeaconBaseZ));
-			BeaconMesh->SetVisibility(true);
-			BeaconMesh->SetHiddenInGame(false);
+			ChestEmberVFX->SetRelativeLocation(FVector(0.0f, 0.0f, GroundLocalZ + ChestHeight * 0.55f));
+			ChestEmberVFX->SetRelativeScale3D(FVector(0.75f));
+			ChestEmberVFX->bAutoActivate = true;
+			ChestEmberVFX->SetVisibility(true);
+			ChestEmberVFX->SetHiddenInGame(false);
+			if (ChestEmberVFX->GetAsset() && HasActorBegunPlay())
+			{
+				ChestEmberVFX->Activate(true);
+			}
 		}
 		if (EmberLight)
 		{
-			EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, GroundLocalZ + ChestHeight + 28.0f));
-			EmberLight->SetLightColor(FLinearColor(1.0f, 0.78f, 0.28f));
-			EmberLight->SetIntensity(1200.0f);
-			EmberLight->SetAttenuationRadius(480.0f);
-			EmberLight->SetSoftSourceRadius(22.0f);
-			EmberLight->SetSpecularScale(0.35f);
+			EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, GroundLocalZ + ChestHeight + 24.0f));
+			EmberLight->SetLightColor(FLinearColor(1.0f, 0.68f, 0.24f));
+			EmberLight->SetIntensity(950.0f);
+			EmberLight->SetAttenuationRadius(420.0f);
+			EmberLight->SetSoftSourceRadius(24.0f);
+			EmberLight->SetSpecularScale(0.25f);
 		}
 	}
 	else
@@ -207,17 +250,21 @@ void AAshboundExplorationReward::ApplyVisualStyle()
 		RelicMesh->SetRelativeLocation(FVector(0.0f, 0.0f, GroundLocalZ - MinZ));
 		RelicMesh->SetCastShadow(false);
 
-		if (BeaconMesh)
+		if (ChestEmberVFX)
 		{
-			BeaconMesh->SetVisibility(false);
-			BeaconMesh->SetHiddenInGame(true);
+			ChestEmberVFX->bAutoActivate = false;
+			ChestEmberVFX->Deactivate();
+			ChestEmberVFX->SetVisibility(false);
+			ChestEmberVFX->SetHiddenInGame(true);
 		}
 		if (EmberLight)
 		{
 			EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, GroundLocalZ + 70.0f));
 			EmberLight->SetLightColor(FLinearColor(1.0f, 0.39f, 0.10f));
-			EmberLight->SetIntensity(1050.0f);
+			EmberLight->SetIntensity(950.0f);
 			EmberLight->SetAttenuationRadius(420.0f);
+			EmberLight->SetSoftSourceRadius(24.0f);
+			EmberLight->SetSpecularScale(0.25f);
 		}
 	}
 }

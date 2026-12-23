@@ -30,9 +30,43 @@
 #include "Kismet/GameplayStatics.h"
 #include "Styling/CoreStyle.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 
 namespace AshboundHUDStyle
 {
+	struct FCineSavedFade
+	{
+		float Alpha = 0.0f;
+		FLinearColor Color = FLinearColor(0.20f, 0.015f, 0.015f, 0.0f);
+	};
+	static TMap<TWeakObjectPtr<const UAshboundHUDWidget>, FCineSavedFade> GCineSavedFades;
+
+	static FString GetReadableEnemyName(const AActor* Target)
+	{
+		if (!Target)
+		{
+			return TEXT("ASHEN GUARD");
+		}
+#if WITH_EDITOR
+		FString Raw = Target->GetActorLabel();
+#else
+		FString Raw = Target->GetName();
+#endif
+		Raw.TrimStartAndEndInline();
+		const bool bAutoNamed = Raw.IsEmpty()
+			|| Raw.StartsWith(TEXT("BP_"))
+			|| Raw.Contains(TEXT("Dummy"))
+			|| Raw.Contains(TEXT("_C_"))
+			|| Raw.Contains(TEXT("AshboundEnemy_"))
+			|| Raw.Contains(TEXT("Default__"));
+		if (bAutoNamed)
+		{
+			return TEXT("ASHEN GUARD");
+		}
+		Raw.ReplaceInline(TEXT("_"), TEXT(" "));
+		Raw.TrimStartAndEndInline();
+		return Raw.IsEmpty() ? FString(TEXT("ASHEN GUARD")) : Raw.ToUpper();
+	}
 	static const FLinearColor GoldEdge(0.80f, 0.64f, 0.32f, 0.96f);
 	static const FLinearColor BronzeBevel(0.24f, 0.19f, 0.12f, 0.98f);
 	static const FLinearColor TroughBg(0.032f, 0.026f, 0.025f, 0.96f);
@@ -538,12 +572,12 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	{
 		GuideSlot->SetAnchors(FAnchors(1.0f, 0.0f, 1.0f, 0.0f));
 		GuideSlot->SetAlignment(FVector2D(1.0f, 0.0f));
-		GuideSlot->SetPosition(FVector2D(-28.0f, 142.0f));
+		GuideSlot->SetPosition(FVector2D(-28.0f, 196.0f));
 		GuideSlot->SetSize(FVector2D(440.0f, 70.0f));
 		GuideSlot->SetZOrder(4);
 	}
 
-	// 6. DEDICATED NON-DESTRUCTIVE WORLD NOTICE TOAST (top-right, clear of JourneyGuide!)
+	// 6. DEDICATED NON-DESTRUCTIVE WORLD NOTICE TOAST (top-right, below top-center boss bar!)
 	WorldNoticeHeading = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_WorldNoticeHeading"));
 	WorldNoticeHeading->SetFont(AshboundHUDStyle::MakeFont(12, true));
 	WorldNoticeHeading->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
@@ -570,7 +604,7 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	{
 		NoticeSlot->SetAnchors(FAnchors(1.0f, 0.0f, 1.0f, 0.0f));
 		NoticeSlot->SetAlignment(FVector2D(1.0f, 0.0f));
-		NoticeSlot->SetPosition(FVector2D(-28.0f, 24.0f));
+		NoticeSlot->SetPosition(FVector2D(-28.0f, 108.0f));
 		NoticeSlot->SetSize(FVector2D(390.0f, 76.0f));
 		NoticeSlot->SetZOrder(4);
 	}
@@ -600,6 +634,7 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 
 void UAshboundHUDWidget::SetCinematicMode(bool bActive)
 {
+	const bool bWasHidden = bCinematicHidden;
 	bCinematicHidden = bActive;
 	const ESlateVisibility Vis = bActive ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible;
 	for (UWidget* W : { static_cast<UWidget*>(VitalsClusterRoot), static_cast<UWidget*>(QuickSlotsRoot), static_cast<UWidget*>(AshClusterRoot) })
@@ -617,12 +652,28 @@ void UAshboundHUDWidget::SetCinematicMode(bool bActive)
 		if (PerilousKanjiBanner) { PerilousKanjiBanner->SetVisibility(ESlateVisibility::Collapsed); }
 		if (DeathblowPrompt) { DeathblowPrompt->SetVisibility(ESlateVisibility::Collapsed); }
 		if (VictoryBannerText) { VictoryBannerText->SetVisibility(ESlateVisibility::Collapsed); }
+		if (!bWasHidden)
+		{
+			AshboundHUDStyle::FCineSavedFade Saved;
+			Saved.Alpha = ScreenFadeAlpha;
+			if (ScreenFadeOverlay) { Saved.Color = ScreenFadeOverlay->GetBrushColor(); }
+			AshboundHUDStyle::GCineSavedFades.Add(this, Saved);
+		}
 		if (ScreenFadeOverlay) { ScreenFadeOverlay->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f)); }
 		ScreenFadeAlpha = 0.0f;
 		for (UWidget* M : MiniBarRoots) { if (M) { M->SetVisibility(ESlateVisibility::Collapsed); } }
 	}
 	else
 	{
+		if (bWasHidden)
+		{
+			if (AshboundHUDStyle::FCineSavedFade* Saved = AshboundHUDStyle::GCineSavedFades.Find(this))
+			{
+				ScreenFadeAlpha = Saved->Alpha;
+				if (ScreenFadeOverlay) { ScreenFadeOverlay->SetBrushColor(Saved->Color); }
+				AshboundHUDStyle::GCineSavedFades.Remove(this);
+			}
+		}
 		if (JourneyGuideRoot && bJourneyGuideVisible)
 		{
 			JourneyGuideRoot->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -761,6 +812,7 @@ void UAshboundHUDWidget::NativeDestruct()
 			BossPosture->OnActorDied.RemoveDynamic(this, &UAshboundHUDWidget::HandleBossDefeated);
 		}
 	}
+	AshboundHUDStyle::GCineSavedFades.Remove(this);
 	ResetRuntimeCaches();
 	Super::NativeDestruct();
 }
@@ -1119,9 +1171,32 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	const UPostureComponent* PlayerPostureCheck = CachedPlayer->GetPostureComponent();
 	const bool bPlayerAliveHUD = !PlayerPostureCheck || PlayerPostureCheck->IsAlive();
 	AActor* Target = CachedPlayer->GetLockedTarget();
-	if (!Target && bPlayerAliveHUD && CachedArenaGate.IsValid() && CachedArenaGate->IsEncounterActive() && CachedArenaGate->LinkedBoss && CachedPlayer->GetActorLocation().X > -50.0f)
+	if (!Target && bPlayerAliveHUD)
 	{
-		Target = CachedArenaGate->LinkedBoss.Get();
+		if (CachedArenaGate.IsValid() && CachedArenaGate->IsEncounterActive() && CachedArenaGate->LinkedBoss && CachedPlayer->GetActorLocation().X > -50.0f)
+		{
+			Target = CachedArenaGate->LinkedBoss.Get();
+		}
+		else if (UWorld* World = GetWorld())
+		{
+			float BestDistSq = FMath::Square(3200.0f);
+			const FVector PlayerLoc = CachedPlayer->GetActorLocation();
+			for (TActorIterator<AAshboundBossCharacter> It(World); It; ++It)
+			{
+				AAshboundBossCharacter* Boss = *It;
+				if (!IsValid(Boss)) { continue; }
+				const UPostureComponent* BP = Boss->GetPostureComponent();
+				if (!BP || !BP->IsAlive()) { continue; }
+				const UCombatAIComponent* BAI = Boss->GetCombatAIComponent();
+				if (!BAI || !BAI->HasEncounterStarted()) { continue; }
+				const float DistSq = FVector::DistSquared(Boss->GetActorLocation(), PlayerLoc);
+				if (DistSq <= BestDistSq)
+				{
+					BestDistSq = DistSq;
+					Target = Boss;
+				}
+			}
+		}
 	}
 	const UPostureComponent* TargetPosture = Target ? Target->FindComponentByClass<UPostureComponent>() : nullptr;
 	const bool bHasTarget = TargetPosture && TargetPosture->IsAlive();
@@ -1210,7 +1285,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			if (OrnateTargetPostSizeBox) { OrnateTargetPostSizeBox->SetWidthOverride(220.0f); }
 			if (OrnateTargetNameText)
 			{
-				OrnateTargetNameText->SetText(FText::FromString(TEXT("ASHEN SAMURAI")));
+				OrnateTargetNameText->SetText(FText::FromString(AshboundHUDStyle::GetReadableEnemyName(Target)));
 				OrnateTargetNameText->SetFont(AshboundHUDStyle::MakeFont(12, true));
 			}
 		}

@@ -17,7 +17,16 @@ void UANS_WeaponTrace::NotifyBegin(
 	{
 		if (UWeaponTraceComponent* TraceComp = Owner->FindComponentByClass<UWeaponTraceComponent>())
 		{
-			TraceComp->BeginSwingTrace(AttackId, Animation);
+			FName EffectiveAttackId = AttackId;
+			if (const UCombatStateComponent* StateComp = Owner->FindComponentByClass<UCombatStateComponent>())
+			{
+				const FName ActiveId = StateComp->GetActiveAttackId();
+				if (!ActiveId.IsNone() && ActiveId.ToString().StartsWith(TEXT("Boss_")))
+				{
+					EffectiveAttackId = ActiveId;
+				}
+			}
+			TraceComp->BeginSwingTrace(EffectiveAttackId, Animation);
 		}
 	}
 }

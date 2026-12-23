@@ -65,6 +65,9 @@ public:
 	TSet<FName> DiscoveredGraces;
 
 	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")
+	TSet<FName> PlayedGuardianIntros;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")
 	int32 BonusMaxGourds = 0;
 
 	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")

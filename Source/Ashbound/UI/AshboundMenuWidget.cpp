@@ -40,6 +40,7 @@ void UAshboundMenuWidget::SetMenuMode(EAshboundMenuMode InMode)
 
 void UAshboundMenuWidget::SyncSettingsValues(float InMaster, float InSFX, float InAmb, float InMusic, int32 InPreset, float InSubtitleScale, bool bInReducedCameraShake)
 {
+	const bool bToggleChanged = (bReducedCameraShake != bInReducedCameraShake);
 	MasterVol = FMath::Clamp(InMaster, 0.0f, 1.0f);
 	SFXVol = FMath::Clamp(InSFX, 0.0f, 1.0f);
 	AmbVol = FMath::Clamp(InAmb, 0.0f, 1.0f);
@@ -47,6 +48,10 @@ void UAshboundMenuWidget::SyncSettingsValues(float InMaster, float InSFX, float 
 	GfxPreset = FMath::Clamp(InPreset, 0, 2);
 	SubtitleScale = FMath::Clamp(InSubtitleScale, 0.8f, 1.5f);
 	bReducedCameraShake = bInReducedCameraShake;
+	if (bToggleChanged && ContentBox.IsValid())
+	{
+		RebuildContentBox();
+	}
 }
 
 void UAshboundMenuWidget::AdjustSubtitleScale(float Delta)

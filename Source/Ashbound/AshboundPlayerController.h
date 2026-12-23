@@ -84,6 +84,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Audio")
 	float GetDialogueMasterGain() const { return MasterVolume; }
 
+	UFUNCTION(BlueprintPure, Category = "Audio")
+	float GetDialogueDuckScale() const { return DialogueDuckScale; }
+
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	void SetCinematicHUDHidden(bool bHideHUD);
 
@@ -92,6 +95,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	bool TryPlayGuardianIntroCutscene(AActor* LinkedBoss, FName GuardianId);
+
+	UFUNCTION(BlueprintPure, Category = "Save|Progress")
+	bool HasPlayedGuardianIntro(FName GuardianId) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	void PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent = true);
@@ -227,6 +233,8 @@ protected:
 	bool bAct1PendingAfterTitle = true;
 	bool bAct2Scheduled = false;
 	TWeakObjectPtr<AActor> PendingBossAfterAct3;
+	TWeakObjectPtr<AActor> PendingGuardianAfterIntro;
+	FName PendingGuardianIntroId;
 	EPlayerWeaponType LoadedWeapon = EPlayerWeaponType::Sword;
 	EPlayerArmorType LoadedArmor = EPlayerArmorType::KnightPlate;
 	int32 LoadedAshRunes = 0;
@@ -238,6 +246,7 @@ protected:
 	bool bExplorationMemoryClaimedSaved = false;
 	TSet<FName> ClaimedExplorationRewardsSaved;
 	TSet<FName> DiscoveredGracesSaved;
+	TSet<FName> PlayedGuardianIntrosSaved;
 	int32 BonusMaxGourdsSaved = 0;
 	int32 BonusMaxEmblemsSaved = 0;
 	bool bFastTravelInProgress = false;
@@ -318,4 +327,5 @@ private:
 	void ApplyBonusConsumableCaps(AAshboundCharacter* PlayerChar, bool bRefill);
 	void ExecuteDelayedFastTravel(FVector SafeLocation, FRotator FacingRot, float CapsuleHalfHeight, FText DestinationName);
 	void FinishFastTravelTransition(FText DestinationName);
+	void CancelPendingFastTravel();
 };

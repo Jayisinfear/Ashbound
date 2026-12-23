@@ -58,6 +58,9 @@
 #include "NavMesh/NavMeshBoundsVolume.h"
 #include "NavMesh/RecastNavMesh.h"
 #include "NavigationSystem.h"
+#include "NiagaraActor.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
 #include "UObject/SavePackage.h"
@@ -407,9 +410,9 @@ namespace AshboundMSWorld
 		if (bHasRoad)  { Col = Lerp3(Col, 0, DRoad, 0, RoadMask, 0); }
 		if (bHasCliff) { Col = Lerp3(Col, 0, DCliff, 0, VC, 4); }
 
-		// Rich dark damp Souls-like macro tint (kills washed-out desert tan!)
+		// Rich dark damp Souls-like macro tint (brightened slightly so steep shadowed cliffs read as dark volcanic slate, never black void!)
 		UMaterialExpressionConstant3Vector* MoodTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-		MoodTint->Constant = FLinearColor(0.32f, 0.35f, 0.33f);
+		MoodTint->Constant = FLinearColor(0.54f, 0.56f, 0.52f);
 		UMaterialExpressionMultiply* FinalCol = NewObject<UMaterialExpressionMultiply>(Mat);
 		FinalCol->A.Connect(0, Col);
 		FinalCol->B.Connect(0, MoodTint);
@@ -589,17 +592,56 @@ namespace AshboundMSWorld
 	static void SetValleyNavBrush(ANavMeshBoundsVolume* Nav)
 	{
 		if (!Nav) { return; }
-		if (UCubeBuilder* Cube = NewObject<UCubeBuilder>(Nav))
+		if (!Nav->Brush)
 		{
-			Cube->X = 42000.0f;
-			Cube->Y = 42000.0f;
-			Cube->Z = 5600.0f;
+			Nav->Brush = NewObject<UModel>(Nav, NAME_None, RF_Transactional);
+			Nav->Brush->Initialize(nullptr, true);
+		}
+		UCubeBuilder* Cube = NewObject<UCubeBuilder>(Nav);
+		if (Cube)
+		{
+			Cube->X = 46000.0f;
+			Cube->Y = 46000.0f;
+			Cube->Z = 6200.0f;
+			Nav->BrushBuilder = Cube;
 			Cube->Build(Nav->GetWorld(), Nav);
 		}
 		if (UBrushComponent* Brush = Nav->GetBrushComponent())
 		{
+			Brush->Brush = Nav->Brush;
 			Brush->SetCollisionProfileName(TEXT("NoCollision"));
+			Brush->UpdateBounds();
+			Brush->ReregisterComponent();
 		}
+		UE_LOG(LogTemp, Display, TEXT("[MSWorld] NavBounds volume box: %s"), *Nav->GetBounds().GetBox().ToString());
+	}
+
+	static ANiagaraActor* SpawnVFX(UWorld* World, const TCHAR* AssetPath, const FVector& Loc, const FRotator& Rot, const FVector& Scale, const TCHAR* Label = nullptr)
+	{
+		if (!World || !AssetPath || !*AssetPath) { return nullptr; }
+		UNiagaraSystem* Sys = LoadObject<UNiagaraSystem>(nullptr, AssetPath);
+		if (!Sys)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[MSWorld] Missing Niagara VFX asset: %s"), AssetPath);
+			return nullptr;
+		}
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANiagaraActor* VFXActor = World->SpawnActor<ANiagaraActor>(Loc, Rot, SP);
+		if (!VFXActor) { return nullptr; }
+		VFXActor->SetDestroyOnSystemFinish(false);
+		VFXActor->SetActorScale3D(Scale);
+		if (UNiagaraComponent* Comp = VFXActor->GetNiagaraComponent())
+		{
+			Comp->SetAsset(Sys);
+			Comp->SetAutoActivate(true);
+			Comp->Activate(true);
+		}
+		if (Label && *Label)
+		{
+			VFXActor->SetActorLabel(Label);
+		}
+		return VFXActor;
 	}
 
 	static bool IsWalkThroughArchMesh(const FString& MeshPath)
@@ -667,7 +709,7 @@ namespace AshboundMSWorld
 		{
 			UStaticMesh* M = LoadMesh(MeshPath);
 			if (!M) { return; }
-			const FString Key = FString::Printf(TEXT("%s|%d|%d|%d|%p"), MeshPath, bCollision ? 1 : 0, bCastShadow ? 1 : 0, EndCull, MatOverride);
+			const FString Key = FString::Printf(TEXT("%s|%d|%d|%d|%d|%p"), MeshPath, bCollision ? 1 : 0, bCastShadow ? 1 : 0, StartCull, EndCull, MatOverride);
 			FClusterBucket& B = Buckets.FindOrAdd(Key);
 			B.Mesh = M;
 			B.MatOverride = MatOverride;
@@ -703,11 +745,12 @@ namespace AshboundMSWorld
 				PL->SetMobility(EComponentMobility::Static);
 				PL->SetLightColor(Color);
 				PL->SetIntensityUnits(ELightUnits::Candelas);
-				PL->SetIntensity(FMath::Min(Intensity * 0.045f, 180.0f)); // Warm soft Souls-like glow (never blinding white!)
+				// Soft warm Souls-like glow (never blinding white doorway slabs!)
+				PL->SetIntensity(FMath::Min(Intensity * 0.024f, 68.0f));
 				PL->SetAttenuationRadius(Radius);
 				PL->SetCastShadows(false);
-				PL->SetSoftSourceRadius(28.0f);
-				PL->SetSpecularScale(0.22f);
+				PL->SetSoftSourceRadius(42.0f);
+				PL->SetSpecularScale(0.08f);
 			}
 		}
 
@@ -743,6 +786,36 @@ namespace AshboundMSWorld
 		}
 	};
 
+	static const TCHAR* ResolveDecorativeLantern(FSceneryBuilder& S)
+	{
+		static const TCHAR* Primary = TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_02");
+		static const TCHAR* Fallback = TEXT("/Game/CustomAssets/Lantern_00/SM_Lantern_00_N1");
+		return S.LoadMesh(Primary) ? Primary : Fallback;
+	}
+
+	static void AddArchWayWithTop(FSceneryBuilder& S, double X, double Y, float YawDeg, float Scale, double SinkCm = 40.0)
+	{
+		const TCHAR* ArchBase = TEXT("/Game/CustomAssets/Arch/SM_ArchWay_01_N1");
+		const TCHAR* ArchTop = TEXT("/Game/CustomAssets/Arch/SM_ArchTop_01_N1");
+		const TCHAR* ArchVines = TEXT("/Game/CustomAssets/Arch/SM_Vines_01_N1");
+		S.AddOnTerrain(ArchBase, X, Y, YawDeg, FVector(Scale), true, true, 0, 0, SinkCm);
+		if (UStaticMesh* BaseMesh = S.LoadMesh(ArchBase))
+		{
+			const FBox B = BaseMesh->GetBoundingBox();
+			const double TopZOffset = B.IsValid ? (B.Max.Z - B.Min.Z) * Scale - SinkCm : 360.0 * Scale;
+			const FRotator Rot(0.0f, YawDeg, 0.0f);
+			const double BaseZ = SampleHeight(X, Y);
+			if (S.LoadMesh(ArchTop))
+			{
+				S.Add(ArchTop, FTransform(Rot, FVector(X, Y, BaseZ + TopZOffset), FVector(Scale)), true, true, 0, 0, 12.0);
+			}
+			if (S.LoadMesh(ArchVines))
+			{
+				S.Add(ArchVines, FTransform(Rot, FVector(X, Y, BaseZ + TopZOffset * 0.52), FVector(Scale)), false, false, 6000, 18000, 0.0);
+			}
+		}
+	}
+
 	static void BuildMedievalCottage(FSceneryBuilder& S, double CX, double CY, float YawDeg)
 	{
 		// Solid 360-degree thick medieval stone keep/ruin (zero gaps, zero 1-sided walls, zero white shards!)
@@ -754,6 +827,7 @@ namespace AshboundMSWorld
 		const TCHAR* RuinWin = TEXT("/Game/MS/3D/Modular_Church_Ruin_Stone_Window_xjsiabp/SM_Modular_Church_Ruin_Stone_Window_xjsiabp_00_N1");
 		const TCHAR* RuinDoor = TEXT("/Game/MS/3D/Modular_Church_Ruin_Stone_Door_xjvibecga/SM_Modular_Church_Ruin_Stone_Door_xjvibecga_00_N1");
 		const TCHAR* IvyMesh = TEXT("/Game/Megascans/3D_Plants/EnglishIvy/SM_EnglishIvy_00");
+		const TCHAR* Candles01 = TEXT("/Game/CustomAssets/Candles/SM_Candles_01_N1");
 
 		auto PlaceLocal = [&](const TCHAR* Mesh, const FVector& LocalPos, float LocalYaw, const FVector& Scale, double Sink = 28.0, bool bCol = true)
 		{
@@ -763,27 +837,29 @@ namespace AshboundMSWorld
 
 		// Tightly enclosed 4-sided stone ruin sanctuary with Gothic doorway, window & hanging ivy
 		PlaceLocal(RuinDoor, FVector(   0, -180, 0),   0.0f, FVector(1.30f, 1.30f, 1.25f));
-		PlaceLocal(StoneW,   FVector(   0,  180, 0), 180.0f, FVector(1.55f, 1.35f, 1.35f));
-		PlaceLocal(RuinWin,  FVector(-210,    0, 0),  90.0f, FVector(1.25f, 1.30f, 1.25f));
-		PlaceLocal(RuinWin,  FVector( 210,    0, 0), -90.0f, FVector(1.25f, 1.30f, 1.25f));
-		PlaceLocal(MossW,    FVector(-225, -185, 0),  35.0f, FVector(1.20f, 1.15f, 1.05f));
-		PlaceLocal(MossW,    FVector( 225, -185, 0), -35.0f, FVector(1.20f, 1.15f, 1.05f));
+		PlaceLocal(StoneW,   FVector(   0,  180, 0), 180.0f, FVector(1.65f, 1.35f, 1.35f));
+		PlaceLocal(RuinWin,  FVector(-210,    0, 0),  90.0f, FVector(1.30f, 1.30f, 1.25f));
+		PlaceLocal(RuinWin,  FVector( 210,    0, 0), -90.0f, FVector(1.30f, 1.30f, 1.25f));
+		PlaceLocal(MossW,    FVector(-225, -185, 0),  35.0f, FVector(1.25f, 1.15f, 1.08f));
+		PlaceLocal(MossW,    FVector( 225, -185, 0), -35.0f, FVector(1.25f, 1.15f, 1.08f));
 		PlaceLocal(IvyMesh,  FVector(-215, -100, 120), 90.0f, FVector(1.45f), 0.0, false);
 
-		// Clean wrought-iron lantern beside the doorway (warm inviting glow, zero white doorway blowout!)
-		const FVector LP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(135, -245, 0));
-		S.AddOnTerrain(TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_01"), LP.X, LP.Y, YawDeg, FVector(0.95f), true, true, 0, 20000, 10.0);
-		S.AddLanternLight(LP.X, LP.Y, 175.0, FLinearColor(1.0f, 0.56f, 0.20f), 1400.0f, 850.0f);
+		// Distinct decorative lantern (NEVER same mesh as ASculptorsIdol!), pulled slightly clear of stone walls so zero white blowout!
+		const FVector LP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(190, -320, 0));
+		S.AddOnTerrain(ResolveDecorativeLantern(S), LP.X, LP.Y, YawDeg, FVector(1.35f), true, true, 0, 20000, 10.0);
+		S.AddLanternLight(LP.X, LP.Y, 175.0, FLinearColor(1.0f, 0.56f, 0.20f), 1150.0f, 780.0f);
 
-		// Barrels beside entrance
-		const FVector BP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(-165, -255, 0));
+		// Candle cluster & barrels beside entrance
+		const FVector CP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(-120, -255, 0));
+		S.AddOnTerrain(Candles01, CP.X, CP.Y, YawDeg + 15.0f, FVector(1.35f), false, false, 0, 14000, 2.0);
+		const FVector BP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(-195, -265, 0));
 		S.Add(TEXT("/Game/Megascans/3D_Assets/WoodenBarrelB/SM_WoodenBarrelB"), FTransform(Q, BP, FVector(1.05f)), true, true, 0, 16000, 12.0);
 	}
 
 	static void BuildLanternPost(FSceneryBuilder& S, double X, double Y, FLinearColor LightCol, float Intensity, float Radius)
 	{
-		S.AddOnTerrain(TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_01"), X, Y, static_cast<float>(FMath::Sin(X * 0.01) * 180.0), FVector(1.05f), true, true, 0, 22000, 8.0);
-		S.AddLanternLight(X, Y, 210.0, LightCol, Intensity, Radius);
+		S.AddOnTerrain(ResolveDecorativeLantern(S), X, Y, static_cast<float>(FMath::Sin(X * 0.01) * 180.0), FVector(1.35f), true, true, 0, 22000, 8.0);
+		S.AddLanternLight(X, Y, 210.0, LightCol, FMath::Clamp(Intensity, 900.0f, 1800.0f), Radius);
 	}
 }
 
@@ -835,7 +911,24 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	}
 
 	UPackage* MapPkg = CreatePackage(*MapPackage);
-	if (FPackageName::DoesPackageExist(MapPackage)) { MapPkg->FullyLoad(); }
+	if (FPackageName::DoesPackageExist(MapPackage))
+	{
+		MapPkg->FullyLoad();
+		if (UWorld* OldWorld = UWorld::FindWorldInPackage(MapPkg))
+		{
+			OldWorld->CleanupWorld();
+			OldWorld->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional);
+		}
+		TArray<UObject*> OldObjects;
+		GetObjectsWithPackage(MapPkg, OldObjects, EGetObjectsFlags::None);
+		for (UObject* Obj : OldObjects)
+		{
+			if (Obj && Obj != MapPkg)
+			{
+				Obj->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_DoNotDirty | REN_NonTransactional);
+			}
+		}
+	}
 	UWorldFactory* WF = NewObject<UWorldFactory>();
 	WF->WorldType = EWorldType::Inactive;
 	WF->bInformEngineOfWorld = true;
@@ -887,9 +980,68 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	const TCHAR* Wheelbarrow = TEXT("/Game/Megascans/3D_Assets/WoodenWheelbarrow/SM_WoodenWheelbarrow");
 	const TCHAR* Bell1 = TEXT("/Game/CustomAssets/Bells_01/SM_Bell_01_N1");
 	const TCHAR* Bell2 = TEXT("/Game/CustomAssets/Bells_02/SM_Bells_02_N1");
+	const TCHAR* Bell3 = TEXT("/Game/CustomAssets/Bells_03/SM_Bell_03_N1");
 	const TCHAR* Chains = TEXT("/Game/MS/3D/Pile_Of_Chains_uc1ufamhx/SM_Pile_Of_Chains_uc1ufamhx_01_N1");
+	const TCHAR* ChainsMS = TEXT("/Game/Megascans/3D_Assets/PileOfChains/SM_PileOfChains");
 	const TCHAR* Skull = TEXT("/Game/MS/3D/Skull_wk5iect/SM_Skull_wk5iect_00_N1");
 	const TCHAR* FogCard = TEXT("/Game/CustomAssets/FX/FogCards/SM_FogCard_01_N1");
+
+	// Additional verified Megascans & Gothic props for rich environmental storytelling
+	const TCHAR* ExternalCol1 = TEXT("/Game/MS/3D/Medieval_Church_Ruin_Column_01_xjsofces/SM_Medieval_Church_Ruin_External_Column_01_xjsofces_N1");
+	const TCHAR* ExternalCol2 = TEXT("/Game/MS/3D/Medieval_Church_Ruin_Column_02_xjtrfc1s/SM_Medieval_Church_Ruin_External_Column_02_xjtrfc1s_N1");
+	const TCHAR* WallTrimKit = TEXT("/Game/MS/3D/Modular_Stone_Wall_Trim_Kit_yh5fadtiy/SM_Stone_Wall_Trim_Kit_yh5fadtiy_Aset_historical_medieval_M_yh5fadtiy_04_N1");
+	const TCHAR* RubblePile1 = TEXT("/Game/MS/3D/Concrete_Rubble_Pile_ujriaadga/SM_Concrete_Rubble_Pile_ujriaadga_01_N1");
+	const TCHAR* RubblePile2 = TEXT("/Game/MS/3D/Concrete_Rubble_Pile_ujriaadga/SM_Concrete_Rubble_Pile_ujriaadga_02_N1");
+	const TCHAR* RubblePile3 = TEXT("/Game/MS/3D/Concrete_Rubble_Pile_ujriaadga/SM_Concrete_Rubble_Pile_ujriaadga_03_N1");
+	const TCHAR* HangChain0 = TEXT("/Game/MS/3D/Rusty_Hanging_Chain_wcwsfgudw/SM_Rusty_Hanging_Chain_wcwsfgudw_00_N1");
+	const TCHAR* HangChain1 = TEXT("/Game/MS/3D/Rusty_Hanging_Chain_wcwsfgudw/SM_Rusty_Hanging_Chain_wcwsfhodw_01_N1");
+	const TCHAR* HangChain2 = TEXT("/Game/MS/3D/Rusty_Hanging_Chain_wcwsfgudw/SM_Rusty_Hanging_Chain_wcwsfhzdw_02_N1");
+	const TCHAR* HangChain3 = TEXT("/Game/MS/3D/Rusty_Hanging_Chain_wcwsfgudw/SM_Rusty_Hanging_Chain_wcwsfihdw_03_N1");
+	const TCHAR* Candles1 = TEXT("/Game/CustomAssets/Candles/SM_Candles_01_N1");
+	const TCHAR* Candles2 = TEXT("/Game/CustomAssets/Candles/SM_Candles_02_N1");
+	const TCHAR* Candles3 = TEXT("/Game/CustomAssets/Candles/SM_Candles_03_N1");
+	const TCHAR* ClayVase = TEXT("/Game/MS/3D/Clay_Vase_uddhbemhw/SM_Clay_Vase_uddhbemhw_01_N1");
+	const TCHAR* AnvilC = TEXT("/Game/Megascans/3D_Assets/BlacksmithAnvilC/SM_BlacksmithAnvilC");
+	const TCHAR* AnvilE = TEXT("/Game/Megascans/3D_Assets/BlacksmithAnvilE/SM_BlacksmithAnvilE");
+	const TCHAR* Hammer = TEXT("/Game/Megascans/3D_Assets/BlacksmithHammer/SM_BlacksmithHammer");
+	const TCHAR* Tongs = TEXT("/Game/Megascans/3D_Assets/BlacksmithTongs/SM_BlacksmithTongs");
+	const TCHAR* Bellows = TEXT("/Game/Megascans/3D_Assets/OldBellows/SM_OldBellows");
+	const TCHAR* MetalPotA = TEXT("/Game/Megascans/3D_Assets/OldMetalPotA/SM_OldMetalPotA");
+	const TCHAR* MetalPotB = TEXT("/Game/Megascans/3D_Assets/OldMetalPotB/SM_OldMetalPotB");
+	const TCHAR* WoodTable = TEXT("/Game/Megascans/3D_Assets/OldWoodenTable/SM_OldWoodenTable");
+	const TCHAR* WoodBench = TEXT("/Game/Megascans/3D_Assets/OldWoodenBench/SM_OldWoodenBench");
+	const TCHAR* WoodTrough = TEXT("/Game/Megascans/3D_Assets/OldWoodenTrough/SM_OldWoodenTrough");
+	const TCHAR* BucketA = TEXT("/Game/Megascans/3D_Assets/OldWoodenBucketA/SM_OldWoodenBucketA");
+	const TCHAR* BucketB = TEXT("/Game/Megascans/3D_Assets/OldWoodenBucketB/SM_OldWoodenBucketB");
+	const TCHAR* BarrelStand = TEXT("/Game/Megascans/3D_Assets/BarrelOnStand/SM_BarrelOnStand");
+	const TCHAR* BarrelB = TEXT("/Game/Megascans/3D_Assets/WoodenBarrelB/SM_WoodenBarrelB");
+	const TCHAR* BarrelC = TEXT("/Game/Megascans/3D_Assets/WoodenBarrelC/SM_WoodenBarrelC");
+	const TCHAR* WoodBox = TEXT("/Game/Megascans/3D_Assets/WoodenBox/SM_WoodenBox");
+	const TCHAR* AmmoCrate = TEXT("/Game/Megascans/3D_Assets/WoodenAmmoCrate/SM_WoodenAmmoCrate");
+	const TCHAR* JuteJug = TEXT("/Game/Megascans/3D_Assets/JuteJug/SM_JuteJug");
+	const TCHAR* Stakes = TEXT("/Game/Megascans/3D_Assets/StakesAndWedges/SM_StakesAndWedges_00");
+	const TCHAR* WoodBoards = TEXT("/Game/CustomAssets/Corridor/SM_WoodenBoards_02_N1");
+	const TCHAR* BranchFence = TEXT("/Game/Meshes/Fences/Fence_H_Branch_01/SM_Fence_H_Branch_01");
+	const TCHAR* GraveA01 = TEXT("/Game/Megascans/3D_Assets/GraveA/SM_GraveA_01");
+	const TCHAR* WoodBowls = TEXT("/Game/Megascans/3D_Assets/WoodenBowls/SM_WoodenBowls_00");
+
+	const TCHAR* MossyStones[] = {
+		TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_00"),
+		TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_01"),
+		TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_02"),
+		TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_03"),
+	};
+	const TCHAR* MossClusters[] = {
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_00"),
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_01"),
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_02"),
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_04"),
+	};
+
+	const TCHAR* VfxFlameVent = TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent");
+	const TCHAR* VfxAshEmbers = TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers");
+	const TCHAR* VfxAmbientAsh = TEXT("/Game/Ashbound/VFX/NS_AmbientAsh.NS_AmbientAsh");
+	TArray<FVector> FlameVentLocations;
 
 	const TCHAR* Cliffs[] = {
 		TEXT("/Game/MS/3D/Huge_Nordic_Coastal_Cliff_venrdcgga/Smart/SM_venrdcgga_RM_N1"),
@@ -970,20 +1122,63 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	BuildMedievalCottage(S, Ref.X - 950,  Ref.Y + 1450, 148.0f);
 	BuildMedievalCottage(S, Ref.X + 850,  Ref.Y + 1450, -155.0f);
 
-	// Village well + blacksmith forge + signpost (clean PBR cobblestone terrain without Z-fighting slabs!)
-	S.AddOnTerrain(WellCrank, Ref.X + 120, Ref.Y - 160, 25.0f, FVector(1.25f), true, true, 0, 0, 10.0);
+	// Village well + blacksmith forge + signpost (forge shifted left/west out of spawn camera boom cone!)
+	S.AddOnTerrain(WellCrank, Ref.X + 180, Ref.Y - 120, 25.0f, FVector(1.25f), true, true, 0, 0, 10.0);
+	S.AddOnTerrain(BucketA, Ref.X + 275, Ref.Y - 175, 18.0f, FVector(1.05f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(BucketB, Ref.X + 110, Ref.Y - 220, -32.0f, FVector(1.0f), false, true, 0, 14000, 2.0);
 	S.AddOnTerrain(TownSign, Ref.X + 620, Ref.Y + 560, 40.0f, FVector(1.2f), true, true, 0, 0, 8.0);
-	S.AddOnTerrain(Furnace, Ref.X - 580, Ref.Y - 720, 45.0f, FVector(1.1f), true, true, 0, 0, 10.0);
-	S.AddOnTerrain(AnvilA, Ref.X - 420, Ref.Y - 560, 12.0f, FVector(1.1f), true, true, 0, 0, 4.0);
-	S.AddOnTerrain(Wheelbarrow, Ref.X + 620, Ref.Y - 680, -35.0f, FVector(1.0f), true, true, 0, 18000, 4.0);
-	S.AddLanternLight(Ref.X - 520, Ref.Y - 640, 160.0, FoundryFire, 4200.0f, 1100.0f);
+	auto GetMeshHeight = [&](const TCHAR* MeshPath, double ScaleZ) -> double
+	{
+		if (UStaticMesh* M = S.LoadMesh(MeshPath))
+		{
+			const FBox B = M->GetBoundingBox();
+			if (B.IsValid)
+			{
+				return (B.Max.Z - B.Min.Z) * ScaleZ;
+			}
+		}
+		return 75.0;
+	};
+	const double RefugeAnvilH = GetMeshHeight(AnvilA, 1.1) - 4.0;
+	const double RefugeTableH = GetMeshHeight(WoodTable, 1.08) - 4.0;
+	const double FoundryAnvilH = GetMeshHeight(AnvilA, 1.4) - 6.0;
+	const double RefugeForgeH = GetMeshHeight(Furnace, 1.1) - 10.0;
+	const double FoundryFurnaceH = GetMeshHeight(Furnace, 1.85) - 28.0;
+	const double CampFurnaceH = GetMeshHeight(Furnace, 0.68) - 12.0;
+
+	// Relocated blacksmith forge cluster (clearly framed off to the left, zero camera clip on spawn!)
+	const double ForgeX = Ref.X - 960.0;
+	const double ForgeY = Ref.Y - 20.0;
+	S.AddOnTerrain(Furnace, ForgeX, ForgeY, 20.0f, FVector(1.1f), true, true, 0, 0, 10.0);
+	FlameVentLocations.Add(FVector(ForgeX, ForgeY, SampleHeight(ForgeX, ForgeY) + RefugeForgeH * 0.42));
+	S.AddOnTerrain(AnvilA, ForgeX + 175.0, ForgeY + 135.0, 12.0f, FVector(1.1f), true, true, 0, 0, 4.0);
+	S.AddOnTerrain(Hammer, ForgeX + 185.0, ForgeY + 150.0, 48.0f, FVector(1.15f), false, false, 0, 12000, -RefugeAnvilH);
+	S.AddOnTerrain(Tongs, ForgeX + 150.0, ForgeY + 125.0, -25.0f, FVector(1.1f), false, false, 0, 12000, -RefugeAnvilH);
+	S.AddOnTerrain(Bellows, ForgeX - 155.0, ForgeY + 95.0, 120.0f, FVector(1.15f), true, true, 0, 16000, 4.0);
+	S.AddOnTerrain(WoodTrough, ForgeX + 260.0, ForgeY - 85.0, 15.0f, FVector(1.05f), true, true, 0, 16000, 4.0);
+	S.AddOnTerrain(BucketA, ForgeX + 310.0, ForgeY - 12.0, 55.0f, FVector(1.0f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(WoodBox, ForgeX - 140.0, ForgeY - 160.0, 10.0f, FVector(1.0f), true, true, 0, 16000, 6.0);
+	S.AddLanternLight(ForgeX + 45.0, ForgeY + 25.0, 145.0, FoundryFire, 2100.0f, 950.0f);
+
+	// Village tavern/market life props (kept clear of SpawnPos ±260cm & camera boom!)
+	S.AddOnTerrain(WoodTable, Ref.X + 760.0, Ref.Y - 260.0, -35.0f, FVector(1.08f), true, true, 0, 16000, 4.0);
+	S.AddOnTerrain(WoodBench, Ref.X + 685.0, Ref.Y - 340.0, -35.0f, FVector(1.05f), true, true, 0, 16000, 4.0);
+	S.AddOnTerrain(JuteJug, Ref.X + 780.0, Ref.Y - 245.0, 22.0f, FVector(1.05f), false, true, 0, 14000, -RefugeTableH);
+	S.AddOnTerrain(WoodBowls, Ref.X + 735.0, Ref.Y - 275.0, 65.0f, FVector(1.1f), false, false, 0, 12000, -RefugeTableH);
+	S.AddOnTerrain(Candles1, Ref.X + 755.0, Ref.Y - 265.0, 12.0f, FVector(1.15f), false, false, 0, 12000, -RefugeTableH);
+	S.AddOnTerrain(BarrelStand, Ref.X + 940.0, Ref.Y - 460.0, -52.0f, FVector(1.08f), true, true, 0, 16000, 6.0);
+	S.AddOnTerrain(WoodBox, Ref.X + 860.0, Ref.Y - 580.0, 18.0f, FVector(1.05f), true, true, 0, 16000, 4.0);
+	S.AddOnTerrain(BarrelC, Ref.X + 1020.0, Ref.Y - 390.0, 40.0f, FVector(1.05f), true, true, 0, 16000, 8.0);
+	S.AddOnTerrain(Wheelbarrow, Ref.X + 820.0, Ref.Y - 760.0, -35.0f, FVector(1.0f), true, true, 0, 18000, 4.0);
+	S.AddOnTerrain(Candles2, Ref.X + 520.0, Ref.Y + 480.0, 25.0f, FVector(1.3f), false, false, 0, 14000, 2.0);
+	S.AddOnTerrain(Candles3, Ref.X + 360.0, Ref.Y + 380.0, -15.0f, FVector(1.25f), false, false, 0, 14000, 2.0);
 
 	// Hero framing Gothic Arch right along the exit road facing NE toward Hollow Citadel!
 	S.AddOnTerrain(ArchGothic, Ref.X + 1850, Ref.Y + 1850, -45.0f, FVector(2.2f), true, true, 0, 0, 30.0);
-	BuildLanternPost(S, Ref.X + 1500, Ref.Y + 2100, WarmLantern, 3600.0f, 1300.0f);
-	BuildLanternPost(S, Ref.X + 2150, Ref.Y + 1550, WarmLantern, 3600.0f, 1300.0f);
+	BuildLanternPost(S, Ref.X + 1500, Ref.Y + 2100, WarmLantern, 1500.0f, 1150.0f);
+	BuildLanternPost(S, Ref.X + 2150, Ref.Y + 1550, WarmLantern, 1500.0f, 1150.0f);
 
-	// Perimeter low mossy village stone walls & small graveyard
+	// Perimeter low mossy village stone walls, wooden branch fences & expanded graveyard
 	for (int32 I = 0; I < 14; ++I)
 	{
 		const float Ang = (I / 14.0f) * 2.0f * PI;
@@ -994,24 +1189,43 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const double WY = Ref.Y + FMath::Sin(Ang) * 2350.0;
 		S.AddOnTerrain(MossyWall, WX, WY, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.0f, 1.8f, 1.8f), true, true, 0, 0, 22.0);
 	}
-	for (int32 I = 0; I < 6; ++I)
+	for (int32 I = 0; I < 5; ++I)
 	{
-		S.AddOnTerrain((I & 1) ? GraveA : GraveB, Ref.X - 1850 + I * 190.0, Ref.Y - 650 + (I % 2) * 240.0, Rng.FRandRange(-20, 20), FVector(1.1f), true, true, 0, 18000, 6.0);
+		S.AddOnTerrain(BranchFence, Ref.X - 1960.0 + I * 195.0, Ref.Y - 940.0 + (I % 2) * 35.0, 12.0f, FVector(1.05f), true, true, 0, 18000, 10.0);
 	}
+	for (int32 I = 0; I < 8; ++I)
+	{
+		const TCHAR* GM = (I % 3 == 0) ? GraveA01 : ((I & 1) ? GraveA : GraveB);
+		S.AddOnTerrain(GM, Ref.X - 1920 + (I % 4) * 215.0, Ref.Y - 700 + (I / 4) * 290.0, Rng.FRandRange(-20, 20), FVector(1.1f), true, true, 0, 18000, 6.0);
+	}
+	S.AddOnTerrain(Candles2, Ref.X - 1650.0, Ref.Y - 560.0, 42.0f, FVector(1.3f), false, false, 0, 14000, 2.0);
 
-	// 3. RUINED GATE (Crossroads — freestanding 360° Gothic arches & columns, zero floating half-arches!)
+	// 3. RUINED GATE (Crossroads — freestanding 360° Gothic arches & columns, skip 225° lantern so Grace_Crossroads stands solo!)
 	const FVector2D Xr = Sites[1].Pos;
 	for (int32 I = 0; I < 4; ++I)
 	{
 		const float A = (I * 90.0f + 45.0f);
 		const double Rad = FMath::DegreesToRadians(A);
 		S.AddOnTerrain(ArchGothic, Xr.X + FMath::Cos(Rad) * 1450.0, Xr.Y + FMath::Sin(Rad) * 1450.0, A + 90.0f, FVector(1.95f), true, true, 0, 0, 48.0);
-		S.AddOnTerrain(RomanCol, Xr.X + FMath::Cos(Rad) * 1920.0, Xr.Y + FMath::Sin(Rad) * 1920.0, A, FVector(1.65f), true, true, 0, 0, 42.0);
-		BuildLanternPost(S, Xr.X + FMath::Cos(Rad) * 1150.0, Xr.Y + FMath::Sin(Rad) * 1150.0, WarmLantern, 3200.0f, 1300.0f);
+		S.AddOnTerrain((I & 1) ? ExternalCol1 : ExternalCol2, Xr.X + FMath::Cos(Rad) * 1920.0, Xr.Y + FMath::Sin(Rad) * 1920.0, A, FVector(1.65f), true, true, 0, 0, 42.0);
+		if (FMath::Abs(A - 225.0f) > 15.0f) // ZERO decorative lantern post beside Grace_Crossroads!
+		{
+			BuildLanternPost(S, Xr.X + FMath::Cos(Rad) * 1150.0, Xr.Y + FMath::Sin(Rad) * 1150.0, WarmLantern, 1350.0f, 1100.0f);
+		}
 	}
 	S.AddOnTerrain(TownSign, Xr.X + 480, Xr.Y - 460, 135.0f, FVector(1.25f), true, true, 0, 0, 8.0);
 	S.AddOnTerrain(StoneCoffin, Xr.X - 1100, Xr.Y + 950, 28.0f, FVector(1.25f), true, true, 0, 0, 12.0);
+	S.AddOnTerrain(Candles2, Xr.X - 1010, Xr.Y + 890, 15.0f, FVector(1.4f), false, false, 0, 14000, 2.0);
+	S.AddOnTerrain(Candles2, Xr.X - 1190, Xr.Y + 1015, -40.0f, FVector(1.35f), false, false, 0, 14000, 2.0);
 	S.AddOnTerrain(RuinWall, Xr.X - 1750, Xr.Y - 900, 62.0f, FVector(1.8f), true, true, 0, 0, 24.0);
+	S.AddOnTerrain(RubblePile1, Xr.X + 1280, Xr.Y - 1220, 35.0f, FVector(1.35f), true, true, 0, 22000, 14.0);
+	S.AddOnTerrain(RubblePile2, Xr.X - 1340, Xr.Y - 1160, -52.0f, FVector(1.25f), true, true, 0, 22000, 14.0);
+	for (int32 I = 0; I < 4; ++I)
+	{
+		const double Ang = FMath::DegreesToRadians(I * 90.0 + 18.0);
+		S.AddOnTerrain(Stakes, Xr.X + FMath::Cos(Ang) * 1680.0, Xr.Y + FMath::Sin(Ang) * 1680.0, I * 90.0f + 18.0f, FVector(1.25f), true, true, 0, 20000, 12.0);
+	}
+	S.AddOnTerrain(WoodBoards, Xr.X + 1620, Xr.Y + 980, 65.0f, FVector(1.2f), false, true, 0, 18000, 6.0);
 
 	// 4. HOLLOW GROVE (Vael — MaskedReaper Frost-Jade Sanctuary)
 	const FVector2D Gr = Sites[2].Pos;
@@ -1026,20 +1240,30 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	for (int32 I = 0; I < 10; ++I)
 	{
 		const float Ang = (I / 10.0f) * 2.0f * PI;
-		if (FMath::Abs(FMath::RadiansToDegrees(Ang) + 45.0f) < 32.0f) { continue; } // Keep entrance open!
+		if (FMath::Abs(FMath::RadiansToDegrees(Ang) - 315.0f) < 32.0f) { continue; } // Keep entrance (315°) open!
 		const double PX = Gr.X + FMath::Cos(Ang) * 2150.0;
 		const double PY = Gr.Y + FMath::Sin(Ang) * 2150.0;
 		S.AddOnTerrain((I & 1) ? RomanCol : ArchGothic, PX, PY, FMath::RadiansToDegrees(Ang) + 90.0f, FVector((I & 1) ? 1.85f : 1.75f), true, true, 0, 0, 28.0);
 		S.AddOnTerrain(Ivy[I % UE_ARRAY_COUNT(Ivy)], PX, PY, FMath::RadiansToDegrees(Ang), FVector(1.9f), false, false, 6000, 14000, 0.0);
+		// Overgrown mossy stones & moss clusters around rim (combat center R < 1500 stays wide & clear!)
+		S.AddOnTerrain(MossyStones[I % UE_ARRAY_COUNT(MossyStones)], Gr.X + FMath::Cos(Ang + 0.14f) * 1880.0, Gr.Y + FMath::Sin(Ang + 0.14f) * 1880.0, Rng.FRandRange(0, 360), FVector(1.45f), true, true, 0, 22000, 12.0);
+		S.AddOnTerrain(MossClusters[I % UE_ARRAY_COUNT(MossClusters)], Gr.X + FMath::Cos(Ang - 0.12f) * 1760.0, Gr.Y + FMath::Sin(Ang - 0.12f) * 1760.0, Rng.FRandRange(0, 360), FVector(1.55f), false, false, 6000, 16000, 4.0);
 		if ((I % 2) == 0)
 		{
-			BuildLanternPost(S, Gr.X + FMath::Cos(Ang) * 1650.0, Gr.Y + FMath::Sin(Ang) * 1650.0, GroveMist, 4800.0f, 1500.0f);
+			BuildLanternPost(S, Gr.X + FMath::Cos(Ang) * 1650.0, Gr.Y + FMath::Sin(Ang) * 1650.0, GroveMist, 1550.0f, 1250.0f);
 		}
 	}
+	// Fallen columns & rubble along outer Grove rim
+	S.Add(RomanCol, FTransform(FRotator(84.0f, 28.0f, 12.0f), FVector(Gr.X - 1880.0, Gr.Y - 920.0, SampleHeight(Gr.X - 1880.0, Gr.Y - 920.0) + 18.0), FVector(1.55f)), true, true, 0, 24000, 35.0);
+	S.AddOnTerrain(RubblePile1, Gr.X - 1780.0, Gr.Y - 820.0, 22.0f, FVector(1.3f), true, true, 0, 22000, 14.0);
+	S.AddOnTerrain(RubblePile3, Gr.X + 1620.0, Gr.Y + 1480.0, -68.0f, FVector(1.25f), true, true, 0, 22000, 14.0);
 	S.AddOnTerrain(ShrineStairs, Gr.X + 1650, Gr.Y - 1650, -45.0f, FVector(2.2f), true, true, 0, 0, 30.0);
 	S.AddOnTerrain(Bell1, Gr.X - 1800, Gr.Y + 1800, 45.0f, FVector(1.65f), true, true, 0, 0, 10.0);
+	S.AddOnTerrain(Bell3, Gr.X + 1280, Gr.Y + 1780, -25.0f, FVector(1.45f), true, true, 0, 0, 10.0);
+	S.AddOnTerrain(Candles1, Gr.X + 1580, Gr.Y - 1460, 15.0f, FVector(1.4f), false, false, 0, 14000, 2.0);
+	S.AddOnTerrain(ClayVase, Gr.X - 1540, Gr.Y + 1620, 38.0f, FVector(1.35f), false, true, 0, 16000, 4.0);
 
-	// 5. CINDER FOUNDRY (Orun — SevarogBloodred Molten Bastion, crisp Gothic stonework!)
+	// 5. CINDER FOUNDRY (Orun — SevarogBloodred Molten Bastion, walls deeply sunk 110cm!)
 	const FVector2D Fn = Sites[3].Pos;
 	for (int32 I = 0; I < 12; ++I)
 	{
@@ -1047,7 +1271,12 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		if (FMath::Abs(FMath::RadiansToDegrees(Ang) - 135.0f) < 35.0f) { continue; } // Keep entrance bridge open!
 		const double PX = Fn.X + FMath::Cos(Ang) * 2350.0;
 		const double PY = Fn.Y + FMath::Sin(Ang) * 2350.0;
-		S.AddOnTerrain((I % 3 == 0) ? CastleWall : ((I % 3 == 1) ? RuinWindow : RuinDoor), PX, PY, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.0f, 1.8f, 2.15f), true, true, 0, 0, 42.0);
+		S.AddOnTerrain((I % 3 == 0) ? CastleWall : ((I % 3 == 1) ? RuinWindow : RuinDoor), PX, PY, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.0f, 1.8f, 2.15f), true, true, 0, 0, 110.0);
+		if (I % 3 == 2)
+		{
+			const TCHAR* HC = (I % 2 == 0) ? HangChain0 : HangChain1;
+			S.Add(HC, FTransform(FRotator(0.0f, FMath::RadiansToDegrees(Ang), 0.0f), FVector(PX * 0.96 + Fn.X * 0.04, PY * 0.96 + Fn.Y * 0.04, SampleHeight(PX, PY) + 210.0), FVector(1.45f)), false, true, 0, 18000, 0.0);
+		}
 	}
 	for (int32 I = 0; I < 4; ++I)
 	{
@@ -1055,12 +1284,22 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const double R = FMath::DegreesToRadians(Ang);
 		const double FX = Fn.X + FMath::Cos(R) * 1950.0;
 		const double FY = Fn.Y + FMath::Sin(R) * 1950.0;
-		S.AddOnTerrain(Furnace, FX, FY, Ang + 180.0f, FVector(1.85f), true, true, 0, 0, 18.0);
+		S.AddOnTerrain(Furnace, FX, FY, Ang + 180.0f, FVector(1.85f), true, true, 0, 0, 28.0);
 		S.AddOnTerrain(Chimney, FX, FY, Ang + 180.0f, FVector(1.85f), false, true, 0, 0, -240.0);
-		S.AddLanternLight(FX, FY, 320.0, FoundryFire, 7800.0f, 2200.0f);
-		S.AddOnTerrain(Chains, Fn.X + FMath::Cos(R) * 1380.0, Fn.Y + FMath::Sin(R) * 1380.0, Ang, FVector(1.5f), false, true, 0, 16000, 6.0);
+		FlameVentLocations.Add(FVector(FX, FY, SampleHeight(FX, FY) + FoundryFurnaceH * 0.42));
+		S.AddLanternLight(FX, FY, 260.0, FoundryFire, 2600.0f, 1900.0f);
+		S.AddOnTerrain((I & 1) ? ChainsMS : Chains, Fn.X + FMath::Cos(R) * 1380.0, Fn.Y + FMath::Sin(R) * 1380.0, Ang, FVector(1.5f), false, true, 0, 16000, 6.0);
+		S.AddOnTerrain((I & 1) ? MetalPotA : MetalPotB, Fn.X + FMath::Cos(R + 0.25) * 1720.0, Fn.Y + FMath::Sin(R + 0.25) * 1720.0, Ang + 40.0f, FVector(1.25f), true, true, 0, 18000, 4.0);
 	}
 	S.AddOnTerrain(AnvilA, Fn.X + 950, Fn.Y - 820, 42.0f, FVector(1.4f), true, true, 0, 0, 6.0);
+	S.AddOnTerrain(AnvilC, Fn.X - 1180, Fn.Y - 980, -24.0f, FVector(1.35f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(AnvilE, Fn.X + 1480, Fn.Y + 420, 68.0f, FVector(1.35f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(Hammer, Fn.X + 995, Fn.Y - 790, 28.0f, FVector(1.2f), false, false, 0, 14000, -FoundryAnvilH);
+	S.AddOnTerrain(Tongs, Fn.X + 920, Fn.Y - 840, -18.0f, FVector(1.2f), false, false, 0, 14000, -FoundryAnvilH);
+	S.AddOnTerrain(AmmoCrate, Fn.X - 1420, Fn.Y + 520, 32.0f, FVector(1.2f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(Stakes, Fn.X - 1580, Fn.Y + 1120, -40.0f, FVector(1.35f), true, true, 0, 18000, 12.0);
+	S.AddOnTerrain(RubblePile1, Fn.X + 1650, Fn.Y - 1420, 18.0f, FVector(1.45f), true, true, 0, 22000, 16.0);
+	S.AddOnTerrain(RubblePile3, Fn.X - 1650, Fn.Y - 1340, -75.0f, FVector(1.4f), true, true, 0, 22000, 16.0);
 	S.AddOnTerrain(Skull, Fn.X - 650, Fn.Y + 720, 14.0f, FVector(2.1f), false, true, 0, 12000, 2.0);
 	S.AddOnTerrain(StoneCoffin, Fn.X + 1280, Fn.Y + 950, -32.0f, FVector(1.4f), true, true, 0, 0, 10.0);
 	// Ruined bridge entry from Crossroads into Foundry
@@ -1080,38 +1319,72 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	// Towering cathedral nave silhouette (visible all the way from Ash Refuge spawn!)
 	S.AddOnTerrain(CastleStairs, Ct.X - 1850, Ct.Y - 1950, 45.0f, FVector(2.4f), true, true, 0, 0, 30.0);
 	S.AddOnTerrain(ArchGothic, Ct.X - 1350, Ct.Y - 1400, 45.0f, FVector(2.8f), true, true, 0, 0, 32.0);
+	// Candle clusters flanking the grand stairway
+	S.AddOnTerrain(Candles1, Ct.X - 1680, Ct.Y - 1560, 45.0f, FVector(1.55f), false, false, 0, 16000, 2.0);
+	S.AddOnTerrain(Candles2, Ct.X - 1520, Ct.Y - 1720, -25.0f, FVector(1.5f), false, false, 0, 16000, 2.0);
+	S.AddOnTerrain(Candles3, Ct.X - 1940, Ct.Y - 1780, 18.0f, FVector(1.45f), false, false, 0, 16000, 2.0);
 	for (int32 I = 0; I < 10; ++I)
 	{
 		const float Ang = (I / 10.0f) * 2.0f * PI;
-		if (FMath::Abs(FMath::RadiansToDegrees(Ang) + 135.0f) < 38.0f) { continue; } // Keep grand stairway open!
+		if (FMath::Abs(FMath::RadiansToDegrees(Ang) - 225.0f) < 38.0f) { continue; } // Keep grand stairway (225°) open!
 		const double PX = Ct.X + FMath::Cos(Ang) * 2550.0;
 		const double PY = Ct.Y + FMath::Sin(Ang) * 2550.0;
 		const TCHAR* Piece = (I % 3 == 0) ? RuinDoor : ((I % 3 == 1) ? RuinWindow : RuinKit0);
-		S.AddOnTerrain(Piece, PX, PY, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.8f, 2.5f, 3.2f), true, true, 0, 0, 35.0);
-		S.AddOnTerrain(RomanCol, Ct.X + FMath::Cos(Ang) * 2050.0, Ct.Y + FMath::Sin(Ang) * 2050.0, FMath::RadiansToDegrees(Ang), FVector(2.4f, 2.4f, 3.1f), true, true, 0, 0, 25.0);
+		S.AddOnTerrain(Piece, PX, PY, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.8f, 2.5f, 3.2f), true, true, 0, 0, 45.0);
+		S.AddOnTerrain((I & 1) ? ExternalCol1 : ExternalCol2, Ct.X + FMath::Cos(Ang) * 2050.0, Ct.Y + FMath::Sin(Ang) * 2050.0, FMath::RadiansToDegrees(Ang), FVector(2.4f, 2.4f, 3.1f), true, true, 0, 0, 35.0);
 		if (I % 2 == 0)
 		{
-			BuildLanternPost(S, Ct.X + FMath::Cos(Ang) * 1680.0, Ct.Y + FMath::Sin(Ang) * 1680.0, CitadelGold, 5600.0f, 1700.0f);
+			BuildLanternPost(S, Ct.X + FMath::Cos(Ang) * 1680.0, Ct.Y + FMath::Sin(Ang) * 1680.0, CitadelGold, 1650.0f, 1450.0f);
+			S.AddOnTerrain(WallTrimKit, PX * 0.94 + Ct.X * 0.06, PY * 0.94 + Ct.Y * 0.06, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.1f), true, true, 0, 26000, 18.0);
+		}
+		if (I % 3 == 1)
+		{
+			const TCHAR* HC = (I & 1) ? HangChain2 : HangChain3;
+			S.Add(HC, FTransform(FRotator(0.0f, FMath::RadiansToDegrees(Ang), 0.0f), FVector(PX * 0.94 + Ct.X * 0.06, PY * 0.94 + Ct.Y * 0.06, SampleHeight(PX, PY) + 320.0), FVector(1.65f)), false, true, 0, 20000, 0.0);
 		}
 	}
 	S.AddOnTerrain(Bell2, Ct.X + 1650, Ct.Y + 1750, -135.0f, FVector(2.6f), true, true, 0, 0, 12.0);
+	S.AddOnTerrain(Bell3, Ct.X - 1420, Ct.Y + 1680, 35.0f, FVector(2.1f), true, true, 0, 0, 12.0);
 	S.AddOnTerrain(StoneCoffin, Ct.X + 1450, Ct.Y - 1200, 15.0f, FVector(1.5f), true, true, 0, 0, 12.0);
-	S.AddOnTerrain(ArchWay, Ct.X + 1850, Ct.Y + 1850, -45.0f, FVector(3.1f), true, true, 0, 0, 40.0);
+	S.AddOnTerrain(Candles2, Ct.X + 1320, Ct.Y - 1120, 42.0f, FVector(1.5f), false, false, 0, 16000, 2.0);
+	S.AddOnTerrain(Candles3, Ct.X + 1580, Ct.Y - 1290, -22.0f, FVector(1.45f), false, false, 0, 16000, 2.0);
+	S.AddOnTerrain(RubblePile1, Ct.X + 1720, Ct.Y - 1650, 28.0f, FVector(1.45f), true, true, 0, 22000, 16.0);
+	S.AddOnTerrain(RubblePile2, Ct.X - 1580, Ct.Y + 1420, -45.0f, FVector(1.4f), true, true, 0, 22000, 16.0);
+	// Replaced flat-topped standalone SM_ArchWay_01_N1 with grand Gothic arch + flanking external columns!
+	S.AddOnTerrain(ArchGothic, Ct.X + 1850, Ct.Y + 1850, -45.0f, FVector(2.9f), true, true, 0, 0, 42.0);
+	S.AddOnTerrain(ExternalCol1, Ct.X + 1520, Ct.Y + 2160, -45.0f, FVector(2.3f, 2.3f, 2.9f), true, true, 0, 0, 35.0);
+	S.AddOnTerrain(ExternalCol2, Ct.X + 2160, Ct.Y + 1520, -45.0f, FVector(2.3f, 2.3f, 2.9f), true, true, 0, 0, 35.0);
 
-	// Atmospheric depth handled cleanly by ExponentialHeightFog (skip broken checkerboard FogCard static mesh!)
-
-	// 6b. Campfires & Forge Braziers for the Living Patrol Camps (added before S.Flush() so they batch into HISMs!)
+	// 6b. Campfires & Forge Braziers for all 8 Living Patrol Camps (batched into HISMs + queued for live NS_FlameVent!)
 	auto AddCampfire = [&](double CX, double CY, FLinearColor LightCol, float Intensity, float Radius)
 	{
 		S.AddOnTerrain(Furnace, CX, CY, 35.0f, FVector(0.68f), true, true, 0, 22000, 12.0);
-		S.AddOnTerrain(TEXT("/Game/Megascans/3D_Assets/WoodenBarrelB/SM_WoodenBarrelB"), CX + 165.0, CY - 95.0, 18.0f, FVector(1.02f), true, true, 0, 18000, 10.0);
+		FlameVentLocations.Add(FVector(CX, CY, SampleHeight(CX, CY) + CampFurnaceH * 0.42));
+		S.AddOnTerrain(BarrelB, CX + 165.0, CY - 95.0, 18.0f, FVector(1.02f), true, true, 0, 18000, 10.0);
 		S.AddOnTerrain(TEXT("/Game/Megascans/3D_Assets/MossyLog/SM_MossyLog"), CX - 180.0, CY + 135.0, -40.0f, FVector(0.85f), true, true, 0, 18000, 14.0);
-		S.AddLanternLight(CX, CY, 130.0, LightCol, Intensity, Radius);
+		S.AddLanternLight(CX, CY, 130.0, LightCol, FMath::Clamp(Intensity, 1000.0f, 2200.0f), Radius);
 	};
-	AddCampfire(-6280.0, -5420.0, FoundryFire, 4200.0f, 1200.0f);  // Pilgrim's Crossing camp
-	AddCampfire(-17580.0, 2660.0, GroveMist,   3800.0f, 1150.0f);  // Mossroot Forest outpost
-	AddCampfire(6740.0,  -6220.0, FoundryFire, 5200.0f, 1450.0f);  // Foundry Approach forge brazier
+	AddCampfire(-6280.0, -5420.0, FoundryFire, 1800.0f, 1100.0f);  // Pilgrim's Crossing camp
+	AddCampfire(-17580.0, 2660.0, GroveMist,   1600.0f, 1050.0f);  // Mossroot Forest outpost
+	AddCampfire(6740.0,  -6220.0, FoundryFire, 2000.0f, 1250.0f);  // Foundry Approach forge brazier
 	S.AddOnTerrain(Chains, 6460.0, -6540.0, 28.0f, FVector(1.35f), false, true, 0, 16000, 6.0);
+
+	// Camp 7: Cinder Bridge Watch (9200, -8200)
+	AddCampfire(9200.0, -8200.0, FoundryFire, 1950.0f, 1200.0f);
+	S.AddOnTerrain(WoodBox, 9440.0, -8050.0, 24.0f, FVector(1.1f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(AmmoCrate, 9320.0, -8490.0, -18.0f, FVector(1.12f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(BarrelC, 8920.0, -8380.0, 40.0f, FVector(1.05f), true, true, 0, 18000, 10.0);
+	S.AddOnTerrain(Stakes, 8850.0, -7920.0, 32.0f, FVector(1.25f), true, true, 0, 18000, 12.0);
+	S.AddOnTerrain(Stakes, 9560.0, -8460.0, -145.0f, FVector(1.25f), true, true, 0, 18000, 12.0);
+
+	// Camp 8: Ashford Ruins (-3200, -8400)
+	AddCampfire(-3200.0, -8400.0, WarmLantern, 1750.0f, 1150.0f);
+	S.AddOnTerrain(RuinWall, -3560.0, -8220.0, 52.0f, FVector(1.65f), true, true, 0, 24000, 24.0);
+	S.AddOnTerrain(RubblePile1, -3420.0, -8580.0, -28.0f, FVector(1.25f), true, true, 0, 20000, 14.0);
+	S.AddOnTerrain(WoodBox, -2960.0, -8240.0, 14.0f, FVector(1.08f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(BarrelC, -2880.0, -8520.0, 65.0f, FVector(1.05f), true, true, 0, 18000, 10.0);
+	S.AddOnTerrain(Stakes, -2920.0, -8040.0, -35.0f, FVector(1.2f), true, true, 0, 18000, 12.0);
+	S.AddOnTerrain(Candles2, -3340.0, -8180.0, 20.0f, FVector(1.3f), false, false, 0, 14000, 2.0);
 
 	// 7. ROADSIDE LANDMARKS, ARCHES, LANTERNS, GRAVES & PAVING (every step feels hand-crafted!)
 	const TArray<TArray<FVector2D>>& Roads = GetRoads();
@@ -1144,7 +1417,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 					const double Side = ((static_cast<int32>(D) / 460 + RI) & 1) ? 1.0 : -1.0;
 					const FVector2D LP = P + Perp * (Side * 520.0);
 					const FLinearColor LCol = (RI == 1 || RI == 4) ? GroveMist : (RI == 2 ? FoundryFire : (RI == 3 ? CitadelGold : WarmLantern));
-					BuildLanternPost(S, LP.X, LP.Y, LCol, 3400.0f, 1150.0f);
+					BuildLanternPost(S, LP.X, LP.Y, LCol, 1350.0f, 1050.0f);
 				}
 				if (static_cast<int32>(D) % 3680 < 460 && Rng.FRand() < 0.55f)
 				{
@@ -1155,16 +1428,25 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		}
 	}
 
-	// 8. OUTER CLIFFS sealing ALL 4 horizon edges (deeply embedded & organic, zero floating shelves!)
+	// 8. OUTER CLIFFS sealing ALL 4 horizon edges (kept OUTSIDE all arenas so zero cliffs intrude on Foundry!)
 	for (int32 I = 0; I < 68; ++I)
 	{
 		const float Ang = (I / 68.0f) * 2.0f * PI;
-		const double R = Rng.FRandRange(25800.0, 30500.0);
+		const double R = Rng.FRandRange(29500.0, 33000.0);
 		const double CX = FMath::Cos(Ang) * R;
 		const double CY = FMath::Sin(Ang) * R;
 		const TCHAR* C = Cliffs[I % UE_ARRAY_COUNT(Cliffs)];
-		const float Scale = Rng.FRandRange(5.2f, 8.6f);
-		S.AddOnTerrain(C, CX, CY, FMath::RadiansToDegrees(Ang) + Rng.FRandRange(70.0f, 110.0f), FVector(Scale, Scale * Rng.FRandRange(0.9f, 1.25f), Scale * Rng.FRandRange(1.0f, 1.4f)), true, true, 0, 0, 620.0, false);
+		const float Scale = Rng.FRandRange(4.8f, 7.6f);
+		S.AddOnTerrain(C, CX, CY, FMath::RadiansToDegrees(Ang) + Rng.FRandRange(70.0f, 110.0f), FVector(Scale, Scale * Rng.FRandRange(0.9f, 1.25f), Scale * Rng.FRandRange(1.0f, 1.35f)), true, true, 0, 0, Scale * 240.0, false);
+	}
+	// Extra overlapping volcanic rock skirts well OUTSIDE Cinder Foundry ring so horizon is sealed with zero cliff wall inside arena!
+	for (int32 I = 0; I < 10; ++I)
+	{
+		const double T = I / 9.0;
+		const double SKX = Fn.X + FMath::Lerp(6200.0, 8400.0, T) + Rng.FRandRange(-250.0, 250.0);
+		const double SKY = Fn.Y + FMath::Lerp(-8200.0, -5600.0, T) + Rng.FRandRange(-250.0, 250.0);
+		const float Sc = Rng.FRandRange(3.8f, 5.4f);
+		S.AddOnTerrain(Cliffs[I % UE_ARRAY_COUNT(Cliffs)], SKX, SKY, Rng.FRandRange(110.0f, 175.0f), FVector(Sc, Sc * 1.15f, Sc * 1.1f), true, true, 0, 0, Sc * 260.0, false);
 	}
 	// Mid-ground organic Nordic rock formations & mossy embankments (deeply sunk, upright — zero floating overhang!)
 	for (int32 I = 0; I < 56; ++I)
@@ -1230,6 +1512,21 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	}
 
 	S.Flush();
+
+	// 9b. LIVE NIAGARA VFX (furnace/campfire flames, altar embers, drifting ambient ash — RTX 4050 friendly!)
+	for (int32 I = 0; I < FlameVentLocations.Num(); ++I)
+	{
+		SpawnVFX(World, VfxFlameVent, FlameVentLocations[I], FRotator::ZeroRotator, FVector(0.95f),
+			*FString::Printf(TEXT("VFX_FlameVent_%02d"), I));
+	}
+	SpawnVFX(World, VfxAshEmbers, FVector(Fn.X, Fn.Y, SampleHeight(Fn.X, Fn.Y) + 30.0), FRotator::ZeroRotator, FVector(2.0f), TEXT("VFX_Embers_Foundry"));
+	SpawnVFX(World, VfxAshEmbers, FVector(Ct.X, Ct.Y, SampleHeight(Ct.X, Ct.Y) + 30.0), FRotator::ZeroRotator, FVector(1.8f), TEXT("VFX_Embers_Citadel"));
+	SpawnVFX(World, VfxAshEmbers, FVector(Gr.X, Gr.Y, SampleHeight(Gr.X, Gr.Y) + 25.0), FRotator::ZeroRotator, FVector(1.4f), TEXT("VFX_Embers_Grove"));
+	SpawnVFX(World, VfxAmbientAsh, FVector(Xr.X, Xr.Y, SampleHeight(Xr.X, Xr.Y) + 180.0), FRotator::ZeroRotator, FVector(1.2f), TEXT("VFX_AmbientAsh_Crossroads"));
+	SpawnVFX(World, VfxAmbientAsh, FVector(Gr.X, Gr.Y, SampleHeight(Gr.X, Gr.Y) + 180.0), FRotator::ZeroRotator, FVector(1.2f), TEXT("VFX_AmbientAsh_Grove"));
+	SpawnVFX(World, VfxAmbientAsh, FVector(Fn.X, Fn.Y, SampleHeight(Fn.X, Fn.Y) + 180.0), FRotator::ZeroRotator, FVector(1.4f), TEXT("VFX_AmbientAsh_Foundry"));
+	SpawnVFX(World, VfxAmbientAsh, FVector(Ct.X, Ct.Y, SampleHeight(Ct.X, Ct.Y) + 200.0), FRotator::ZeroRotator, FVector(1.3f), TEXT("VFX_AmbientAsh_Citadel"));
+	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d FlameVents, 3 Ember pillars, and 4 AmbientAsh emitters"), FlameVentLocations.Num());
 
 	// 10. COHESIVE ELDEN RING STORMVEIL DUSK LIGHTING (NO clashing night HDRI vs warm sun!)
 	ADirectionalLight* SunActor = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 5000), FRotator(-18.0f, -52.0f, 0.0f));
@@ -1325,7 +1622,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	}
 	// Only Ash Refuge starts discovered; all other Sites of Grace play their unlock animation on first visit!
 	SpawnIdol(TEXT("Grace_AshRefuge"),      TEXT("Ash Refuge"),             true,  Ref.X + 420.0,  Ref.Y + 320.0);
-	SpawnIdol(TEXT("Grace_Crossroads"),     TEXT("Ruined Gate"),            false, Xr.X - 900.0,   Xr.Y - 900.0);
+	SpawnIdol(TEXT("Grace_Crossroads"),     TEXT("Ruined Gate"),            false, Xr.X - 740.0,   Xr.Y - 740.0);
 	SpawnIdol(TEXT("Grace_HollowGrove"),    TEXT("Hollow Grove Sanctuary"), false, Gr.X + 1850.0,  Gr.Y - 1900.0);
 	SpawnIdol(TEXT("Grace_CinderFoundry"),  TEXT("Cinder Foundry Gate"),    false, Fn.X - 1950.0,  Fn.Y + 1750.0);
 	SpawnIdol(TEXT("Grace_HollowCitadel"),  TEXT("Hollow Citadel Steps"),   false, Ct.X - 1950.0,  Ct.Y - 2100.0);
@@ -1337,6 +1634,10 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	SpawnLandmark(TEXT("Mossroot Waystone"),  TEXT("shrine"), -17800.0, 2500.0, NAME_None, TEXT("Grace_Mossroot"));
 	SpawnIdol(TEXT("Grace_AscentOverlook"),   TEXT("Ascent Overlook"),    false, 6200.0,   6200.0);
 	SpawnLandmark(TEXT("Ascent Overlook"),    TEXT("shrine"), 6200.0,   6200.0, NAME_None, TEXT("Grace_AscentOverlook"));
+
+	// Clean map pins for the 2 new mini-bosses (distinct short names!)
+	SpawnLandmark(TEXT("Pale Blade"),      TEXT("boss"), -17200.0, 2200.0, TEXT("MossrootBlade"));
+	SpawnLandmark(TEXT("Ashbound Knight"), TEXT("boss"),   6800.0, 6800.0, TEXT("CitadelKnight"));
 
 	// Subtle drifting amber ember wisps near shrines (NO blocky deer/cows!)
 	for (int32 I = 0; I < 24; ++I)
@@ -1350,7 +1651,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		if (Wisp) { Wisp->bMoth = true; Wisp->RoamRadius = 420.0f; }
 	}
 
-	// 11b. 14 LIVING ENEMY GUARDS ACROSS 6 CAMPS & PATROL POSTS (BP_AshboundDummy)
+	// 11b. 22 LIVING ENEMY GUARDS ACROSS 8 CAMPS & PATROL POSTS (BP_AshboundDummy)
 	struct FEnemySpawnDef
 	{
 		const TCHAR* Label;
@@ -1382,6 +1683,16 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		// Refuge Outer Watch (-9200, -7800) — 2 scouts
 		{ TEXT("Refuge_Scout_01"),   -9060.0, -7640.0, -138.0f, ECombatAIStyle::Duelist,   0.96f,  95.0f },
 		{ TEXT("Refuge_Scout_02"),   -9420.0, -7960.0,  -42.0f, ECombatAIStyle::Aggressor, 0.99f, 102.0f },
+		// Cinder Bridge Watch (9200, -8200) — 4 guards
+		{ TEXT("Bridge_Guard_01"),    8980.0, -8040.0,  135.0f, ECombatAIStyle::Aggressor, 1.06f, 128.0f },
+		{ TEXT("Bridge_Guard_02"),    9420.0, -7960.0,  165.0f, ECombatAIStyle::Duelist,   1.04f, 122.0f },
+		{ TEXT("Bridge_Guard_03"),    9140.0, -8560.0,   75.0f, ECombatAIStyle::Sentinel,  1.12f, 148.0f },
+		{ TEXT("Bridge_Guard_04"),    9540.0, -8340.0, -160.0f, ECombatAIStyle::Aggressor, 1.08f, 135.0f },
+		// Ashford Ruins (-3200, -8400) — 4 guards
+		{ TEXT("Ashford_Guard_01"),  -2980.0, -8180.0,  -45.0f, ECombatAIStyle::Duelist,   1.02f, 114.0f },
+		{ TEXT("Ashford_Guard_02"),  -3440.0, -8080.0,   25.0f, ECombatAIStyle::Aggressor, 1.05f, 124.0f },
+		{ TEXT("Ashford_Guard_03"),  -3120.0, -8760.0,   95.0f, ECombatAIStyle::Sentinel,  1.10f, 142.0f },
+		{ TEXT("Ashford_Guard_04"),  -3520.0, -8640.0,  140.0f, ECombatAIStyle::Duelist,   1.00f, 110.0f },
 	};
 	FActorSpawnParameters EnemySP;
 	EnemySP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -1415,9 +1726,9 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		}
 		++SpawnedGuards;
 	}
-	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d living camp/patrol guards across 6 locations"), SpawnedGuards);
+	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d living camp/patrol guards across 8 locations"), SpawnedGuards);
 
-	// 11c. 8 TREASURE CHESTS & GLOWING RELIC PICKUPS (AAshboundExplorationReward)
+	// 11c. 12 TREASURE CHESTS & GLOWING RELIC PICKUPS (AAshboundExplorationReward)
 	struct FRewardDef
 	{
 		FName Id;
@@ -1433,7 +1744,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		bool bRefill;
 	};
 	const FRewardDef Rewards[] = {
-		{ TEXT("Chest_RefugeForge"),     TEXT("Blacksmith's Supply Chest"), TEXT("Refuge smithing cache. +250 Ash • Consumables Refilled."), true,  Ref.X - 310.0,  Ref.Y - 620.0,  35.0f, 250, 0, 0, true  },
+		{ TEXT("Chest_RefugeForge"),     TEXT("Blacksmith's Supply Chest"), TEXT("Refuge smithing cache. +250 Ash • Consumables Refilled."), true,  ForgeX + 180.0, ForgeY + 280.0,  35.0f, 250, 0, 0, true  },
 		{ TEXT("Chest_PilgrimsCamp"),    TEXT("Pilgrim's Flask Cache"),     TEXT("A sacred vessel lies within. +1 Max Flask Charge • +200 Ash."), true, -6040.0, -5820.0, -25.0f, 200, 1, 0, false },
 		{ TEXT("Chest_Mossroot"),        TEXT("Mossroot Armament Chest"),   TEXT("Forged iron kunai pouch. +3 Max Kunai/Emblems • +300 Ash."), true, -18080.0, 2240.0,  55.0f, 300, 0, 3, false },
 		{ TEXT("Relic_Crossroads"),      TEXT("Crypt Ember Memory"),        TEXT("Echoes of the Ruined Gate wardens. +400 Ash."), false, Xr.X - 1220.0, Xr.Y + 860.0, 0.0f, 400, 0, 0, false },
@@ -1441,6 +1752,11 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		{ TEXT("Chest_CitadelOverlook"), TEXT("Citadel Vanguard Chest"),    TEXT("Regent's war chest. +4 Max Kunai/Emblems • +500 Ash."), true, 6540.0, 5860.0, -40.0f, 500, 0, 4, false },
 		{ TEXT("Relic_GroveLog"),        TEXT("Hollow Grove Echo"),         TEXT("A lingering ember tucked by mossy timber. +350 Ash • Consumables Refilled."), false, -7480.0, 5940.0, 0.0f, 350, 0, 0, true },
 		{ TEXT("Chest_Graveyard"),       TEXT("Graveyard Reliquary"),       TEXT("Offerings left for the fallen. +300 Ash."), true, Ref.X - 1680.0, Ref.Y - 460.0, 82.0f, 300, 0, 0, false },
+		// 4 new treasure chests & relics across new camps & mini-boss routes!
+		{ TEXT("Chest_CinderBridge"),    TEXT("Bridge Watch Strongbox"),    TEXT("Smuggled iron blades. +4 Max Kunai • +420 Ash."), true, 9560.0, -8260.0, -110.0f, 420, 0, 4, false },
+		{ TEXT("Chest_AshfordRuins"),    TEXT("Ashford Reliquary Chest"),   TEXT("Lost pilgrim's gourd. +1 Max Flask Charge • +380 Ash."), true, -2920.0, -8640.0, 42.0f, 380, 1, 0, false },
+		{ TEXT("Relic_CitadelSteps"),    TEXT("Hollow Regent's Echo"),      TEXT("A blazing memory on the ascent. +550 Ash • Consumables Refilled."), false, 9850.0, 10150.0, 0.0f, 550, 0, 0, true },
+		{ TEXT("Chest_GroveSanctum"),    TEXT("Mossroot Relic Chest"),      TEXT("Warden's travel coffer. +480 Ash • Consumables Refilled."), true, -16750.0, 2650.0, -65.0f, 480, 0, 0, true },
 	};
 	int32 SpawnedRewards = 0;
 	for (const FRewardDef& RD : Rewards)
@@ -1461,7 +1777,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	}
 	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d treasure chests & glowing relic pickups"), SpawnedRewards);
 
-	// 12. CROSSROADS MINI-BOSS + THREE UNIQUE PARAGON MAIN BOSSES + FULL-VALLEY STATIC NAVMESH
+	// 12. 3 MINI-BOSSES + 3 UNIQUE PARAGON MAIN BOSSES + FULL-VALLEY STATIC NAVMESH
 	struct FBossSite
 	{
 		FVector2D P;
@@ -1479,6 +1795,14 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		{ Xr + FVector2D(280.0, 260.0), Sites[1].Z, TEXT("CrossroadsWarden"), TEXT("GATEKEEPER MALAKOR"),
 			ECombatAIStyle::Duelist, 1.04f, 210.0f, 450,
 			TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Skins/Tier_1/Sevarog_Red/Meshes/SevarogBloodred.SevarogBloodred"), nullptr },
+		{ FVector2D(-17200.0, 2200.0), static_cast<float>(SampleHeight(-17200.0, 2200.0)), TEXT("MossrootBlade"), TEXT("KAELEN, PALE BLADE"),
+			ECombatAIStyle::Duelist, 1.12f, 235.0f, 520,
+			TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Meshes/KwangAlbino.KwangAlbino"),
+			TEXT("/Game/Ashbound/Animations/Kwang/ABP_Kwang") },
+		{ FVector2D(6800.0, 6800.0), static_cast<float>(SampleHeight(6800.0, 6800.0)), TEXT("CitadelKnight"), TEXT("SER ALDRIC, ASHBOUND KNIGHT"),
+			ECombatAIStyle::Aggressor, 1.18f, 255.0f, 680,
+			TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Novaborn/Meshes/Greystone_Novaborn.Greystone_Novaborn"),
+			TEXT("/Game/Ashbound/Animations/Greystone/ABP_Greystone") },
 		{ Gr, Sites[2].Z, TEXT("GroveGuardian"), TEXT("VAEL, FROSTBLADE RONIN"),
 			ECombatAIStyle::Duelist, 1.22f, 260.0f, 650,
 			TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Skins/Tier2/Kwang_Manbun_Zombie/Meshes/KwangFrostwalker.KwangFrostwalker"),
@@ -1545,27 +1869,59 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		Enc->BonusAsh = BS.Bonus;
 	}
 
-	// Single clean Static NavMesh bounds covering the playable valley (all 6 camps, roads, Crossroads & 3 boss courts; outer cliffs excluded).
-	if (ANavMeshBoundsVolume* Nav = World->SpawnActor<ANavMeshBoundsVolume>(FVector(-1500.0, 1000.0, 600.0), FRotator::ZeroRotator))
+	// Single clean Static NavMesh bounds covering the full playable valley (all 8 camps, roads, Crossroads & 6 bosses/mini-bosses).
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	if (!NavSys)
 	{
-		Nav->SetActorLabel(TEXT("AshboundValleyNavBounds"));
-		SetValleyNavBrush(Nav);
-		Nav->GetBrushComponent()->SetMobility(EComponentMobility::Movable);
-		Nav->SetActorLocation(FVector(-1500.0, 1000.0, 600.0));
-		Nav->GetBrushComponent()->SetMobility(EComponentMobility::Static);
-		if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+		FNavigationSystem::AddNavigationSystemToWorld(*World, FNavigationSystemRunMode::EditorMode, nullptr, true, false);
+		NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	}
+	ANavMeshBoundsVolume* NavBoundsActor = World->SpawnActor<ANavMeshBoundsVolume>(FVector(-1000.0, 1000.0, 600.0), FRotator::ZeroRotator);
+	if (NavBoundsActor)
+	{
+		NavBoundsActor->SetActorLabel(TEXT("AshboundValleyNavBounds"));
+		SetValleyNavBrush(NavBoundsActor);
+		NavBoundsActor->GetBrushComponent()->SetMobility(EComponentMobility::Movable);
+		NavBoundsActor->SetActorLocation(FVector(-1000.0, 1000.0, 600.0));
+		NavBoundsActor->GetBrushComponent()->SetMobility(EComponentMobility::Static);
+		NavBoundsActor->GetBrushComponent()->UpdateBounds();
+	}
+
+	// Ensure a real ARecastNavMesh actor exists BEFORE registering bounds & building so maxTiles > 0 and tiles save cleanly!
+	auto CountRecastNavMeshes = [](UWorld* W) -> int32
+	{
+		int32 Count = 0;
+		for (TActorIterator<ARecastNavMesh> It(W); It; ++It) { ++Count; }
+		return Count;
+	};
+	if (CountRecastNavMeshes(World) == 0)
+	{
+		if (NavSys)
 		{
-			NavSys->OnNavigationBoundsUpdated(Nav);
+			NavSys->GetDefaultNavDataInstance(FNavigationSystem::Create);
+		}
+		if (CountRecastNavMeshes(World) == 0)
+		{
+			ARecastNavMesh* SpawnedNav = World->SpawnActor<ARecastNavMesh>(FVector::ZeroVector, FRotator::ZeroRotator);
+			if (SpawnedNav)
+			{
+				SpawnedNav->SetActorLabel(TEXT("RecastNavMesh-Default"));
+				if (NavSys)
+				{
+					NavSys->RequestRegistrationDeferred(*SpawnedNav);
+				}
+			}
 		}
 	}
 
-	// Configure Static RecastNavMesh BEFORE build so built tiles save cleanly and UE never flashes "NAVMESH NEEDS TO BE REBUILT"!
+	// Configure Dynamic RecastNavMesh so navigation always generates cleanly around every static mesh on load
+	// (no stale 0-tile static NavMesh or red "NAVMESH NEEDS TO BE REBUILT" banner!).
 	auto ConfigureStaticNavMesh = [](ARecastNavMesh* NavMesh)
 	{
 		if (!NavMesh) { return; }
 		if (FBoolProperty* ForceProp = FindFProperty<FBoolProperty>(ARecastNavMesh::StaticClass(), TEXT("bForceRebuildOnLoad")))
 		{
-			ForceProp->SetPropertyValue_InContainer(NavMesh, false);
+			ForceProp->SetPropertyValue_InContainer(NavMesh, true);
 		}
 		if (FFloatProperty* TileProp = FindFProperty<FFloatProperty>(ARecastNavMesh::StaticClass(), TEXT("TileSizeUU")))
 		{
@@ -1573,19 +1929,45 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		}
 		if (FEnumProperty* P = FindFProperty<FEnumProperty>(ARecastNavMesh::StaticClass(), TEXT("RuntimeGeneration")))
 		{
-			P->GetUnderlyingProperty()->SetIntPropertyValue(P->ContainerPtrToValuePtr<void>(NavMesh), static_cast<int64>(ERuntimeGenerationType::Static));
+			P->GetUnderlyingProperty()->SetIntPropertyValue(P->ContainerPtrToValuePtr<void>(NavMesh), static_cast<int64>(ERuntimeGenerationType::Dynamic));
 		}
 	};
 	for (TActorIterator<ARecastNavMesh> It(World); It; ++It)
 	{
 		ConfigureStaticNavMesh(*It);
 	}
-	FNavigationSystem::Build(*World);
+	if (NavSys && NavBoundsActor)
+	{
+		NavSys->OnNavigationBoundsAdded(NavBoundsActor);
+		NavSys->OnNavigationBoundsUpdated(NavBoundsActor);
+		NavSys->Build();
+	}
+	else if (NavSys)
+	{
+		NavSys->Build();
+	}
+	else
+	{
+		FNavigationSystem::Build(*World);
+	}
+	int32 TotalNavActors = 0;
+	int32 TotalNavTiles = 0;
 	for (TActorIterator<ARecastNavMesh> It(World); It; ++It)
 	{
+		++TotalNavActors;
 		ConfigureStaticNavMesh(*It);
 		It->MarkPackageDirty();
-		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Static NavMesh built: %d tiles (bForceRebuildOnLoad=false)"), It->GetNavMeshTilesCount());
+		const int32 Tiles = It->GetNavMeshTilesCount();
+		TotalNavTiles += Tiles;
+		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Static NavMesh built: %s -> %d tiles (bForceRebuildOnLoad=false)"), *It->GetName(), Tiles);
+	}
+	if (TotalNavActors == 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[MSWorld] WARNING: No RecastNavMesh actor found!"));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Dynamic RecastNavMesh configured: Actors=%d InitialTiles=%d (rebuilds cleanly on load)"), TotalNavActors, TotalNavTiles);
 	}
 
 	// Safety edge walls preventing leaving the cliff rim

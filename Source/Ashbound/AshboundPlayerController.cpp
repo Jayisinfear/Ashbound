@@ -490,8 +490,8 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 	else if (FullAuditStage == 1)
 	{
 		if (P) { P->SetCanBeDamaged(false); }
-		if (Elapsed > 1.2) { TakeShot(TEXT("02_spawn_hud_back.png")); }
-		if (Elapsed > 2.0) { Advance(); }
+		if (Elapsed > 4.0) { TakeShot(TEXT("02_spawn_hud_back.png")); }
+		if (Elapsed > 4.8) { Advance(); }
 	}
 	else if (FullAuditStage == 2)
 	{
@@ -571,7 +571,8 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 			{
 				if (UCombatAIComponent* AI = B->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
 			}
-			FastTravelToWorldLocation(FVector2D(-11650.0, 10600.0), FText::FromString(TEXT("Hollow Grove Sanctuary")));
+			const bool bFT = FastTravelToWorldLocation(FVector2D(-11650.0, 10600.0), FText::FromString(TEXT("Hollow Grove Sanctuary")));
+			UE_LOG(LogAshbound, Display, TEXT("[FullAudit] FastTravel Hollow Grove=%d"), bFT ? 1 : 0);
 			FullAuditActionStage = 9;
 		}
 		else if (!bFastTravelInProgress && Elapsed > 2.4)
@@ -594,7 +595,8 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 			{
 				if (UCombatAIComponent* AI = B->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
 			}
-			FastTravelToWorldLocation(FVector2D(11550.0, -9750.0), FText::FromString(TEXT("Cinder Foundry Gate")));
+			const bool bFT = FastTravelToWorldLocation(FVector2D(11550.0, -9750.0), FText::FromString(TEXT("Cinder Foundry Gate")));
+			UE_LOG(LogAshbound, Display, TEXT("[FullAudit] FastTravel Cinder Foundry=%d"), bFT ? 1 : 0);
 			FullAuditActionStage = 10;
 		}
 		else if (!bFastTravelInProgress && Elapsed > 2.4)
@@ -617,7 +619,8 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 			{
 				if (UCombatAIComponent* AI = B->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
 			}
-			FastTravelToWorldLocation(FVector2D(10550.0, 11400.0), FText::FromString(TEXT("Hollow Citadel Steps")));
+			const bool bFT = FastTravelToWorldLocation(FVector2D(10550.0, 11400.0), FText::FromString(TEXT("Hollow Citadel Steps")));
+			UE_LOG(LogAshbound, Display, TEXT("[FullAudit] FastTravel Hollow Citadel=%d"), bFT ? 1 : 0);
 			FullAuditActionStage = 11;
 		}
 		else if (!bFastTravelInProgress && Elapsed > 2.4)
@@ -720,11 +723,115 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 			FullAuditActionStage = 17;
 		}
 		if (Elapsed > 1.2) { TakeShot(TEXT("18_cutscene_ithren_citadel.png")); }
-		if (Elapsed > 1.8) { SkipActiveCutscene(); Advance(); }
+		if (Elapsed > 1.8) { SkipActiveCutscene(); if (P) { SetViewTarget(P); } Advance(); }
+	}
+	else if (FullAuditStage == 18)
+	{
+		if (FullAuditActionStage != 18)
+		{
+			AAshboundBossCharacter* Kaelen = FindBoss(TEXT("KAELEN"));
+			if (Kaelen)
+			{
+				if (UCombatAIComponent* AI = Kaelen->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
+				const FVector BL = Kaelen->GetActorLocation();
+				const FVector Fwd = Kaelen->GetActorForwardVector();
+				if (P) { P->SetActorLocation(BL + Fwd * 420.0f, false, nullptr, ETeleportType::TeleportPhysics); }
+				SetAuditCam(BL + Fwd * 360.0f + FVector(0.0f, 0.0f, 75.0f), BL + FVector(0.0f, 0.0f, 60.0f));
+			}
+			else
+			{
+				FHitResult Hit;
+				FCollisionQueryParams QP(SCENE_QUERY_STAT(AuditKaelen), false, P);
+				const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, FVector(-17200.0, 2200.0, 20000.0), FVector(-17200.0, 2200.0, -20000.0), ECC_WorldStatic, QP);
+				const FVector BaseLoc = bHit ? Hit.ImpactPoint : FVector(-17200.0, 2200.0, 120.0);
+				SetAuditCam(BaseLoc + FVector(380.0f, -260.0f, 165.0f), BaseLoc + FVector(0.0f, 0.0f, 70.0f));
+			}
+			FullAuditActionStage = 18;
+		}
+		if (Elapsed > 1.1) { TakeShot(TEXT("19_miniboss_kaelen_mossroot.png")); }
+		if (Elapsed > 1.7) { if (P) { SetViewTarget(P); } Advance(); }
+	}
+	else if (FullAuditStage == 19)
+	{
+		if (FullAuditActionStage != 19)
+		{
+			AAshboundBossCharacter* Aldric = FindBoss(TEXT("ALDRIC"));
+			if (Aldric)
+			{
+				if (UCombatAIComponent* AI = Aldric->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
+				const FVector BL = Aldric->GetActorLocation();
+				const FVector Fwd = Aldric->GetActorForwardVector();
+				if (P) { P->SetActorLocation(BL + Fwd * 440.0f, false, nullptr, ETeleportType::TeleportPhysics); }
+				SetAuditCam(BL + Fwd * 380.0f + FVector(0.0f, 0.0f, 80.0f), BL + FVector(0.0f, 0.0f, 65.0f));
+			}
+			else
+			{
+				FHitResult Hit;
+				FCollisionQueryParams QP(SCENE_QUERY_STAT(AuditAldric), false, P);
+				const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, FVector(6800.0, 6800.0, 20000.0), FVector(6800.0, 6800.0, -20000.0), ECC_WorldStatic, QP);
+				const FVector BaseLoc = bHit ? Hit.ImpactPoint : FVector(6800.0, 6800.0, 120.0);
+				SetAuditCam(BaseLoc + FVector(-380.0f, -260.0f, 170.0f), BaseLoc + FVector(0.0f, 0.0f, 75.0f));
+			}
+			FullAuditActionStage = 19;
+		}
+		if (Elapsed > 1.1) { TakeShot(TEXT("20_miniboss_aldric_citadel.png")); }
+		if (Elapsed > 1.7) { if (P) { SetViewTarget(P); } Advance(); }
+	}
+	else if (FullAuditStage == 20)
+	{
+		if (FullAuditActionStage != 20)
+		{
+			if (AAshboundBossCharacter* Vael = FindBoss(TEXT("VAEL")))
+			{
+				if (AAshboundCharacter* PCChar = Cast<AAshboundCharacter>(P))
+				{
+					PCChar->ClearLockOn();
+					const FVector BL = Vael->GetActorLocation();
+					const FVector Fwd = Vael->GetActorForwardVector().GetSafeNormal2D();
+					const FVector StandLoc = BL + (Fwd.IsNearlyZero() ? FVector(560.0f, 0.0f, 0.0f) : Fwd * 560.0f);
+					PCChar->SetActorLocation(StandLoc, false, nullptr, ETeleportType::TeleportPhysics);
+					const FRotator FaceBoss = (BL - StandLoc).Rotation();
+					PCChar->SetActorRotation(FRotator(0.0f, FaceBoss.Yaw, 0.0f));
+					SetControlRotation(FRotator(-8.0f, FaceBoss.Yaw, 0.0f));
+					SetViewTarget(PCChar);
+					if (UCombatAIComponent* AI = Vael->GetCombatAIComponent())
+					{
+						AI->SetCinematicPaused(false);
+						AI->ActivateEncounter(PCChar);
+					}
+				}
+			}
+			FullAuditActionStage = 20;
+		}
+		if (Elapsed > 1.1) { TakeShot(TEXT("21_active_boss_hud.png")); }
+		if (Elapsed > 1.7) { Advance(); }
+	}
+	else if (FullAuditStage == 21)
+	{
+		if (FullAuditActionStage != 21)
+		{
+			if (AAshboundBossCharacter* Orun = FindBoss(TEXT("ORUN")))
+			{
+				if (UCombatAIComponent* AI = Orun->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
+				const FVector BL = Orun->GetActorLocation();
+				if (P) { P->SetActorLocation(BL + FVector(-480.0f, 480.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics); }
+				const FVector DirFromCenter = FVector2D(BL.X, BL.Y).IsNearlyZero() ? FVector(1.0f, -1.0f, 0.0f).GetSafeNormal() : FVector(BL.X, BL.Y, 0.0f).GetSafeNormal();
+				const FVector CamLoc = BL - DirFromCenter * 820.0f + FVector(-220.0f, 220.0f, 240.0f);
+				const FVector LookLoc = BL + DirFromCenter * 220.0f + FVector(0.0f, 0.0f, 95.0f);
+				SetAuditCam(CamLoc, LookLoc);
+			}
+			else
+			{
+				SetAuditCam(FVector(10700.0f, -8900.0f, 280.0f), FVector(11900.0f, -10100.0f, 120.0f));
+			}
+			FullAuditActionStage = 21;
+		}
+		if (Elapsed > 1.1) { TakeShot(TEXT("22_foundry_arena_wide.png")); }
+		if (Elapsed > 1.7) { if (P) { SetViewTarget(P); } Advance(); }
 	}
 	else
 	{
-		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] COMPLETE — 18 live-game PIE screenshots saved to %s"), *OutDir);
+		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] COMPLETE — 22 live-game PIE screenshots saved to %s"), *OutDir);
 		bFullAudit = false;
 		FPlatformMisc::RequestExit(false);
 	}
@@ -996,15 +1103,11 @@ void AAshboundPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason
 		GetWorld()->GetTimerManager().ClearTimer(Act2RevealTimerHandle);
 		GetWorld()->GetTimerManager().ClearTimer(CourtyardWatchTimerHandle);
 		GetWorld()->GetTimerManager().ClearTimer(WorldNoticeTimer);
-		GetWorld()->GetTimerManager().ClearTimer(FastTravelDelayTimer);
-		GetWorld()->GetTimerManager().ClearTimer(FastTravelFinishTimer);
 	}
-	if (bFastTravelInProgress)
-	{
-		bFastTravelInProgress = false;
-		SetIgnoreMoveInput(false);
-		SetIgnoreLookInput(false);
-	}
+	CancelPendingFastTravel();
+	PendingBossAfterAct3.Reset();
+	PendingGuardianAfterIntro.Reset();
+	PendingGuardianIntroId = NAME_None;
 	if (IsValid(CinematicDirector))
 	{
 		CinematicDirector->OnCutsceneFinished.RemoveAll(this);
@@ -1081,6 +1184,7 @@ void AAshboundPlayerController::LoadPlayerSave()
 		JourneyGuideStep = FMath::Min<uint8>(Save->JourneyGuideStep, 10);
 		ClaimedExplorationRewardsSaved = Save->ClaimedExplorationRewards;
 		DiscoveredGracesSaved = Save->DiscoveredGraces;
+		PlayedGuardianIntrosSaved = Save->PlayedGuardianIntros;
 		BonusMaxGourdsSaved = FMath::Max(0, Save->BonusMaxGourds);
 		BonusMaxEmblemsSaved = FMath::Max(0, Save->BonusMaxEmblems);
 		bExplorationMemoryClaimedSaved = Save->bExplorationMemoryClaimed;
@@ -1174,6 +1278,7 @@ void AAshboundPlayerController::SavePlayerProgress()
 	Save->bExplorationMemoryClaimed = bExplorationMemoryClaimedSaved || ClaimedExplorationRewardsSaved.Contains(TEXT("DefaultEmberMemory"));
 	Save->ClaimedExplorationRewards = ClaimedExplorationRewardsSaved;
 	Save->DiscoveredGraces = DiscoveredGracesSaved;
+	Save->PlayedGuardianIntros = PlayedGuardianIntrosSaved;
 	Save->BonusMaxGourds = BonusMaxGourdsSaved;
 	Save->BonusMaxEmblems = BonusMaxEmblemsSaved;
 	Save->bHasCheckpoint = bHasSavedCheckpoint;
@@ -1295,6 +1400,10 @@ void AAshboundPlayerController::StartNewGame()
 	bExplorationMemoryClaimedSaved = false;
 	ClaimedExplorationRewardsSaved.Reset();
 	DiscoveredGracesSaved.Reset();
+	PlayedGuardianIntrosSaved.Reset();
+	PendingBossAfterAct3.Reset();
+	PendingGuardianAfterIntro.Reset();
+	PendingGuardianIntroId = NAME_None;
 	BonusMaxGourdsSaved = 0;
 	BonusMaxEmblemsSaved = 0;
 	bCheckpointRestorePending = false;
@@ -1338,6 +1447,7 @@ void AAshboundPlayerController::StartNewGame()
 	SavePlayerProgress();
 	if (IsOpenWorldMap())
 	{
+		CancelPendingFastTravel();
 		UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Ashbound/Maps/L_AshboundWorld")));
 		return;
 	}
@@ -1346,12 +1456,14 @@ void AAshboundPlayerController::StartNewGame()
 
 void AAshboundPlayerController::OpenPilgrimTrial()
 {
+	CancelPendingFastTravel();
 	SavePlayerProgress();
 	UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Ashbound/Maps/L_AshenPilgrimTrial")));
 }
 
 void AAshboundPlayerController::OpenAshboundArena()
 {
+	CancelPendingFastTravel();
 	SavePlayerProgress();
 	UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Ashbound/Maps/L_AshboundArena")));
 }
@@ -1571,7 +1683,7 @@ bool AAshboundPlayerController::TryClaimLootReward(
 
 bool AAshboundPlayerController::HasDiscoveredGrace(FName GraceId) const
 {
-	return GraceId.IsNone() || DiscoveredGracesSaved.Contains(GraceId);
+	return !GraceId.IsNone() && DiscoveredGracesSaved.Contains(GraceId);
 }
 
 bool AAshboundPlayerController::DiscoverGrace(FName GraceId, const FText& DisplayName)
@@ -1610,6 +1722,10 @@ void AAshboundPlayerController::ApplyAudioSettings(float InMaster, float InSFX, 
 	if (BossMusicPercComp)
 	{
 		BossMusicPercComp->SetVolumeMultiplier(0.30f * DialogueDuckScale * MasterVolume * MusicVolume);
+	}
+	if (IsValid(CinematicDirector))
+	{
+		CinematicDirector->SetActiveVoiceVolume(MasterVolume);
 	}
 	SavePlayerProgress();
 }
@@ -1681,9 +1797,14 @@ bool AAshboundPlayerController::TryPlayBossIntroCutscene(AActor* LinkedBoss)
 	return false;
 }
 
+bool AAshboundPlayerController::HasPlayedGuardianIntro(FName GuardianId) const
+{
+	return !GuardianId.IsNone() && PlayedGuardianIntrosSaved.Contains(GuardianId);
+}
+
 bool AAshboundPlayerController::TryPlayGuardianIntroCutscene(AActor* LinkedBoss, FName GuardianId)
 {
-	if (!LinkedBoss || GuardianId.IsNone())
+	if (!LinkedBoss || GuardianId.IsNone() || HasPlayedGuardianIntro(GuardianId))
 	{
 		return false;
 	}
@@ -1709,7 +1830,17 @@ bool AAshboundPlayerController::TryPlayGuardianIntroCutscene(AActor* LinkedBoss,
 	{
 		return false;
 	}
-	return CinematicDirector->PlayCutsceneForBoss(CutsceneId, LinkedBoss);
+	PendingGuardianAfterIntro = LinkedBoss;
+	PendingGuardianIntroId = GuardianId;
+	if (CinematicDirector->PlayCutsceneForBoss(CutsceneId, LinkedBoss))
+	{
+		PlayedGuardianIntrosSaved.Add(GuardianId);
+		SavePlayerProgress();
+		return true;
+	}
+	PendingGuardianAfterIntro.Reset();
+	PendingGuardianIntroId = NAME_None;
+	return false;
 }
 
 void AAshboundPlayerController::PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent)
@@ -1746,6 +1877,34 @@ void AAshboundPlayerController::HandleCutsceneFinished(EAshboundCutsceneId Finis
 			}
 		}
 		PendingBossAfterAct3.Reset();
+	}
+	else if (FinishedId == EAshboundCutsceneId::Guardian_GroveIntro
+		|| FinishedId == EAshboundCutsceneId::Guardian_FoundryIntro
+		|| FinishedId == EAshboundCutsceneId::Guardian_CitadelIntro)
+	{
+		AAshboundBossCharacter* Boss = Cast<AAshboundBossCharacter>(PendingGuardianAfterIntro.Get());
+		const FName GuardianId = PendingGuardianIntroId;
+		PendingGuardianAfterIntro.Reset();
+		PendingGuardianIntroId = NAME_None;
+		if (Boss && IsValid(Boss) && !HasDefeatedWorldGuardian(GuardianId))
+		{
+			const UPostureComponent* BP = Boss->GetPostureComponent();
+			if (BP && BP->IsAlive())
+			{
+				if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
+				{
+					if (UCombatAIComponent* BossAI = Boss->GetCombatAIComponent())
+					{
+						if (!BossAI->HasEncounterStarted())
+						{
+							BossAI->ActivateEncounter(PlayerChar);
+						}
+					}
+				}
+				StartBossMusic();
+				ShowWorldNotice(Boss->BossDisplayName, FText::FromString(TEXT("Guardian encounter")));
+			}
+		}
 	}
 	else if (FinishedId == EAshboundCutsceneId::Act1_CourtyardOath)
 	{
@@ -1950,7 +2109,7 @@ void AAshboundPlayerController::PlayRandomCrowCall()
 	{
 		if (const UCombatStateComponent* State = PlayerChar->GetCombatStateComponent(); State && State->FeedbackData && State->FeedbackData->AmbCrowsSFX)
 		{
-			UGameplayStatics::PlaySound2D(GetWorld(), State->FeedbackData->AmbCrowsSFX, 0.18f * MasterVolume * AmbienceVolume, FMath::FRandRange(0.94f, 1.05f));
+			UGameplayStatics::PlaySound2D(GetWorld(), State->FeedbackData->AmbCrowsSFX, 0.18f * DialogueDuckScale * MasterVolume * AmbienceVolume, FMath::FRandRange(0.94f, 1.05f));
 		}
 	}
 }
@@ -1975,17 +2134,17 @@ void AAshboundPlayerController::StartBossMusic()
 	}
 	if (FB->BossGateStingerSFX)
 	{
-		UGameplayStatics::PlaySound2D(GetWorld(), FB->BossGateStingerSFX, 0.62f * MasterVolume * MusicVolume, 1.0f);
+		UGameplayStatics::PlaySound2D(GetWorld(), FB->BossGateStingerSFX, 0.62f * DialogueDuckScale * MasterVolume * MusicVolume, 1.0f);
 	}
 	if (FB->BossMusicLoopSFX)
 	{
-		BossMusicBaseComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicLoopSFX, 0.34f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
-		if (BossMusicBaseComp) { BossMusicBaseComp->bIsUISound = true; BossMusicBaseComp->FadeIn(1.2f, 0.34f * MasterVolume * MusicVolume); }
+		BossMusicBaseComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicLoopSFX, 0.34f * DialogueDuckScale * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
+		if (BossMusicBaseComp) { BossMusicBaseComp->bIsUISound = true; BossMusicBaseComp->FadeIn(1.2f, 0.34f * DialogueDuckScale * MasterVolume * MusicVolume); }
 	}
 	if (FB->BossMusicPercSFX)
 	{
-		BossMusicPercComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicPercSFX, 0.30f * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
-		if (BossMusicPercComp) { BossMusicPercComp->bIsUISound = true; BossMusicPercComp->FadeIn(1.8f, 0.30f * MasterVolume * MusicVolume); }
+		BossMusicPercComp = UGameplayStatics::SpawnSound2D(GetWorld(), FB->BossMusicPercSFX, 0.30f * DialogueDuckScale * MasterVolume * MusicVolume, 1.0f, 0.0f, nullptr, false, true);
+		if (BossMusicPercComp) { BossMusicPercComp->bIsUISound = true; BossMusicPercComp->FadeIn(1.8f, 0.30f * DialogueDuckScale * MasterVolume * MusicVolume); }
 	}
 	bBossMusicActive = (BossMusicBaseComp != nullptr || BossMusicPercComp != nullptr);
 }
@@ -2182,14 +2341,14 @@ void AAshboundPlayerController::CloseMenu()
 	}
 	const bool bWasTitle = ActiveMenuWidget && ActiveMenuWidget->GetCurrentMode() == EAshboundMenuMode::Title;
 	bMenuVisible = false;
-	SetPause(false);
 	if (ActiveMenuWidget)
 	{
 		ActiveMenuWidget->SetVisibility(ESlateVisibility::Collapsed);
 	}
 	UpdatePlayerInputBlock();
-	if (!bInventoryVisible)
+	if (!bInventoryVisible && !bWorldMapVisible)
 	{
+		SetPause(false);
 		ApplyUIMode(nullptr, false);
 	}
 	PlayUIToggleSound(false);
@@ -2224,12 +2383,6 @@ void AAshboundPlayerController::HandleMenuRestAtGrace()
 	}
 	Idol->RestAtIdol(PlayerChar);
 	bAct2Scheduled = false;
-	const FString RestMapName = GetWorld() ? UWorld::RemovePIEPrefix(GetWorld()->GetMapName()) : FString();
-	bAct1PendingAfterTitle = RestMapName.Contains(TEXT("L_AshboundArena"));
-	if (CinematicDirector)
-	{
-		CinematicDirector->ResetStoryFlags();
-	}
 	StopBossMusic();
 	SavePlayerProgress();
 	CloseMenu();
@@ -2290,8 +2443,24 @@ void AAshboundPlayerController::RestorePendingCheckpoint(AAshboundCharacter* Pla
 	}
 }
 
+void AAshboundPlayerController::CancelPendingFastTravel()
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(FastTravelDelayTimer);
+		World->GetTimerManager().ClearTimer(FastTravelFinishTimer);
+	}
+	if (bFastTravelInProgress)
+	{
+		bFastTravelInProgress = false;
+	}
+	SetIgnoreMoveInput(false);
+	SetIgnoreLookInput(false);
+}
+
 void AAshboundPlayerController::OnUnPossess()
 {
+	CancelPendingFastTravel();
 	bInventoryVisible = false;
 	bMenuVisible = false;
 	if (ActiveInventoryWidget) { ActiveInventoryWidget->SetVisibility(ESlateVisibility::Collapsed); }
@@ -2378,6 +2547,135 @@ void AAshboundPlayerController::CloseWorldMap()
 	ApplyUIMode(nullptr, false);
 }
 
+namespace
+{
+	static bool TraceWalkableGroundBelowRoofs(
+		UWorld* World,
+		const FVector2D& Sample,
+		const FCollisionQueryParams& TraceParams,
+		FHitResult& OutHit,
+		float MinNormalZ = 0.65f,
+		bool bAllowSteepFallback = false)
+	{
+		if (!World) { return false; }
+
+		auto IsRoofOrCanopyHit = [](const FHitResult& Hit) -> bool
+		{
+			const AActor* Actor = Hit.GetActor();
+			const UPrimitiveComponent* Comp = Hit.GetComponent();
+			const FString ActorName = Actor ? Actor->GetName() : FString();
+			const FString CompName = Comp ? Comp->GetName() : FString();
+			auto HasToken = [](const FString& S) -> bool
+			{
+				return S.Contains(TEXT("Canopy")) || S.Contains(TEXT("Leaf")) || S.Contains(TEXT("Leaves"))
+					|| S.Contains(TEXT("Foliage")) || S.Contains(TEXT("Roof")) || S.Contains(TEXT("Arch"))
+					|| S.Contains(TEXT("Vault")) || S.Contains(TEXT("Ceiling")) || S.Contains(TEXT("Awning"));
+			};
+			return HasToken(ActorName) || HasToken(CompName);
+		};
+		auto IsPreferredFloorHit = [](const FHitResult& Hit) -> bool
+		{
+			const AActor* Actor = Hit.GetActor();
+			const UPrimitiveComponent* Comp = Hit.GetComponent();
+			const FString ActorName = Actor ? Actor->GetName() : FString();
+			const FString CompName = Comp ? Comp->GetName() : FString();
+			auto HasToken = [](const FString& S) -> bool
+			{
+				return S.Contains(TEXT("Landscape")) || S.Contains(TEXT("Floor")) || S.Contains(TEXT("Terrain"))
+					|| S.Contains(TEXT("Ground")) || S.Contains(TEXT("Plaza")) || S.Contains(TEXT("Road"))
+					|| S.Contains(TEXT("Bridge"));
+			};
+			return HasToken(ActorName) || HasToken(CompName);
+		};
+
+		TArray<FHitResult> AllHits;
+		double CurrentTopZ = 50000.0;
+		const double EndZ = -50000.0;
+		for (int32 Iter = 0; Iter < 16 && CurrentTopZ > EndZ + 10.0; ++Iter)
+		{
+			TArray<FHitResult> Batch;
+			const bool bAny = World->LineTraceMultiByChannel(
+				Batch,
+				FVector(Sample.X, Sample.Y, CurrentTopZ),
+				FVector(Sample.X, Sample.Y, EndZ),
+				ECC_WorldStatic,
+				TraceParams);
+			if (!bAny && Batch.IsEmpty())
+			{
+				break;
+			}
+			double LowestBlockingZ = CurrentTopZ;
+			bool bFoundBlocking = false;
+			bool bAllPenetrating = true;
+			for (const FHitResult& H : Batch)
+			{
+				if (H.bBlockingHit)
+				{
+					bFoundBlocking = true;
+					if (!H.bStartPenetrating)
+					{
+						bAllPenetrating = false;
+						AllHits.Add(H);
+						LowestBlockingZ = FMath::Min(LowestBlockingZ, static_cast<double>(H.ImpactPoint.Z));
+					}
+				}
+			}
+			if (!bFoundBlocking)
+			{
+				break;
+			}
+			CurrentTopZ = bAllPenetrating ? (CurrentTopZ - 40.0) : (LowestBlockingZ - 8.0);
+		}
+
+		if (AllHits.IsEmpty())
+		{
+			return false;
+		}
+
+		bool bHasWalkableNonRoof = false;
+		FHitResult BestWalkableNonRoof;
+		bool bHasPreferredFloor = false;
+		FHitResult BestPreferredFloor;
+		bool bHasAnyWalkable = false;
+		FHitResult BestAnyWalkable;
+		bool bHasMediumSlope = false;
+		FHitResult BestMediumSlope;
+
+		for (const FHitResult& H : AllHits)
+		{
+			const bool bAboveVoid = H.ImpactPoint.Z > -2000.0;
+			if (H.ImpactNormal.Z > MinNormalZ && bAboveVoid)
+			{
+				// Prefer the lowest valid upward-facing floor below high roofs/arches/canopies.
+				BestAnyWalkable = H;
+				bHasAnyWalkable = true;
+				if (!IsRoofOrCanopyHit(H))
+				{
+					BestWalkableNonRoof = H;
+					bHasWalkableNonRoof = true;
+					if (IsPreferredFloorHit(H))
+					{
+						BestPreferredFloor = H;
+						bHasPreferredFloor = true;
+					}
+				}
+			}
+			else if (!bHasMediumSlope && H.ImpactNormal.Z > 0.50f && bAboveVoid)
+			{
+				BestMediumSlope = H;
+				bHasMediumSlope = true;
+			}
+		}
+
+		if (bHasPreferredFloor) { OutHit = BestPreferredFloor; return true; }
+		if (bHasWalkableNonRoof) { OutHit = BestWalkableNonRoof; return true; }
+		if (bHasAnyWalkable) { OutHit = BestAnyWalkable; return true; }
+		if (bHasMediumSlope) { OutHit = BestMediumSlope; return true; }
+		if (bAllowSteepFallback) { OutHit = AllHits[0]; return true; }
+		return false;
+	}
+}
+
 void AAshboundPlayerController::SetWorldMapWaypoint(FVector2D Position, const FText& Name)
 {
 	if (!GetWorld() || !IsOpenWorldMap()) { return; }
@@ -2388,12 +2686,7 @@ void AAshboundPlayerController::SetWorldMapWaypoint(FVector2D Position, const FT
 	for (TActorIterator<AAshboundWildlife> It(GetWorld()); It; ++It) { TraceParams.AddIgnoredActor(*It); }
 	for (TActorIterator<AAshboundMapPin> It(GetWorld()); It; ++It) { TraceParams.AddIgnoredActor(*It); }
 	FHitResult Hit;
-	const bool bFound = GetWorld()->LineTraceSingleByChannel(
-		Hit,
-		FVector(Position.X, Position.Y, 50000.0),
-		FVector(Position.X, Position.Y, -50000.0),
-		ECC_WorldStatic,
-		TraceParams);
+	const bool bFound = TraceWalkableGroundBelowRoofs(GetWorld(), Position, TraceParams, Hit, 0.65f, /*bAllowSteepFallback=*/true);
 	if (!bFound) { return; }
 	if (WorldMapPin.IsValid()) { WorldMapPin->Destroy(); }
 	FActorSpawnParameters SpawnParams;
@@ -2441,16 +2734,7 @@ bool AAshboundPlayerController::FastTravelToWorldLocation(FVector2D Position, co
 			FMath::Clamp(Position.X + DX, -200000.0, 200000.0),
 			FMath::Clamp(Position.Y + DY, -200000.0, 200000.0));
 		FHitResult GroundHit;
-		if (!World->LineTraceSingleByChannel(
-				GroundHit,
-				FVector(Sample.X, Sample.Y, 50000.0),
-				FVector(Sample.X, Sample.Y, -50000.0),
-				ECC_WorldStatic,
-				TraceParams))
-		{
-			return false;
-		}
-		if (GroundHit.ImpactNormal.Z < 0.50f)
+		if (!TraceWalkableGroundBelowRoofs(World, Sample, TraceParams, GroundHit, 0.65f, /*bAllowSteepFallback=*/false))
 		{
 			return false;
 		}
@@ -2483,14 +2767,9 @@ bool AAshboundPlayerController::FastTravelToWorldLocation(FVector2D Position, co
 
 	if (!bFoundSafeSpot)
 	{
-		// Final fallback: exact vertical ground trace without FindTeleportSpot blocking on decorative props.
+		// Final fallback: vertical multi-trace ground floor below roofs without FindTeleportSpot blocking on decorative props.
 		FHitResult GroundHit;
-		if (World->LineTraceSingleByChannel(
-				GroundHit,
-				FVector(Position.X, Position.Y, 50000.0),
-				FVector(Position.X, Position.Y, -50000.0),
-				ECC_WorldStatic,
-				TraceParams))
+		if (TraceWalkableGroundBelowRoofs(World, Position, TraceParams, GroundHit, 0.65f, /*bAllowSteepFallback=*/true))
 		{
 			SafeLocation = GroundHit.ImpactPoint + FVector(0.0, 0.0, CapsuleHalfHeight + 10.0);
 			bFoundSafeSpot = true;
@@ -2576,6 +2855,7 @@ void AAshboundPlayerController::ExecuteDelayedFastTravel(FVector SafeLocation, F
 	const bool bTeleported = PlayerChar->TeleportTo(SafeLocation, FacingRot, false, true);
 	if (bTeleported)
 	{
+		PlayerChar->ResetExplorationSafeTransform();
 		if (UCharacterMovementComponent* MoveComp = PlayerChar->GetCharacterMovement())
 		{
 			MoveComp->StopMovementImmediately();

@@ -21,6 +21,7 @@
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "AshboundCharacter.h"
+#include "AshboundPlayerController.h"
 #include "AI/AshboundBossCharacter.h"
 #include "AI/CombatAIComponent.h"
 #include "Ashbound.h"
@@ -257,6 +258,7 @@ void UCombatStateComponent::ClearFallbackTraceTimers()
 	{
 		World->GetTimerManager().ClearTimer(FallbackTraceStartHandle);
 		World->GetTimerManager().ClearTimer(FallbackTraceEndHandle);
+		World->GetTimerManager().ClearTimer(DodgeIFramesEndHandle);
 		World->GetTimerManager().ClearTimer(ParryGlintCueHandle);
 		World->GetTimerManager().ClearTimer(DelayedFeintStartHandle);
 		World->GetTimerManager().ClearTimer(DelayedFeintEndHandle);
@@ -318,7 +320,8 @@ void UCombatStateComponent::HandleWallClank(const FVector& ClankLocation, const 
 		{
 			if (APlayerController* PC = Cast<APlayerController>(OwnerCharacter->GetController()))
 			{
-				PC->ClientStartCameraShake(Shake, 1.0f);
+				const AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(PC);
+				PC->ClientStartCameraShake(Shake, AshPC ? AshPC->GetCameraShakeScale() : 1.0f);
 			}
 		}
 	}
@@ -679,12 +682,38 @@ bool UCombatStateComponent::TryStartChargedThrust()
 	{
 		return false;
 	}
-	return TryStartAttackById(TEXT("Player_ChargedThrust"));
+	const bool bIsPlayerPawn = OwnerCharacter && OwnerCharacter->IsPlayerControlled();
+	if (bIsPlayerPawn && PostureComp && !PostureComp->HasStamina())
+	{
+		return false;
+	}
+	if (TryStartAttackById(TEXT("Player_ChargedThrust")))
+	{
+		if (bIsPlayerPawn && PostureComp)
+		{
+			PostureComp->TryConsumeStamina(22.0f * WeaponStaminaMultiplier);
+		}
+		return true;
+	}
+	return false;
 }
 
 bool UCombatStateComponent::TryStartCombatArt()
 {
-	return TryStartAttackById(TEXT("Player_CombatArt_Whirlwind"));
+	const bool bIsPlayerPawn = OwnerCharacter && OwnerCharacter->IsPlayerControlled();
+	if (bIsPlayerPawn && PostureComp && !PostureComp->HasStamina())
+	{
+		return false;
+	}
+	if (TryStartAttackById(TEXT("Player_CombatArt_Whirlwind")))
+	{
+		if (bIsPlayerPawn && PostureComp)
+		{
+			PostureComp->TryConsumeStamina(24.0f * WeaponStaminaMultiplier);
+		}
+		return true;
+	}
+	return false;
 }
 
 void UCombatStateComponent::ApplyBriefHitStun(float DurationSec)
@@ -736,6 +765,12 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		return false;
 	}
 
+	const bool bIsPlayerSprintSlash = OwnerCharacter && OwnerCharacter->IsPlayerControlled() && AttackId == TEXT("Player_SprintSlash");
+	if (bIsPlayerSprintSlash && PostureComp && !PostureComp->HasStamina())
+	{
+		return false;
+	}
+
 	const bool bChainingAttack = HasTag(AshboundTags::Action_Attacking) && bComboWindowOpen;
 	// Let Montage_Play cross-fade directly between consecutive combo swings instead of snapping through idle.
 	PrepareActionTransition(!bChainingAttack);
@@ -752,6 +787,10 @@ bool UCombatStateComponent::TryStartAttackById(FName AttackId)
 		bComboWindowOpen = false;
 		SetActionDeadline(0.0);
 		return false;
+	}
+	if (bIsPlayerSprintSlash && PostureComp)
+	{
+		PostureComp->TryConsumeStamina(18.0f * WeaponStaminaMultiplier);
 	}
 	// Weapon-specific startup & lunge timings so War Hammer / Battle Axe never borrow Sword telegraph windows!
 	float BaseStartupSec = Row->StartupSec;
@@ -916,10 +955,11 @@ bool UCombatStateComponent::PlayAttackMontageOrFallback(const FAttackFrameDataRo
 		if (UAnimInstance* AnimInst = OwnerCharacter->GetMesh() ? OwnerCharacter->GetMesh()->GetAnimInstance() : nullptr)
 		{
 			// Single source of truth: SafePlayRate drives playback speed.
-			ActiveAttackMontage = LoadedMontage;
+			ActiveAttackMontage.Reset();
 			const float Duration = AnimInst->Montage_Play(LoadedMontage, SafePlayRate);
 			if (Duration > 0.0f)
 			{
+				ActiveAttackMontage = LoadedMontage;
 				if (!bSwappedWeaponMontage && !Row.MontageSection.IsNone())
 				{
 					if (LoadedMontage->IsValidSectionName(Row.MontageSection))
@@ -1135,6 +1175,18 @@ bool UCombatStateComponent::TryStartDodge(FVector DodgeWorldDir)
 	bHealAppliedThisDrink = true;
 	ActiveTags.AddTag(AshboundTags::Action_Dodging);
 	AddStatusTag(AshboundTags::Status_IFrames);
+	if (UWorld* World = GetWorld())
+	{
+		const uint64 DodgeGen = ActionGeneration;
+		TWeakObjectPtr<UCombatStateComponent> WeakSelf(this);
+		World->GetTimerManager().SetTimer(DodgeIFramesEndHandle, [WeakSelf, DodgeGen]()
+		{
+			if (WeakSelf.IsValid() && WeakSelf->ActionGeneration == DodgeGen && WeakSelf->HasTag(AshboundTags::Action_Dodging))
+			{
+				WeakSelf->RemoveStatusTag(AshboundTags::Status_IFrames);
+			}
+		}, 0.433f, false);
+	}
 
 	bDodgingTowardTarget = false;
 	bMikiriWindowActive = false;
@@ -1224,7 +1276,7 @@ bool UCombatStateComponent::TryStartHeal()
 	{
 		return false;
 	}
-	if (!PostureComp || (bConsumeGourdOnStart && !PostureComp->TryConsumeGourdCharge()))
+	if (!PostureComp || PostureComp->GetHealth() >= PostureComp->MaxHealth || (bConsumeGourdOnStart && !PostureComp->TryConsumeGourdCharge()))
 	{
 		return false;
 	}
@@ -1377,10 +1429,14 @@ bool UCombatStateComponent::TryStartDeathblow(AActor* Victim)
 			{
 				VictimMove->StopMovementImmediately();
 			}
-			if (VictimState->FeedbackData && VictimState->FeedbackData->PostureBrokenMontage &&
+			if (!bStealthBackstab && VictimState->FeedbackData && VictimState->FeedbackData->PostureBrokenMontage &&
 				VictimChar->GetMesh() && VictimChar->GetMesh()->GetAnimInstance())
 			{
-				VictimChar->GetMesh()->GetAnimInstance()->Montage_Play(VictimState->FeedbackData->PostureBrokenMontage, 1.0f);
+				UAnimInstance* VictimAnimInst = VictimChar->GetMesh()->GetAnimInstance();
+				if (!VictimAnimInst->Montage_IsPlaying(VictimState->FeedbackData->PostureBrokenMontage))
+				{
+					VictimAnimInst->Montage_Play(VictimState->FeedbackData->PostureBrokenMontage, 1.0f);
+				}
 			}
 		}
 	}
@@ -1500,7 +1556,8 @@ void UCombatStateComponent::ExecutePendingDeathblowCollapse()
 		{
 			if (APlayerController* PC = Cast<APlayerController>(OwnerCharacter->GetController()))
 			{
-				PC->ClientStartCameraShake(FeedbackData->HeavyHitCameraShake, 1.6f);
+				const AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(PC);
+				PC->ClientStartCameraShake(FeedbackData->HeavyHitCameraShake, 1.6f * (AshPC ? AshPC->GetCameraShakeScale() : 1.0f));
 			}
 		}
 	}
@@ -1518,7 +1575,17 @@ bool UCombatStateComponent::TryStartJumpKick()
 		return false;
 	}
 
+	const bool bIsPlayerPawn = OwnerCharacter && OwnerCharacter->IsPlayerControlled();
+	if (bIsPlayerPawn && PostureComp && !PostureComp->HasStamina())
+	{
+		return false;
+	}
+
 	PrepareActionTransition();
+	if (bIsPlayerPawn && PostureComp)
+	{
+		PostureComp->TryConsumeStamina(16.0f);
+	}
 	ActiveTags.AddTag(AshboundTags::Action_JumpKick);
 
 	float KickDeadline = 0.52f;
@@ -1922,7 +1989,8 @@ void UCombatStateComponent::SpawnFeedback(EResolveHitOutcome Outcome, const FVec
 			const float ShakeScale = bAttackerUsedHammer
 				? ((AttackId == TEXT("Player_ChargeAttack") || AttackId == TEXT("Player_HeavyAttack")) ? 1.75f : 1.35f)
 				: (bAttackerUsedHeavyWeapon ? 1.20f : 0.92f);
-			PC->ClientStartCameraShake(ShakeClass, ShakeScale);
+			const AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(PC);
+			PC->ClientStartCameraShake(ShakeClass, ShakeScale * (AshPC ? AshPC->GetCameraShakeScale() : 1.0f));
 		}
 	}
 }
@@ -2035,7 +2103,8 @@ void UCombatStateComponent::HandlePostureBroken(AActor* BrokenActor)
 		{
 			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
 			{
-				PC->ClientStartCameraShake(FeedbackData->HeavyHitCameraShake, 1.55f);
+				const AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(PC);
+				PC->ClientStartCameraShake(FeedbackData->HeavyHitCameraShake, 1.55f * (AshPC ? AshPC->GetCameraShakeScale() : 1.0f));
 			}
 		}
 	}

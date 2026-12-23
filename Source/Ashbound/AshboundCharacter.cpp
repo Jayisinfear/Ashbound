@@ -470,6 +470,16 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 		}
 	}
 	const bool bDeadOrBroken = bIsDead || (CombatStateComp && CombatStateComp->HasTag(AshboundTags::Status_PostureBroken));
+	const bool bCancelHeavyCharge = CombatStateComp && (
+		CombatStateComp->HasTag(AshboundTags::Status_HitStun) ||
+		CombatStateComp->HasTag(AshboundTags::Action_Dodging) ||
+		CombatStateComp->HasTag(AshboundTags::Action_Healing) ||
+		CombatStateComp->HasTag(AshboundTags::Action_Deathblow) ||
+		CombatStateComp->HasTag(AshboundTags::Action_Grappling));
+	if (bCancelHeavyCharge)
+	{
+		bChargingHeavy = false;
+	}
 	if (bDeadOrBroken)
 	{
 		bGuardInputHeld = false;
@@ -719,17 +729,19 @@ void AAshboundCharacter::EquipWeapon(EPlayerWeaponType NewWeapon, bool bPlayAudi
 	{
 		// Hide Greystone's sword AND oversized back shield whenever wielding a 2H Hammer or Battle Axe
 		// so the camera stays clear and silhouettes match the equipped weapon cleanly!
-		if (bHideNativeSword)
+		for (const TCHAR* BoneName : { TEXT("sword_bottom"), TEXT("shield_inner"), TEXT("shield_outer") })
 		{
-			GetMesh()->HideBoneByName(TEXT("sword_bottom"), PBO_None);
-			GetMesh()->HideBoneByName(TEXT("shield_inner"), PBO_None);
-			GetMesh()->HideBoneByName(TEXT("shield_outer"), PBO_None);
-		}
-		else
-		{
-			GetMesh()->UnHideBoneByName(TEXT("sword_bottom"));
-			GetMesh()->UnHideBoneByName(TEXT("shield_inner"));
-			GetMesh()->UnHideBoneByName(TEXT("shield_outer"));
+			if (GetMesh()->GetBoneIndex(BoneName) != INDEX_NONE)
+			{
+				if (bHideNativeSword)
+				{
+					GetMesh()->HideBoneByName(BoneName, PBO_None);
+				}
+				else
+				{
+					GetMesh()->UnHideBoneByName(BoneName);
+				}
+			}
 		}
 	}
 	if (WarHammerMeshComp)
@@ -988,6 +1000,13 @@ void AAshboundCharacter::TriggerFogGateWalkThrough(float DurationSec)
 	ImpactFOVPunch = -7.5f;
 }
 
+void AAshboundCharacter::ResetExplorationSafeTransform()
+{
+	LastExplorationSafeTransform = GetActorTransform();
+	bHasExplorationSafeTransform = true;
+	ExplorationGroundCheckTimer = 0.25f;
+}
+
 void AAshboundCharacter::DoMove(float Right, float Forward)
 {
 	if (!GetController() || !CombatStateComp)
@@ -1180,6 +1199,19 @@ void AAshboundCharacter::OnGuardReleased()
 {
 	if (CombatStateComp && !CombatStateComp->bEnableSekiroDeflect)
 	{
+		const bool bInterrupted =
+			CombatStateComp->HasTag(AshboundTags::Status_Dead) ||
+			CombatStateComp->HasTag(AshboundTags::Status_PostureBroken) ||
+			CombatStateComp->HasTag(AshboundTags::Status_HitStun) ||
+			CombatStateComp->HasTag(AshboundTags::Action_Dodging) ||
+			CombatStateComp->HasTag(AshboundTags::Action_Healing) ||
+			CombatStateComp->HasTag(AshboundTags::Action_Deathblow) ||
+			CombatStateComp->HasTag(AshboundTags::Action_Grappling);
+		if (bInterrupted)
+		{
+			bChargingHeavy = false;
+			return;
+		}
 		if (bChargingHeavy)
 		{
 			const bool bCharged = GetWorld() && ((GetWorld()->GetTimeSeconds() - HeavyChargeStartWorldTime) >= 0.34);
@@ -1287,24 +1319,32 @@ void AAshboundCharacter::OnInteractPressed()
 		{
 			TArray<ASculptorsIdol*> Idols;
 			Reg->GetRegisteredIdols(Idols);
-			ASculptorsIdol* NearestIdol = nullptr;
-			float BestDistSq = FLT_MAX;
+			ASculptorsIdol* NearestDiscoveredIdol = nullptr;
+			float BestDiscoveredDistSq = FLT_MAX;
+			ASculptorsIdol* NearestAnyIdol = nullptr;
+			float BestAnyDistSq = FLT_MAX;
 			for (ASculptorsIdol* Idol : Idols)
 			{
 				if (IsValid(Idol))
 				{
 					const float DistSq = FVector::DistSquared(GetActorLocation(), Idol->GetActorLocation());
-					if (DistSq < BestDistSq)
+					if (Idol->IsDiscovered() && DistSq < BestDiscoveredDistSq)
 					{
-						BestDistSq = DistSq;
-						NearestIdol = Idol;
+						BestDiscoveredDistSq = DistSq;
+						NearestDiscoveredIdol = Idol;
+					}
+					if (DistSq < BestAnyDistSq)
+					{
+						BestAnyDistSq = DistSq;
+						NearestAnyIdol = Idol;
 					}
 				}
 			}
+			ASculptorsIdol* NearestIdol = NearestDiscoveredIdol ? NearestDiscoveredIdol : NearestAnyIdol;
 			if (NearestIdol && GetWorld())
 			{
 				ClearLockOn();
-				const FRotator RespawnRotation(0.0f, 0.0f, 0.0f);
+				const FRotator RespawnRotation = NearestIdol->GetActorRotation();
 				const auto TryRespawnAt = [this, &RespawnRotation](FVector Candidate) -> bool
 				{
 					return GetWorld() && GetWorld()->FindTeleportSpot(this, Candidate, RespawnRotation) && TeleportTo(Candidate, RespawnRotation, false, true);
@@ -1679,6 +1719,10 @@ void AAshboundCharacter::EnforceMeleeCapsuleSeparation(float DeltaSeconds)
 	{
 		return;
 	}
+	if (CombatStateComp && (CombatStateComp->IsPerformingDeathblow() || CombatStateComp->HasTag(AshboundTags::Status_Dead)))
+	{
+		return;
+	}
 	// Accumulate a bounded horizontal separation vector across nearby living duelists so bodies never fuse.
 	const FVector MyLoc = GetActorLocation();
 	TArray<AAshboundEnemy*> Enemies;
@@ -1690,7 +1734,8 @@ void AAshboundCharacter::EnforceMeleeCapsuleSeparation(float DeltaSeconds)
 	for (AAshboundEnemy* Enemy : Enemies)
 	{
 		const UPostureComponent* EnemyPosture = Enemy ? Enemy->GetPostureComponent() : nullptr;
-		if (!Enemy || !EnemyPosture || !EnemyPosture->IsAlive())
+		const UCombatStateComponent* EnemyState = Enemy ? Enemy->GetCombatStateComponent() : nullptr;
+		if (!Enemy || !EnemyPosture || !EnemyPosture->IsAlive() || (EnemyState && EnemyState->HasTag(AshboundTags::Status_Dead)))
 		{
 			continue;
 		}

@@ -98,12 +98,7 @@ void AAshboundCinematicDirector::EndPlay(const EEndPlayReason::Type EndPlayReaso
 	{
 		FinishCutscene(true);
 	}
-	if (ActiveVOComp)
-	{
-		ActiveVOComp->Stop();
-		ActiveVOComp->DestroyComponent();
-		ActiveVOComp = nullptr;
-	}
+	StopAllTrackedVO(true);
 	if (CineWidget)
 	{
 		CineWidget->RemoveFromParent();
@@ -325,6 +320,21 @@ bool AAshboundCinematicDirector::ValidateDialogueAssets(TArray<FString>& OutErro
 		{
 			OutErrors.Add(FString::Printf(TEXT("Missing USoundWave asset for %s"), IdStr));
 			bAllOk = false;
+		}
+	}
+	static const TCHAR* OptionalGuardianSoundPaths[] = {
+		TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Sounds/SoundWaves/Kwang_Intro_Question_020.Kwang_Intro_Question_020"),
+		TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Sounds/SoundWaves/Kwang_Emote_Taunt_020.Kwang_Emote_Taunt_020"),
+		TEXT("/Game/ParagonGreystone/Audio/Wavs/Greystone_Intro_Boast_020.Greystone_Intro_Boast_020"),
+		TEXT("/Game/ParagonGreystone/Audio/Wavs/Greystone_Emote_Taunt_010.Greystone_Emote_Taunt_010"),
+		TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Sounds/SoundWaves/Sevarog_Catchphrase_040.Sevarog_Catchphrase_040"),
+		TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Sounds/SoundWaves/Sevarog_Emote_Taunt_010.Sevarog_Emote_Taunt_010")
+	};
+	for (const TCHAR* OptPath : OptionalGuardianSoundPaths)
+	{
+		if (!Cast<USoundBase>(FSoftObjectPath(OptPath).TryLoad()))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Cinematic] Optional guardian VO asset missing: %s"), OptPath);
 		}
 	}
 	return bAllOk;
@@ -715,29 +725,6 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.FillLocalOffset = FVector(100.0f, -62.0f, 32.0f);
 			OutShots.Add(S);
 		}
-		// Shot 3: Brief reverse close-up on Kael steeling his blade before cutting straight into combat.
-		{
-			FAshboundCineShot S;
-			S.LineId = TEXT("DLG_Act2_01_Kael_Committed");
-			S.SpeakerName = FText::FromString(TEXT("Kael, The Oathsworn"));
-			S.SubtitleText = FText::FromString(TEXT("We are committed."));
-			S.SpeakerRole = ECineActorRole::Player;
-			S.FocusRole = ECineActorRole::Player;
-			S.CamLocalStart = FVector(150.0f, -14.0f, 3.0f);
-			S.CamLocalEnd = FVector(126.0f, -10.0f, 1.0f);
-			S.LookOffsetStart = FVector(0.0f, 0.0f, -5.0f);
-			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
-			S.ReactionStartNorm = 0.52f; S.ReactionDurationSec = 0.56f; S.ReactionNodDeg = 2.1f; S.ReactionTiltDeg = 0.4f; S.ReactionEyeYawDeg = -1.8f; S.ReactionHeadYawDeg = -1.8f;
-			S.FocalLengthStart = 54.0f;
-			S.FocalLengthEnd = 62.0f;
-			S.Aperture = 2.8f;
-			S.PreDelaySec = 0.28f;
-			S.PostHoldSec = 0.45f;
-			S.FillLightIntensity = 320.0f;
-			S.FillLightColor = FLinearColor(1.0f, 0.84f, 0.64f);
-			S.FillLocalOffset = FVector(92.0f, -58.0f, 26.0f);
-			OutShots.Add(S);
-		}
 	}
 	else if (CutsceneId == EAshboundCutsceneId::Guardian_FoundryIntro)
 	{
@@ -869,29 +856,6 @@ void AAshboundCinematicDirector::BuildShotsForCutscene(EAshboundCutsceneId Cutsc
 			S.FillLocalOffset = FVector(135.0f, -84.0f, 74.0f);
 			OutShots.Add(S);
 		}
-		// Shot 3: Brief reverse close-up on Kael standing firm.
-		{
-			FAshboundCineShot S;
-			S.LineId = TEXT("DLG_Act3_04_Kael_Stand");
-			S.SpeakerName = FText::FromString(TEXT("Kael, The Oathsworn"));
-			S.SubtitleText = FText::FromString(TEXT("Come on, coward. Here I stand."));
-			S.SpeakerRole = ECineActorRole::Player;
-			S.FocusRole = ECineActorRole::Player;
-			S.CamLocalStart = FVector(154.0f, -12.0f, -2.0f);
-			S.CamLocalEnd = FVector(126.0f, -8.0f, 0.0f);
-			S.LookOffsetStart = FVector(0.0f, 0.0f, -5.0f);
-			S.LookOffsetEnd = FVector(0.0f, 0.0f, -3.0f);
-			S.ReactionStartNorm = 0.60f; S.ReactionDurationSec = 0.62f; S.ReactionNodDeg = 3.2f; S.ReactionTiltDeg = 0.7f; S.ReactionEyeYawDeg = -1.5f; S.ReactionHeadYawDeg = -2.6f;
-			S.FocalLengthStart = 52.0f;
-			S.FocalLengthEnd = 64.0f;
-			S.Aperture = 2.8f;
-			S.PreDelaySec = 0.28f;
-			S.PostHoldSec = 0.50f;
-			S.FillLightIntensity = 320.0f;
-			S.FillLightColor = FLinearColor(1.0f, 0.84f, 0.62f);
-			S.FillLocalOffset = FVector(92.0f, 55.0f, 24.0f);
-			OutShots.Add(S);
-		}
 	}
 }
 
@@ -944,6 +908,12 @@ bool AAshboundCinematicDirector::PlayCutscene(EAshboundCutsceneId CutsceneId, bo
 
 	bDebugFrozen = false;
 	bFloatingSubActive = false;
+	if (FloatingVOComp)
+	{
+		FloatingVOComp->Stop();
+		FloatingVOComp->DestroyComponent();
+		FloatingVOComp = nullptr;
+	}
 	ActiveCutscene = CutsceneId;
 	PlayedCutscenes.Add(CutsceneId);
 	CurrentShotIdx = 0;
@@ -1096,10 +1066,15 @@ void AAshboundCinematicDirector::BeginShot(int32 Index)
 	}
 	ShotTotalDuration = Shot.PreDelaySec + AudioDur + Shot.PostHoldSec;
 
+	FadingVOComps.RemoveAll([](const TWeakObjectPtr<UAudioComponent>& Comp)
+	{
+		return !Comp.IsValid() || !Comp->IsPlaying();
+	});
 	if (ActiveVOComp)
 	{
 		// Soft J/L-cut fade so Sevarog's cathedral reverb lingers naturally into Kael's close-up!
 		ActiveVOComp->FadeOut(0.35f, 0.0f);
+		FadingVOComps.Add(ActiveVOComp);
 		ActiveVOComp = nullptr;
 	}
 
@@ -1192,7 +1167,7 @@ void AAshboundCinematicDirector::UpdateSpeakerGazeToCamera(const FAshboundCineSh
 		return;
 	}
 	const ECineActorRole PartnerRole = (Shot.SpeakerRole == ECineActorRole::Player)
-		? (AshboundCineConst::IsGuardianIntroCutscene(ActiveCutscene) ? ECineActorRole::Boss : ECineActorRole::Warden)
+		? (AshboundCineConst::IsBossIntroCutscene(ActiveCutscene) ? ECineActorRole::Boss : ECineActorRole::Warden)
 		: ECineActorRole::Player;
 	AActor* ConversationPartner = GetRoleActor(PartnerRole);
 	const FVector GazePoint = ConversationPartner
@@ -1276,14 +1251,14 @@ void AAshboundCinematicDirector::UpdateListenerGaze(const FAshboundCineShot& Sho
 {
 	AActor* Speaker = GetRoleActor(Shot.SpeakerRole);
 	AActor* Listener = (Shot.SpeakerRole == ECineActorRole::Player)
-		? GetRoleActor(AshboundCineConst::IsGuardianIntroCutscene(ActiveCutscene) ? ECineActorRole::Boss : ECineActorRole::Warden)
+		? GetRoleActor(AshboundCineConst::IsBossIntroCutscene(ActiveCutscene) ? ECineActorRole::Boss : ECineActorRole::Warden)
 		: GetRoleActor(ECineActorRole::Player);
 	ACharacter* ListenerChar = Cast<ACharacter>(Listener);
 	if (!Speaker || !ListenerChar || !ListenerChar->GetMesh())
 	{
 		return;
 	}
-	if (Shot.SpeakerRole == ECineActorRole::Player && AshboundCineConst::IsGuardianIntroCutscene(ActiveCutscene) && !AshboundCineConst::HasFacialJawRig(ListenerChar))
+	if (Shot.SpeakerRole == ECineActorRole::Player && AshboundCineConst::IsBossIntroCutscene(ActiveCutscene) && !AshboundCineConst::HasFacialJawRig(ListenerChar))
 	{
 		return;
 	}
@@ -1430,8 +1405,11 @@ void AAshboundCinematicDirector::UpdateShotCameraAndLighting(const FAshboundCine
 		FMath::Sin(T * 1.48f) * 0.45f);
 	CamPos += Drift;
 
-	// Prevent trees, walls, or ruin pillars from blocking the cinematic shot line-of-sight!
-	FVector FallbackLookDir = FVector::ForwardVector;
+	// Prevent static trees, walls, or ruin pillars from blocking the cinematic shot line-of-sight!
+	// Trace ECC_WorldStatic only (never WorldDynamic weapons/triggers/props!) and keep a safe minimum distance so
+	// CamPos can NEVER collapse onto LookPos or jump directly above the speaker's head.
+	FVector FallbackLookDir = CineCamera->GetActorForwardVector().GetSafeNormal();
+	if (FallbackLookDir.IsNearlyZero()) { FallbackLookDir = FVector::ForwardVector; }
 	if (!bDebugFrozen && GetWorld())
 	{
 		FHitResult CamHit;
@@ -1442,10 +1420,40 @@ void AAshboundCinematicDirector::UpdateShotCameraAndLighting(const FAshboundCine
 		const FVector ToCam = CamPos - LookPos;
 		const float Dist = ToCam.Size();
 		if (Dist > KINDA_SMALL_NUMBER) { FallbackLookDir = -(ToCam / Dist); }
-		if (Dist > 45.0f && GetWorld()->LineTraceSingleByChannel(CamHit, LookPos, CamPos, ECC_WorldStatic, CamQuery))
+		if (Dist > 90.0f && GetWorld()->LineTraceSingleByChannel(CamHit, LookPos, CamPos, ECC_WorldStatic, CamQuery))
 		{
-			const float SafeDist = FMath::Max(0.0f, CamHit.Distance - 24.0f);
-			CamPos = LookPos + (ToCam / Dist) * SafeDist;
+			if (CamHit.Distance > 36.0f)
+			{
+				constexpr float MinSafeDist = 85.0f;
+				constexpr float HitClearance = 24.0f;
+				const float AvailableSafeDist = CamHit.Distance - HitClearance;
+				const FVector DirFromLook = ToCam / Dist;
+				if (AvailableSafeDist >= MinSafeDist)
+				{
+					CamPos = LookPos + DirFromLook * FMath::Max(MinSafeDist, AvailableSafeDist);
+				}
+				else
+				{
+					CamPos = CamHit.Location - DirFromLook * HitClearance;
+				}
+			}
+		}
+		// Keep low-angle camera shots safely above the ground plane (+35 cm clearance) ONLY below waist height.
+		FHitResult FloorHit;
+		if (GetWorld()->LineTraceSingleByChannel(
+				FloorHit,
+				CamPos + FVector(0.0f, 0.0f, 40.0f),
+				CamPos - FVector(0.0f, 0.0f, 160.0f),
+				ECC_WorldStatic,
+				CamQuery)
+			&& FloorHit.ImpactNormal.Z > 0.65f
+			&& FloorHit.ImpactPoint.Z < LookPos.Z - 40.0f)
+		{
+			const float MinCamZ = FloorHit.ImpactPoint.Z + 35.0f;
+			if (CamPos.Z < MinCamZ)
+			{
+				CamPos.Z = MinCamZ;
+			}
 		}
 	}
 
@@ -1576,12 +1584,7 @@ void AAshboundCinematicDirector::FinishCutscene(bool bWasSkipped)
 	ActiveCutscene = EAshboundCutsceneId::None;
 	bDebugFrozen = false;
 
-	if (ActiveVOComp)
-	{
-		ActiveVOComp->Stop();
-		ActiveVOComp->DestroyComponent();
-		ActiveVOComp = nullptr;
-	}
+	StopAllTrackedVO(bWasSkipped);
 	ClearAllFaceStates();
 	CachedRestFaceFwdComp.Reset();
 
@@ -1637,6 +1640,47 @@ void AAshboundCinematicDirector::FinishCutscene(bool bWasSkipped)
 	OnCutsceneFinished.Broadcast(FinishedId);
 }
 
+void AAshboundCinematicDirector::StopAllTrackedVO(bool bStopFading)
+{
+	if (ActiveVOComp)
+	{
+		ActiveVOComp->Stop();
+		ActiveVOComp->DestroyComponent();
+		ActiveVOComp = nullptr;
+	}
+	if (FloatingVOComp)
+	{
+		FloatingVOComp->Stop();
+		FloatingVOComp->DestroyComponent();
+		FloatingVOComp = nullptr;
+	}
+	if (bStopFading)
+	{
+		for (TWeakObjectPtr<UAudioComponent>& WeakComp : FadingVOComps)
+		{
+			if (UAudioComponent* Comp = WeakComp.Get())
+			{
+				Comp->Stop();
+			}
+		}
+		FadingVOComps.Reset();
+	}
+}
+
+void AAshboundCinematicDirector::SetActiveVoiceVolume(float Gain)
+{
+	const float Clamped = FMath::Clamp(Gain, 0.0f, 1.0f);
+	if (ActiveVOComp && ActiveVOComp->IsPlaying())
+	{
+		ActiveVOComp->SetVolumeMultiplier(Clamped);
+	}
+	if (FloatingVOComp && FloatingVOComp->IsPlaying())
+	{
+		const float Duck = OwningPC.IsValid() ? OwningPC->GetDialogueDuckScale() : 1.0f;
+		FloatingVOComp->SetVolumeMultiplier(Clamped * Duck * 0.92f);
+	}
+}
+
 void AAshboundCinematicDirector::PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent)
 {
 	if (IsCutscenePlaying() || !GetWorld())
@@ -1644,9 +1688,20 @@ void AAshboundCinematicDirector::PlayFloatingVoiceBeat(FName LineId, const FText
 		return;
 	}
 	EnsureWidgetsAndCamera();
+	if (FloatingVOComp)
+	{
+		FloatingVOComp->Stop();
+		FloatingVOComp->DestroyComponent();
+		FloatingVOComp = nullptr;
+	}
 	if (USoundBase* Wave = LoadDialogueWave(LineId))
 	{
-		UGameplayStatics::PlaySound2D(GetWorld(), Wave, GetVoiceVolume() * 0.92f, 1.0f);
+		const float Duck = OwningPC.IsValid() ? OwningPC->GetDialogueDuckScale() : 1.0f;
+		FloatingVOComp = UGameplayStatics::SpawnSound2D(GetWorld(), Wave, GetVoiceVolume() * Duck * 0.92f, 1.0f, 0.0f, nullptr, false, true);
+		if (FloatingVOComp)
+		{
+			FloatingVOComp->bIsUISound = true;
+		}
 	}
 	float Dur = 3.8f;
 	if (const FLipSyncClipData* Lip = LipSyncMap.Find(LineId))

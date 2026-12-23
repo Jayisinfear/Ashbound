@@ -183,6 +183,26 @@ void ASculptorsIdol::BeginPlay()
 
 void ASculptorsIdol::RefreshDiscoveryState()
 {
+	if (bStartsDiscovered && !GraceId.IsNone())
+	{
+		UWorld* World = GetWorld();
+		AAshboundPlayerController* PC = World ? Cast<AAshboundPlayerController>(World->GetFirstPlayerController()) : nullptr;
+		if (!PC)
+		{
+			if (World)
+			{
+				World->GetTimerManager().SetTimerForNextTick(this, &ASculptorsIdol::RefreshDiscoveryState);
+			}
+			return;
+		}
+		if (!PC->HasDiscoveredGrace(GraceId))
+		{
+			const FText BannerName = GraceDisplayName.IsEmpty()
+				? FText::FromString(TEXT("Site of Grace"))
+				: GraceDisplayName;
+			PC->DiscoverGrace(GraceId, BannerName);
+		}
+	}
 	if (bIsDiscovered)
 	{
 		return;
@@ -431,6 +451,10 @@ void ASculptorsIdol::RestAtIdol(AAshboundCharacter* PlayerChar)
 {
 	if (PlayerChar)
 	{
+		if (UPostureComponent* PostureComp = PlayerChar->GetPostureComponent())
+		{
+			PostureComp->RestoreAll();
+		}
 		if (UCombatStateComponent* StateComp = PlayerChar->GetCombatStateComponent())
 		{
 			StateComp->ResetToIdle();

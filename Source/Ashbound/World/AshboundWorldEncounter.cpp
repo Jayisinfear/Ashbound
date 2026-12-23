@@ -79,7 +79,7 @@ void AAshboundWorldEncounter::EnsureGuardianVisualInitialized()
 
 void AAshboundWorldEncounter::RestoreProgress()
 {
-	if (bProgressRestored)
+	if (bClaimed || bProgressRestored)
 	{
 		return;
 	}
@@ -97,8 +97,8 @@ void AAshboundWorldEncounter::RestoreProgress()
 	if (PC->HasDefeatedWorldGuardian(GuardianId))
 	{
 		bClaimed = true;
-		Entry->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		if (LinkedGuardian) { LinkedGuardian->Destroy(); }
+		if (Entry) { Entry->SetCollisionEnabled(ECollisionEnabled::NoCollision); }
+		if (IsValid(LinkedGuardian)) { LinkedGuardian->Destroy(); }
 		return;
 	}
 	EnsureGuardianVisualInitialized();
@@ -108,26 +108,41 @@ void AAshboundWorldEncounter::OnEntry(UPrimitiveComponent*, AActor* Other, UPrim
 {
 	AAshboundCharacter* Player = Cast<AAshboundCharacter>(Other);
 	if (!Player || !Player->IsPlayerControlled() || !LinkedGuardian) { return; }
-	if (!bProgressRestored) { RestoreProgress(); }
+	if (!bProgressRestored)
+	{
+		RestoreProgress();
+		if (!bProgressRestored) { return; }
+	}
 	if (bClaimed || !IsValid(LinkedGuardian)) { return; }
 	EnsureGuardianVisualInitialized();
 	if (UCombatAIComponent* AI = LinkedGuardian->GetCombatAIComponent())
 	{
 		if (AI->HasEncounterStarted() || !LinkedGuardian->GetPostureComponent() || !LinkedGuardian->GetPostureComponent()->IsAlive()) { return; }
-		AI->ActivateEncounter(Player);
 		if (UAshboundGuardianVisual* Visual = LinkedGuardian->FindComponentByClass<UAshboundGuardianVisual>())
 		{
 			Visual->PlayAwaken();
 		}
 		if (AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(Player->GetController()))
 		{
-			PC->StartBossMusic();
-			PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(TEXT("Guardian encounter")));
-			if (!bIntroCutscenePlayed && ResolveGuardianRelic(GuardianId) != EAshboundRelic::None)
+			bool bCutsceneStarted = false;
+			if (!bIntroCutscenePlayed && !PC->HasPlayedGuardianIntro(GuardianId) && ResolveGuardianRelic(GuardianId) != EAshboundRelic::None)
 			{
-				bIntroCutscenePlayed = true;
-				PC->TryPlayGuardianIntroCutscene(LinkedGuardian, GuardianId);
+				bCutsceneStarted = PC->TryPlayGuardianIntroCutscene(LinkedGuardian, GuardianId);
+				if (bCutsceneStarted)
+				{
+					bIntroCutscenePlayed = true;
+				}
 			}
+			if (!bCutsceneStarted)
+			{
+				AI->ActivateEncounter(Player);
+				PC->StartBossMusic();
+				PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(TEXT("Guardian encounter")));
+			}
+		}
+		else
+		{
+			AI->ActivateEncounter(Player);
 		}
 	}
 }
@@ -188,6 +203,16 @@ void AAshboundWorldEncounter::OnGuardianDied(AActor* Dead)
 	{
 		PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(FString::Printf(
 			TEXT("Gate reaver felled. %d bonus Ash recovered."), BonusAsh)));
+	}
+	else if (GuardianId == TEXT("MossrootBlade"))
+	{
+		PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(FString::Printf(
+			TEXT("Mossroot champion felled. %d bonus Ash recovered."), BonusAsh)));
+	}
+	else if (GuardianId == TEXT("CitadelKnight"))
+	{
+		PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(FString::Printf(
+			TEXT("Citadel knight felled. %d bonus Ash recovered."), BonusAsh)));
 	}
 	else
 	{

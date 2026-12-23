@@ -118,6 +118,7 @@ public:
 
 	// --- Notify Helpers ---
 	bool IsAttackCommitted() const { return bAttackCommitted; }
+	FName GetActiveAttackId() const { return ActiveAttackId; }
 	void MarkAttackCommitted() { bAttackCommitted = true; }
 	void SetMikiriWindowActive(bool bActive) { bMikiriWindowActive = false; }
 	void SetComboWindowOpen(bool bOpen, const UAnimSequenceBase* SourceAnim = nullptr);
@@ -263,6 +264,7 @@ private:
 	uint64 HitStunGeneration = 0;
 	FTimerHandle FallbackTraceStartHandle;
 	FTimerHandle FallbackTraceEndHandle;
+	FTimerHandle DodgeIFramesEndHandle;
 	FTimerHandle ParryGlintCueHandle;
 	FTimerHandle ResurrectInvulnHandle;
 	FTimerHandle PerilousClearHandle;

@@ -83,7 +83,7 @@ void UAshboundInventoryWidget::EnsureIconsLoaded()
 	LoadIcon(TEXT("/Game/Ashbound/UI/Icons/T_Icon_WarHammer.T_Icon_WarHammer"), HammerBrush);
 	LoadIcon(TEXT("/Game/Ashbound/UI/Icons/T_Icon_Axe.T_Icon_Axe"), AxeBrush);
 	LoadIcon(TEXT("/Game/Ashbound/UI/Icons/T_Icon_Armor.T_Icon_Armor"), ArmorBrush);
-	bIconsLoaded = true;
+	bIconsLoaded = bAllLoaded;
 }
 
 const FSlateBrush* UAshboundInventoryWidget::GetBrushForWeapon(EPlayerWeaponType W) const

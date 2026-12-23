@@ -110,6 +110,54 @@ bool UAshboundGuardianVisual::BuildGuardianProfile(FName GuardianId, FGuardianBo
 		OutProfile.DeflectReactionChance = 0.58f;
 		OutProfile.BlockReactionChance = 0.22f;
 	}
+	else if (GuardianId == TEXT("MossrootBlade"))
+	{
+		// Kaelen, Pale Blade — agile frost-silver duelist mini-boss on KwangAlbino skin
+		OutProfile.DisplayName = NSLOCTEXT("Ashbound", "MossrootBladeName", "KAELEN, PALE BLADE");
+		OutProfile.RigType = EAshboundBossRigType::Kwang;
+		SkinPath = TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Meshes/KwangAlbino.KwangAlbino");
+		OutProfile.AnimBPClass = FSoftClassPath(TEXT("/Game/Ashbound/Animations/Kwang/ABP_Kwang.ABP_Kwang_C"));
+		OutProfile.FeedbackDataPath = FSoftObjectPath(TEXT("/Game/Ashbound/Data/DA_KwangFeedback.DA_KwangFeedback"));
+		OutProfile.MeshScale = 1.12f;
+		OutProfile.RimColor = FLinearColor(0.76f, 0.86f, 1.0f, 1.0f);
+		OutProfile.Phase2AuraColor = FLinearColor(0.76f, 0.86f, 1.0f, 1.0f);
+		OutProfile.BaseStage2Morph = 0.0f;
+		OutProfile.BaseStage3Morph = 0.0f;
+		OutProfile.Phase2Stage2Morph = 0.0f;
+		OutProfile.Phase2Stage3Morph = 0.0f;
+		OutProfile.MaxHealth = 235.0f;
+		OutProfile.MaxPosture = 155.0f;
+		OutProfile.CombatStyle = ECombatAIStyle::Duelist;
+		OutProfile.PreferredCombatDist = 185.0f;
+		OutProfile.DecisionIntervalSec = 0.27f;
+		OutProfile.DeflectReactionChance = 0.62f;
+		OutProfile.BlockReactionChance = 0.20f;
+	}
+	else if (GuardianId == TEXT("CitadelKnight"))
+	{
+		// Ser Aldric, Ashbound Knight — pale-gold heavy axe mini-boss on Greystone_Novaborn skin
+		OutProfile.DisplayName = NSLOCTEXT("Ashbound", "CitadelKnightName", "SER ALDRIC, ASHBOUND KNIGHT");
+		OutProfile.RigType = EAshboundBossRigType::Greystone;
+		SkinPath = TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Novaborn/Meshes/Greystone_Novaborn.Greystone_Novaborn");
+		OutProfile.AnimBPClass = FSoftClassPath(TEXT("/Game/Ashbound/Animations/Greystone/ABP_Greystone.ABP_Greystone_C"));
+		OutProfile.FeedbackDataPath = FSoftObjectPath(TEXT("/Game/Ashbound/Data/DA_GreystoneFeedback.DA_GreystoneFeedback"));
+		OutProfile.WeaponMeshPath = FSoftObjectPath(TEXT("/Game/Ashbound/Meshes/SM_AshboundBattleAxe.SM_AshboundBattleAxe"));
+		OutProfile.WeaponSocketName = TEXT("FX_Sword_Bottom");
+		OutProfile.MeshScale = 1.18f;
+		OutProfile.RimColor = FLinearColor(0.96f, 0.82f, 0.48f, 1.0f);
+		OutProfile.Phase2AuraColor = FLinearColor(0.96f, 0.82f, 0.48f, 1.0f);
+		OutProfile.BaseStage2Morph = 0.0f;
+		OutProfile.BaseStage3Morph = 0.0f;
+		OutProfile.Phase2Stage2Morph = 0.0f;
+		OutProfile.Phase2Stage3Morph = 0.0f;
+		OutProfile.MaxHealth = 255.0f;
+		OutProfile.MaxPosture = 175.0f;
+		OutProfile.CombatStyle = ECombatAIStyle::Aggressor;
+		OutProfile.PreferredCombatDist = 175.0f;
+		OutProfile.DecisionIntervalSec = 0.28f;
+		OutProfile.DeflectReactionChance = 0.42f;
+		OutProfile.BlockReactionChance = 0.24f;
+	}
 	else
 	{
 		return false;

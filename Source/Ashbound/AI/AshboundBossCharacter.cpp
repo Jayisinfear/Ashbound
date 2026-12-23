@@ -170,6 +170,8 @@ AAshboundBossCharacter::AAshboundBossCharacter()
 void AAshboundBossCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	// Any CapsuleSpawnDeltaZ applied before BeginPlay is already baked into InitialSpawnTransform.
+	CapsuleSpawnDeltaZ = 0.0f;
 	ApplyRimOverlay(0.14f);
 
 	if (GetMesh())
@@ -999,6 +1001,10 @@ void AAshboundBossCharacter::Tick(float DeltaSeconds)
 		if (AshAlpha >= 1.0f)
 		{
 			SkelMesh->SetHiddenInGame(true, true);
+			if (BossWeaponMeshComp)
+			{
+				BossWeaponMeshComp->SetHiddenInGame(true, true);
+			}
 			bBossDeathSequenceActive = false;
 		}
 	}
