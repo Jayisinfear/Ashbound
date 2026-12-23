@@ -1,12 +1,15 @@
 #include "AshboundMegascansWorldCommandlet.h"
 #include "AshboundMapFloorHelpers.h"
 #include "AI/AshboundBossCharacter.h"
+#include "AI/AshboundEnemy.h"
 #include "AI/CombatAIComponent.h"
 #include "Combat/PostureComponent.h"
 #include "World/AshboundExploration.h"
+#include "World/AshboundExplorationReward.h"
 #include "World/AshboundWorldEncounter.h"
 #include "World/AshboundWorldScenery.h"
 #include "World/SculptorsIdol.h"
+#include "Animation/AnimBlueprint.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Builders/CubeBuilder.h"
 #include "Components/BrushComponent.h"
@@ -226,12 +229,15 @@ namespace AshboundMSWorld
 
 	static UTexture2D* ImportAtlasTexture()
 	{
+		const FString ProjectAtlasPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("Data/T_ExplorationAtlas_New.png"));
+		const FString ChosenPngPath = FPaths::FileExists(ProjectAtlasPath) ? ProjectAtlasPath : AtlasPngPath;
 		TArray<uint8> Bytes;
-		if (!FFileHelper::LoadFileToArray(Bytes, *AtlasPngPath))
+		if (!FFileHelper::LoadFileToArray(Bytes, *ChosenPngPath))
 		{
-			UE_LOG(LogTemp, Warning, TEXT("[MSWorld] Atlas PNG missing at %s"), *AtlasPngPath);
+			UE_LOG(LogTemp, Warning, TEXT("[MSWorld] Atlas PNG missing at %s (and fallback %s)"), *ProjectAtlasPath, *AtlasPngPath);
 			return LoadObject<UTexture2D>(nullptr, *AtlasPackage);
 		}
+		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Loading atlas PNG from %s"), *ChosenPngPath);
 		UPackage* Pkg = CreatePackage(*AtlasPackage);
 		if (FPackageName::DoesPackageExist(AtlasPackage)) { Pkg->FullyLoad(); }
 		UTextureFactory* Factory = NewObject<UTextureFactory>();
@@ -439,7 +445,11 @@ namespace AshboundMSWorld
 
 		Mat->PreEditChange(nullptr);
 		Mat->PostEditChange();
-		SaveAssetPackage(Mat);
+		if (!SaveAssetPackage(Mat))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[MSWorld] Failed to save M_AshboundWorldPBR"));
+			return nullptr;
+		}
 		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Built M_AshboundWorldPBR (4-layer Megascans PBR slope/biome ground)"));
 		return Mat;
 	}
@@ -567,24 +577,53 @@ namespace AshboundMSWorld
 			BS->InvalidatePhysicsData();
 			BS->CreatePhysicsMeshes();
 		}
-		SaveAssetPackage(Mesh);
+		if (!SaveAssetPackage(Mesh))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[MSWorld] Failed to save SM_AshboundTerrain"));
+			return nullptr;
+		}
 		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Built SM_AshboundTerrain (%dx%d, %.1fm spacing, vertex-color PBR splats)"), GridRes, GridRes, Step / 100.0);
 		return Mesh;
 	}
 
-	static void SetCourtBrush(ANavMeshBoundsVolume* Nav)
+	static void SetValleyNavBrush(ANavMeshBoundsVolume* Nav)
 	{
 		if (!Nav) { return; }
 		if (UCubeBuilder* Cube = NewObject<UCubeBuilder>(Nav))
 		{
-			Cube->X = 7600.0f;
-			Cube->Y = 7600.0f;
-			Cube->Z = 3400.0f;
+			Cube->X = 42000.0f;
+			Cube->Y = 42000.0f;
+			Cube->Z = 5600.0f;
 			Cube->Build(Nav->GetWorld(), Nav);
 		}
 		if (UBrushComponent* Brush = Nav->GetBrushComponent())
 		{
 			Brush->SetCollisionProfileName(TEXT("NoCollision"));
+		}
+	}
+
+	static bool IsWalkThroughArchMesh(const FString& MeshPath)
+	{
+		return MeshPath.Contains(TEXT("SM_Modular_Church_Ruin_Stone_Arch_02"))
+			|| MeshPath.Contains(TEXT("SM_Modular_Church_Ruin_Stone_Door"))
+			|| MeshPath.Contains(TEXT("SM_ArchWay_01"));
+	}
+
+	static void EnsureWalkableArchCollision(UStaticMesh* Mesh, const FString& MeshPath)
+	{
+		if (!Mesh || !IsWalkThroughArchMesh(MeshPath)) { return; }
+		Mesh->CreateBodySetup();
+		if (UBodySetup* BS = Mesh->GetBodySetup())
+		{
+			if (BS->CollisionTraceFlag != CTF_UseComplexAsSimple)
+			{
+				BS->CollisionTraceFlag = CTF_UseComplexAsSimple;
+				BS->InvalidatePhysicsData();
+				BS->CreatePhysicsMeshes();
+				Mesh->MarkPackageDirty();
+				const bool bSaved = SaveAssetPackage(Mesh);
+				UE_LOG(LogTemp, Display, TEXT("[MSWorld] Set CTF_UseComplexAsSimple on walkthrough arch %s (saved=%d)"), *Mesh->GetName(), bSaved ? 1 : 0);
+			}
 		}
 	}
 
@@ -611,6 +650,7 @@ namespace AshboundMSWorld
 			if (!Path || !*Path) { return nullptr; }
 			if (UStaticMesh** Found = MeshCache.Find(Path)) { return *Found; }
 			UStaticMesh* M = LoadObject<UStaticMesh>(nullptr, Path);
+			EnsureWalkableArchCollision(M, Path);
 			MeshCache.Add(Path, M);
 			return M;
 		}
@@ -786,10 +826,11 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	}
 
 	UBlueprint* BossBP = LoadObject<UBlueprint>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundBoss"));
+	UBlueprint* DummyBP = LoadObject<UBlueprint>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundDummy"));
 	UBlueprint* GameMode = LoadObject<UBlueprint>(nullptr, TEXT("/Game/Ashbound/Blueprints/BP_AshboundGameMode"));
-	if (!BossBP || !GameMode)
+	if (!BossBP || !DummyBP || !GameMode)
 	{
-		UE_LOG(LogTemp, Error, TEXT("[MSWorld] Missing BP_AshboundBoss or BP_AshboundGameMode"));
+		UE_LOG(LogTemp, Error, TEXT("[MSWorld] Missing BP_AshboundBoss, BP_AshboundDummy, or BP_AshboundGameMode"));
 		return 1;
 	}
 
@@ -1059,6 +1100,19 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 
 	// Atmospheric depth handled cleanly by ExponentialHeightFog (skip broken checkerboard FogCard static mesh!)
 
+	// 6b. Campfires & Forge Braziers for the Living Patrol Camps (added before S.Flush() so they batch into HISMs!)
+	auto AddCampfire = [&](double CX, double CY, FLinearColor LightCol, float Intensity, float Radius)
+	{
+		S.AddOnTerrain(Furnace, CX, CY, 35.0f, FVector(0.68f), true, true, 0, 22000, 12.0);
+		S.AddOnTerrain(TEXT("/Game/Megascans/3D_Assets/WoodenBarrelB/SM_WoodenBarrelB"), CX + 165.0, CY - 95.0, 18.0f, FVector(1.02f), true, true, 0, 18000, 10.0);
+		S.AddOnTerrain(TEXT("/Game/Megascans/3D_Assets/MossyLog/SM_MossyLog"), CX - 180.0, CY + 135.0, -40.0f, FVector(0.85f), true, true, 0, 18000, 14.0);
+		S.AddLanternLight(CX, CY, 130.0, LightCol, Intensity, Radius);
+	};
+	AddCampfire(-6280.0, -5420.0, FoundryFire, 4200.0f, 1200.0f);  // Pilgrim's Crossing camp
+	AddCampfire(-17580.0, 2660.0, GroveMist,   3800.0f, 1150.0f);  // Mossroot Forest outpost
+	AddCampfire(6740.0,  -6220.0, FoundryFire, 5200.0f, 1450.0f);  // Foundry Approach forge brazier
+	S.AddOnTerrain(Chains, 6460.0, -6540.0, 28.0f, FVector(1.35f), false, true, 0, 16000, 6.0);
+
 	// 7. ROADSIDE LANDMARKS, ARCHES, LANTERNS, GRAVES & PAVING (every step feels hand-crafted!)
 	const TArray<TArray<FVector2D>>& Roads = GetRoads();
 	for (int32 RI = 0; RI < Roads.Num(); ++RI)
@@ -1231,11 +1285,18 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	const FRotator SpawnRot(0.0f, 43.0f, 0.0f); // Facing NE through Gothic arch straight toward Hollow Citadel!
 	World->SpawnActor<APlayerStart>(SpawnPos, SpawnRot);
 
-	auto SpawnIdol = [&](double X, double Y)
+	auto SpawnIdol = [&](FName GraceId, const TCHAR* GraceDisplayName, bool bStartsDiscovered, double X, double Y)
 	{
-		World->SpawnActor<ASculptorsIdol>(FVector(X, Y, SampleHeight(X, Y)), FRotator::ZeroRotator);
+		ASculptorsIdol* Idol = World->SpawnActor<ASculptorsIdol>(FVector(X, Y, SampleHeight(X, Y)), FRotator::ZeroRotator);
+		if (Idol)
+		{
+			Idol->GraceId = GraceId;
+			Idol->GraceDisplayName = FText::FromString(GraceDisplayName);
+			Idol->bStartsDiscovered = bStartsDiscovered;
+			Idol->SetActorLabel(FString::Printf(TEXT("Grace_%s"), GraceDisplayName));
+		}
 	};
-	auto SpawnLandmark = [&](const TCHAR* Name, FName Type, double X, double Y, FName GId = NAME_None)
+	auto SpawnLandmark = [&](const TCHAR* Name, FName Type, double X, double Y, FName GId = NAME_None, FName GraceId = NAME_None)
 	{
 		AAshboundMapLandmark* LM = World->SpawnActor<AAshboundMapLandmark>(FVector(X, Y, SampleHeight(X, Y) + 80.0), FRotator::ZeroRotator);
 		if (LM)
@@ -1243,24 +1304,39 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 			LM->DisplayName = FText::FromString(Name);
 			LM->SiteType = Type;
 			LM->GuardianId = GId;
+			LM->GraceId = GraceId;
 			LM->SetActorLabel(Name);
 		}
 	};
 
+	auto ResolveSiteGraceId = [](const TCHAR* Key) -> FName
+	{
+		if (FCString::Strcmp(Key, TEXT("Refuge")) == 0)     { return TEXT("Grace_AshRefuge"); }
+		if (FCString::Strcmp(Key, TEXT("Crossroads")) == 0) { return TEXT("Grace_Crossroads"); }
+		if (FCString::Strcmp(Key, TEXT("Grove")) == 0)      { return TEXT("Grace_HollowGrove"); }
+		if (FCString::Strcmp(Key, TEXT("Foundry")) == 0)    { return TEXT("Grace_CinderFoundry"); }
+		if (FCString::Strcmp(Key, TEXT("Citadel")) == 0)    { return TEXT("Grace_HollowCitadel"); }
+		return NAME_None;
+	};
+
 	for (const FSiteDef& Site : Sites)
 	{
-		SpawnLandmark(Site.DisplayName, Site.SiteType, Site.Pos.X, Site.Pos.Y, Site.GuardianId);
+		SpawnLandmark(Site.DisplayName, Site.SiteType, Site.Pos.X, Site.Pos.Y, Site.GuardianId, ResolveSiteGraceId(Site.Key));
 	}
-	SpawnIdol(Ref.X + 420.0, Ref.Y + 320.0);
-	SpawnIdol(Xr.X - 320.0, Xr.Y - 320.0);
-	SpawnIdol(Gr.X + 1850.0, Gr.Y - 1900.0);
-	SpawnIdol(Fn.X - 1950.0, Fn.Y + 1750.0);
-	SpawnIdol(Ct.X - 1950.0, Ct.Y - 2100.0);
+	// Only Ash Refuge starts discovered; all other Sites of Grace play their unlock animation on first visit!
+	SpawnIdol(TEXT("Grace_AshRefuge"),      TEXT("Ash Refuge"),             true,  Ref.X + 420.0,  Ref.Y + 320.0);
+	SpawnIdol(TEXT("Grace_Crossroads"),     TEXT("Ruined Gate"),            false, Xr.X - 900.0,   Xr.Y - 900.0);
+	SpawnIdol(TEXT("Grace_HollowGrove"),    TEXT("Hollow Grove Sanctuary"), false, Gr.X + 1850.0,  Gr.Y - 1900.0);
+	SpawnIdol(TEXT("Grace_CinderFoundry"),  TEXT("Cinder Foundry Gate"),    false, Fn.X - 1950.0,  Fn.Y + 1750.0);
+	SpawnIdol(TEXT("Grace_HollowCitadel"),  TEXT("Hollow Citadel Steps"),   false, Ct.X - 1950.0,  Ct.Y - 2100.0);
 
 	// 3 Wayside Fast-Travel Shrines
-	SpawnIdol(-6400.0, -5600.0); SpawnLandmark(TEXT("Pilgrim's Crossing"), TEXT("shrine"), -6400.0, -5600.0);
-	SpawnIdol(-17800.0, 2500.0); SpawnLandmark(TEXT("Mossroot Waystone"),  TEXT("shrine"), -17800.0, 2500.0);
-	SpawnIdol(6200.0,   6200.0); SpawnLandmark(TEXT("Ascent Overlook"),    TEXT("shrine"), 6200.0,   6200.0);
+	SpawnIdol(TEXT("Grace_PilgrimsCrossing"), TEXT("Pilgrim's Crossing"), false, -6400.0, -5600.0);
+	SpawnLandmark(TEXT("Pilgrim's Crossing"), TEXT("shrine"), -6400.0, -5600.0, NAME_None, TEXT("Grace_PilgrimsCrossing"));
+	SpawnIdol(TEXT("Grace_Mossroot"),         TEXT("Mossroot Waystone"),  false, -17800.0, 2500.0);
+	SpawnLandmark(TEXT("Mossroot Waystone"),  TEXT("shrine"), -17800.0, 2500.0, NAME_None, TEXT("Grace_Mossroot"));
+	SpawnIdol(TEXT("Grace_AscentOverlook"),   TEXT("Ascent Overlook"),    false, 6200.0,   6200.0);
+	SpawnLandmark(TEXT("Ascent Overlook"),    TEXT("shrine"), 6200.0,   6200.0, NAME_None, TEXT("Grace_AscentOverlook"));
 
 	// Subtle drifting amber ember wisps near shrines (NO blocky deer/cows!)
 	for (int32 I = 0; I < 24; ++I)
@@ -1274,19 +1350,153 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		if (Wisp) { Wisp->bMoth = true; Wisp->RoamRadius = 420.0f; }
 	}
 
-	// 12. THREE REAL PARAGON SOULS-LIKE BOSS ENCOUNTERS + NAVMESH BOUNDS
-	struct FBossSite { FVector2D P; float Z; const TCHAR* Id; const TCHAR* Name; ECombatAIStyle Style; float Scale; float Health; int32 Bonus; const TCHAR* SkinMesh; };
+	// 11b. 14 LIVING ENEMY GUARDS ACROSS 6 CAMPS & PATROL POSTS (BP_AshboundDummy)
+	struct FEnemySpawnDef
+	{
+		const TCHAR* Label;
+		double X;
+		double Y;
+		float Yaw;
+		ECombatAIStyle Style;
+		float Scale;
+		float Health;
+	};
+	const FEnemySpawnDef PatrolGuards[] = {
+		// Pilgrim's Crossing camp (-6400, -5600) — 2 guards
+		{ TEXT("Pilgrim_Guard_01"),  -6120.0, -5360.0, -135.0f, ECombatAIStyle::Duelist,   1.00f, 105.0f },
+		{ TEXT("Pilgrim_Guard_02"),  -6680.0, -5180.0,  -45.0f, ECombatAIStyle::Aggressor, 1.06f, 118.0f },
+		// Mossroot Forest outpost (-17800, 2500) — 2 guards
+		{ TEXT("Mossroot_Guard_01"), -17420.0, 2420.0,  160.0f, ECombatAIStyle::Duelist,   1.02f, 112.0f },
+		{ TEXT("Mossroot_Guard_02"), -17960.0, 2880.0,  -75.0f, ECombatAIStyle::Sentinel,  1.10f, 138.0f },
+		// Grove Approach (-7000, 5400) — 2 guards
+		{ TEXT("Grove_Guard_01"),    -6780.0,  5160.0,  -48.0f, ECombatAIStyle::Duelist,   1.00f, 115.0f },
+		{ TEXT("Grove_Guard_02"),    -7280.0,  5660.0, -120.0f, ECombatAIStyle::Duelist,   1.04f, 122.0f },
+		// Foundry Approach (6600, -6400) — 3 guards
+		{ TEXT("Foundry_Guard_01"),   6340.0, -6140.0,  135.0f, ECombatAIStyle::Aggressor, 1.05f, 125.0f },
+		{ TEXT("Foundry_Guard_02"),   6900.0, -6180.0,  175.0f, ECombatAIStyle::Aggressor, 1.08f, 132.0f },
+		{ TEXT("Foundry_Guard_03"),   6680.0, -6780.0,   95.0f, ECombatAIStyle::Sentinel,  1.12f, 150.0f },
+		// Citadel Staircase (6200, 6200 & 9200, 9600) — 3 guards
+		{ TEXT("Citadel_Guard_01"),   6480.0,  6460.0, -135.0f, ECombatAIStyle::Sentinel,  1.10f, 142.0f },
+		{ TEXT("Citadel_Guard_02"),   8980.0,  9340.0, -130.0f, ECombatAIStyle::Duelist,   1.04f, 130.0f },
+		{ TEXT("Citadel_Guard_03"),   9480.0,  9840.0, -145.0f, ECombatAIStyle::Sentinel,  1.12f, 148.0f },
+		// Refuge Outer Watch (-9200, -7800) — 2 scouts
+		{ TEXT("Refuge_Scout_01"),   -9060.0, -7640.0, -138.0f, ECombatAIStyle::Duelist,   0.96f,  95.0f },
+		{ TEXT("Refuge_Scout_02"),   -9420.0, -7960.0,  -42.0f, ECombatAIStyle::Aggressor, 0.99f, 102.0f },
+	};
+	FActorSpawnParameters EnemySP;
+	EnemySP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	int32 SpawnedGuards = 0;
+	for (const FEnemySpawnDef& ED : PatrolGuards)
+	{
+		AAshboundEnemy* Guard = World->SpawnActor<AAshboundEnemy>(
+			DummyBP->GeneratedClass, FVector(ED.X, ED.Y, SampleHeight(ED.X, ED.Y) + 102.0), FRotator(0.0f, ED.Yaw, 0.0f), EnemySP);
+		if (!Guard)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[MSWorld] Guard spawn failed: %s"), ED.Label);
+			continue;
+		}
+		Guard->SetActorLabel(ED.Label);
+		Guard->bWorldEnemy = true;
+		Guard->PatrolLeashRadius = 2400.0f;
+		if (USkeletalMeshComponent* MC = Guard->GetMesh())
+		{
+			MC->SetRelativeScale3D(FVector(ED.Scale));
+		}
+		if (UPostureComponent* P = Guard->GetPostureComponent())
+		{
+			P->MaxHealth = ED.Health;
+		}
+		if (UCombatAIComponent* AI = Guard->GetCombatAIComponent())
+		{
+			AI->bIsFeelGauntletDummy = false;
+			AI->bAwaitEncounterActivation = false;
+			AI->CombatStyle = ED.Style;
+			AI->AggroRange = 1350.0f;
+		}
+		++SpawnedGuards;
+	}
+	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d living camp/patrol guards across 6 locations"), SpawnedGuards);
+
+	// 11c. 8 TREASURE CHESTS & GLOWING RELIC PICKUPS (AAshboundExplorationReward)
+	struct FRewardDef
+	{
+		FName Id;
+		const TCHAR* Title;
+		const TCHAR* Desc;
+		bool bChest;
+		double X;
+		double Y;
+		float Yaw;
+		int32 Ash;
+		int32 BonusGourds;
+		int32 BonusEmblems;
+		bool bRefill;
+	};
+	const FRewardDef Rewards[] = {
+		{ TEXT("Chest_RefugeForge"),     TEXT("Blacksmith's Supply Chest"), TEXT("Refuge smithing cache. +250 Ash • Consumables Refilled."), true,  Ref.X - 310.0,  Ref.Y - 620.0,  35.0f, 250, 0, 0, true  },
+		{ TEXT("Chest_PilgrimsCamp"),    TEXT("Pilgrim's Flask Cache"),     TEXT("A sacred vessel lies within. +1 Max Flask Charge • +200 Ash."), true, -6040.0, -5820.0, -25.0f, 200, 1, 0, false },
+		{ TEXT("Chest_Mossroot"),        TEXT("Mossroot Armament Chest"),   TEXT("Forged iron kunai pouch. +3 Max Kunai/Emblems • +300 Ash."), true, -18080.0, 2240.0,  55.0f, 300, 0, 3, false },
+		{ TEXT("Relic_Crossroads"),      TEXT("Crypt Ember Memory"),        TEXT("Echoes of the Ruined Gate wardens. +400 Ash."), false, Xr.X - 1220.0, Xr.Y + 860.0, 0.0f, 400, 0, 0, false },
+		{ TEXT("Chest_FoundryCache"),    TEXT("Cinder Ash Cache"),          TEXT("Tempered gourd shard. +1 Max Flask Charge • +450 Ash."), true, 6980.0, -6580.0, 145.0f, 450, 1, 0, false },
+		{ TEXT("Chest_CitadelOverlook"), TEXT("Citadel Vanguard Chest"),    TEXT("Regent's war chest. +4 Max Kunai/Emblems • +500 Ash."), true, 6540.0, 5860.0, -40.0f, 500, 0, 4, false },
+		{ TEXT("Relic_GroveLog"),        TEXT("Hollow Grove Echo"),         TEXT("A lingering ember tucked by mossy timber. +350 Ash • Consumables Refilled."), false, -7480.0, 5940.0, 0.0f, 350, 0, 0, true },
+		{ TEXT("Chest_Graveyard"),       TEXT("Graveyard Reliquary"),       TEXT("Offerings left for the fallen. +300 Ash."), true, Ref.X - 1680.0, Ref.Y - 460.0, 82.0f, 300, 0, 0, false },
+	};
+	int32 SpawnedRewards = 0;
+	for (const FRewardDef& RD : Rewards)
+	{
+		AAshboundExplorationReward* Reward = World->SpawnActor<AAshboundExplorationReward>(
+			FVector(RD.X, RD.Y, SampleHeight(RD.X, RD.Y) + 42.0), FRotator(0.0f, RD.Yaw, 0.0f), EnemySP);
+		if (!Reward) { continue; }
+		Reward->SetActorLabel(RD.Id.ToString());
+		Reward->RewardId = RD.Id;
+		Reward->RewardTitle = FText::FromString(RD.Title);
+		Reward->RewardDescription = FText::FromString(RD.Desc);
+		Reward->bIsTreasureChest = RD.bChest;
+		Reward->AshReward = RD.Ash;
+		Reward->BonusMaxGourds = RD.BonusGourds;
+		Reward->BonusMaxEmblems = RD.BonusEmblems;
+		Reward->bRefillConsumables = RD.bRefill;
+		++SpawnedRewards;
+	}
+	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d treasure chests & glowing relic pickups"), SpawnedRewards);
+
+	// 12. CROSSROADS MINI-BOSS + THREE UNIQUE PARAGON MAIN BOSSES + FULL-VALLEY STATIC NAVMESH
+	struct FBossSite
+	{
+		FVector2D P;
+		float Z;
+		const TCHAR* Id;
+		const TCHAR* Name;
+		ECombatAIStyle Style;
+		float Scale;
+		float Health;
+		int32 Bonus;
+		const TCHAR* SkinMesh;
+		const TCHAR* AnimBPPath;
+	};
 	const FBossSite Bosses[] = {
-		{ Gr, Sites[2].Z, TEXT("GroveGuardian"),   TEXT("VAEL, WARDEN OF THE HOLLOW"), ECombatAIStyle::Duelist,   1.06f, 240.0f, 500,  TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Skins/Tier_1_5/MaskedReaper/Mesh/MaskedReaper") },
-		{ Fn, Sites[3].Z, TEXT("FoundryGuardian"), TEXT("ORUN, THE CINDER KEEPER"),    ECombatAIStyle::Aggressor, 1.15f, 285.0f, 900,  TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Skins/Tier_1/Sevarog_Red/Meshes/SevarogBloodred") },
-		{ Ct, Sites[4].Z, TEXT("CitadelGuardian"), TEXT("ITHREN, THE HOLLOW REGENT"),  ECombatAIStyle::Sentinel,  1.28f, 340.0f, 1400, TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Skins/Tier_1/Sevarog_Chronos/Meshes/SevarogChronos") },
+		{ Xr + FVector2D(280.0, 260.0), Sites[1].Z, TEXT("CrossroadsWarden"), TEXT("GATEKEEPER MALAKOR"),
+			ECombatAIStyle::Duelist, 1.04f, 210.0f, 450,
+			TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Skins/Tier_1/Sevarog_Red/Meshes/SevarogBloodred.SevarogBloodred"), nullptr },
+		{ Gr, Sites[2].Z, TEXT("GroveGuardian"), TEXT("VAEL, FROSTBLADE RONIN"),
+			ECombatAIStyle::Duelist, 1.22f, 260.0f, 650,
+			TEXT("/Game/ParagonKwang/Characters/Heroes/Kwang/Skins/Tier2/Kwang_Manbun_Zombie/Meshes/KwangFrostwalker.KwangFrostwalker"),
+			TEXT("/Game/Ashbound/Animations/Kwang/ABP_Kwang") },
+		{ Fn, Sites[3].Z, TEXT("FoundryGuardian"), TEXT("ORUN, DRAGONLORD OF ASH"),
+			ECombatAIStyle::Aggressor, 1.30f, 320.0f, 1050,
+			TEXT("/Game/ParagonGreystone/Characters/Heroes/Greystone/Skins/Dragonlord/Meshes/Greystone_Dragonlord.Greystone_Dragonlord"),
+			TEXT("/Game/Ashbound/Animations/Greystone/ABP_Greystone") },
+		{ Ct, Sites[4].Z, TEXT("CitadelGuardian"), TEXT("ITHREN, THE HOLLOW REGENT"),
+			ECombatAIStyle::Sentinel, 1.28f, 360.0f, 1600,
+			TEXT("/Game/ParagonSevarog/Characters/Heroes/Sevarog/Skins/Tier_1/Sevarog_Chronos/Meshes/SevarogChronos.SevarogChronos"), nullptr },
 	};
 	FActorSpawnParameters SP;
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	for (const FBossSite& BS : Bosses)
 	{
 		AAshboundBossCharacter* Boss = World->SpawnActor<AAshboundBossCharacter>(
-			BossBP->GeneratedClass, FVector(BS.P.X, BS.P.Y, BS.Z + 125.0f), FRotator(0.0f, -135.0f, 0.0f), SP);
+			BossBP->GeneratedClass, FVector(BS.P.X, BS.P.Y, SampleHeight(BS.P.X, BS.P.Y) + 125.0f), FRotator(0.0f, -135.0f, 0.0f), SP);
 		if (!Boss) { UE_LOG(LogTemp, Error, TEXT("[MSWorld] Boss spawn failed: %s"), BS.Id); return 1; }
 		Boss->SetActorLabel(BS.Name);
 		Boss->BossDisplayName = FText::FromString(BS.Name);
@@ -1297,7 +1507,26 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 			{
 				MC->SetSkeletalMesh(Skin, true);
 				MC->SetRelativeScale3D(FVector(BS.Scale));
+				if (BS.AnimBPPath)
+				{
+					if (UBlueprint* AnimBP = LoadObject<UBlueprint>(nullptr, BS.AnimBPPath))
+					{
+						UAnimBlueprint* ABP = Cast<UAnimBlueprint>(AnimBP);
+						if (ABP && ABP->GeneratedClass && ABP->TargetSkeleton == Skin->GetSkeleton())
+						{
+							MC->SetAnimInstanceClass(ABP->GeneratedClass);
+						}
+						else
+						{
+							UE_LOG(LogTemp, Warning, TEXT("[MSWorld] AnimBP %s skeleton mismatch or missing for %s; skipping AnimBP swap"), BS.AnimBPPath, BS.Id);
+						}
+					}
+				}
 			}
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[MSWorld] Boss skin missing for %s: %s"), BS.Id, BS.SkinMesh);
 		}
 		if (UPostureComponent* P = Boss->GetPostureComponent()) { P->MaxHealth = BS.Health; }
 		if (UCombatAIComponent* AI = Boss->GetCombatAIComponent())
@@ -1305,7 +1534,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 			AI->CombatStyle = BS.Style;
 			AI->bAwaitEncounterActivation = true;
 		}
-		AAshboundWorldEncounter* Enc = World->SpawnActor<AAshboundWorldEncounter>(FVector(BS.P.X, BS.P.Y, BS.Z + 100.0f), FRotator::ZeroRotator, SP);
+		AAshboundWorldEncounter* Enc = World->SpawnActor<AAshboundWorldEncounter>(FVector(BS.P.X, BS.P.Y, SampleHeight(BS.P.X, BS.P.Y) + 100.0f), FRotator::ZeroRotator, SP);
 		if (!Enc)
 		{
 			UE_LOG(LogTemp, Error, TEXT("[MSWorld] Encounter spawn failed: %s"), BS.Id);
@@ -1314,29 +1543,49 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		Enc->LinkedGuardian = Boss;
 		Enc->GuardianId = BS.Id;
 		Enc->BonusAsh = BS.Bonus;
+	}
 
-		if (ANavMeshBoundsVolume* Nav = World->SpawnActor<ANavMeshBoundsVolume>(FVector(BS.P.X, BS.P.Y, BS.Z + 500.0f), FRotator::ZeroRotator))
+	// Single clean Static NavMesh bounds covering the playable valley (all 6 camps, roads, Crossroads & 3 boss courts; outer cliffs excluded).
+	if (ANavMeshBoundsVolume* Nav = World->SpawnActor<ANavMeshBoundsVolume>(FVector(-1500.0, 1000.0, 600.0), FRotator::ZeroRotator))
+	{
+		Nav->SetActorLabel(TEXT("AshboundValleyNavBounds"));
+		SetValleyNavBrush(Nav);
+		Nav->GetBrushComponent()->SetMobility(EComponentMobility::Movable);
+		Nav->SetActorLocation(FVector(-1500.0, 1000.0, 600.0));
+		Nav->GetBrushComponent()->SetMobility(EComponentMobility::Static);
+		if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
 		{
-			SetCourtBrush(Nav);
-			Nav->GetBrushComponent()->SetMobility(EComponentMobility::Movable);
-			Nav->SetActorLocation(FVector(BS.P.X, BS.P.Y, BS.Z + 500.0f));
-			Nav->GetBrushComponent()->SetMobility(EComponentMobility::Static);
-			if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
-			{
-				NavSys->OnNavigationBoundsUpdated(Nav);
-			}
+			NavSys->OnNavigationBoundsUpdated(Nav);
 		}
 	}
 
+	// Configure Static RecastNavMesh BEFORE build so built tiles save cleanly and UE never flashes "NAVMESH NEEDS TO BE REBUILT"!
+	auto ConfigureStaticNavMesh = [](ARecastNavMesh* NavMesh)
+	{
+		if (!NavMesh) { return; }
+		if (FBoolProperty* ForceProp = FindFProperty<FBoolProperty>(ARecastNavMesh::StaticClass(), TEXT("bForceRebuildOnLoad")))
+		{
+			ForceProp->SetPropertyValue_InContainer(NavMesh, false);
+		}
+		if (FFloatProperty* TileProp = FindFProperty<FFloatProperty>(ARecastNavMesh::StaticClass(), TEXT("TileSizeUU")))
+		{
+			TileProp->SetPropertyValue_InContainer(NavMesh, 1500.0f);
+		}
+		if (FEnumProperty* P = FindFProperty<FEnumProperty>(ARecastNavMesh::StaticClass(), TEXT("RuntimeGeneration")))
+		{
+			P->GetUnderlyingProperty()->SetIntPropertyValue(P->ContainerPtrToValuePtr<void>(NavMesh), static_cast<int64>(ERuntimeGenerationType::Static));
+		}
+	};
+	for (TActorIterator<ARecastNavMesh> It(World); It; ++It)
+	{
+		ConfigureStaticNavMesh(*It);
+	}
 	FNavigationSystem::Build(*World);
 	for (TActorIterator<ARecastNavMesh> It(World); It; ++It)
 	{
-		if (FEnumProperty* P = FindFProperty<FEnumProperty>(ARecastNavMesh::StaticClass(), TEXT("RuntimeGeneration")))
-		{
-			P->GetUnderlyingProperty()->SetIntPropertyValue(P->ContainerPtrToValuePtr<void>(*It), static_cast<int64>(ERuntimeGenerationType::Dynamic));
-		}
+		ConfigureStaticNavMesh(*It);
 		It->MarkPackageDirty();
-		UE_LOG(LogTemp, Display, TEXT("[MSWorld] NavMesh tiles: %d"), It->GetNavMeshTilesCount());
+		UE_LOG(LogTemp, Display, TEXT("[MSWorld] Static NavMesh built: %d tiles (bForceRebuildOnLoad=false)"), It->GetNavMeshTilesCount());
 	}
 
 	// Safety edge walls preventing leaving the cliff rim

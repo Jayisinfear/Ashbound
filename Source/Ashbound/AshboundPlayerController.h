@@ -91,6 +91,9 @@ public:
 	bool TryPlayBossIntroCutscene(AActor* LinkedBoss);
 
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
+	bool TryPlayGuardianIntroCutscene(AActor* LinkedBoss, FName GuardianId);
+
+	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	void PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent = true);
 
 	UFUNCTION(BlueprintPure, Category = "Cinematic")
@@ -142,8 +145,16 @@ public:
 
 	void NotifyJourneyAction(EAshboundJourneyAction Action);
 	bool TryClaimExplorationMemory(class AAshboundCharacter* Player, FName RewardId = TEXT("DefaultEmberMemory"));
+	UFUNCTION(BlueprintCallable, Category = "Save|Rewards")
+	bool TryClaimLootReward(AAshboundCharacter* PlayerChar, FName RewardId, int32 AshReward, int32 BonusGourds, int32 BonusEmblems, bool bRefillConsumables, const FText& Title, const FText& Body);
 	bool HasClaimedExplorationReward(FName RewardId) const;
 	bool HasClaimedExplorationMemory() const { return HasClaimedExplorationReward(TEXT("DefaultEmberMemory")); }
+
+	UFUNCTION(BlueprintPure, Category = "Save|Grace")
+	bool HasDiscoveredGrace(FName GraceId) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Save|Grace")
+	bool DiscoverGrace(FName GraceId, const FText& DisplayName);
 
 	UFUNCTION(BlueprintCallable, Category = "Settings")
 	void ApplyAudioSettings(float InMaster, float InSFX, float InAmb, float InMusic);
@@ -226,6 +237,10 @@ protected:
 	uint8 JourneyGuideStep = 0;
 	bool bExplorationMemoryClaimedSaved = false;
 	TSet<FName> ClaimedExplorationRewardsSaved;
+	TSet<FName> DiscoveredGracesSaved;
+	int32 BonusMaxGourdsSaved = 0;
+	int32 BonusMaxEmblemsSaved = 0;
+	bool bFastTravelInProgress = false;
 	bool bCheckpointRestorePending = false;
 	FTransform LoadedCheckpointTransform = FTransform::Identity;
 	FName LoadedCheckpointMapName;
@@ -252,6 +267,7 @@ protected:
 	bool bFullAudit = false;
 	int32 FullAuditStage = 0;
 	int32 FullAuditShotStage = -1;
+	int32 FullAuditActionStage = -1;
 	double FullAuditStageStart = 0.0;
 	bool bRouteReview = false;
 	int32 RouteReviewStage = 0;
@@ -296,5 +312,10 @@ private:
 	bool IsPilgrimTrialMap() const;
 	bool IsOpenWorldMap() const;
 	FTimerHandle WorldNoticeTimer;
+	FTimerHandle FastTravelDelayTimer;
+	FTimerHandle FastTravelFinishTimer;
 	void ClearWorldNotice();
+	void ApplyBonusConsumableCaps(AAshboundCharacter* PlayerChar, bool bRefill);
+	void ExecuteDelayedFastTravel(FVector SafeLocation, FRotator FacingRot, float CapsuleHalfHeight, FText DestinationName);
+	void FinishFastTravelTransition(FText DestinationName);
 };

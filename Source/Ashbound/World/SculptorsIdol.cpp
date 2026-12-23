@@ -8,11 +8,16 @@
 #include "AshboundCharacter.h"
 #include "AshboundPlayerController.h"
 #include "Combat/CombatStateComponent.h"
+#include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/PostureComponent.h"
 #include "Combat/AshboundCombatInterfaces.h"
 #include "Components/ProstheticComponent.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
+#include "TimerManager.h"
 
 ASculptorsIdol::ASculptorsIdol()
 {
@@ -26,6 +31,7 @@ ASculptorsIdol::ASculptorsIdol()
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> LanternFinder(TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_01.SM_ManMade_Lantern_01"));
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> EmberMatFinder(TEXT("/Game/Ashbound/Materials/M_IdolEmber.M_IdolEmber"));
+	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> EmberVFXFinder(TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
 
 	IdolBaseMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("IdolBaseMesh"));
 	IdolBaseMesh->SetupAttachment(RootComponent);
@@ -61,17 +67,27 @@ ASculptorsIdol::ASculptorsIdol()
 
 	EmberLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("EmberLight"));
 	EmberLight->SetupAttachment(RootComponent);
-	EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, 145.0f));
-	EmberLight->SetLightColor(FLinearColor(1.0f, 0.56f, 0.22f, 1.0f));
+	EmberLight->SetRelativeLocation(FVector(0.0f, 0.0f, 66.0f));
+	EmberLight->SetLightColor(FLinearColor(0.32f, 0.44f, 0.62f, 1.0f));
 	EmberLight->SetIntensityUnits(ELightUnits::Unitless);
 	EmberLight->bUseInverseSquaredFalloff = false;
 	EmberLight->LightFalloffExponent = 2.6f;
-	EmberLight->SetIntensity(2.2f);
+	EmberLight->SetIntensity(0.25f);
 	EmberLight->SetAttenuationRadius(520.0f);
-	EmberLight->SetSourceRadius(42.0f);
-	EmberLight->SetSoftSourceRadius(64.0f);
+	EmberLight->SetSourceRadius(36.0f);
+	EmberLight->SetSoftSourceRadius(56.0f);
 	EmberLight->SetSpecularScale(0.24f);
 	EmberLight->SetCastShadows(false);
+
+	EmberParticles = CreateDefaultSubobject<UNiagaraComponent>(TEXT("EmberParticles"));
+	EmberParticles->SetupAttachment(RootComponent);
+	EmberParticles->SetRelativeLocation(FVector(0.0f, 0.0f, 58.0f));
+	EmberParticles->bAutoActivate = false;
+	if (EmberVFXFinder.Succeeded())
+	{
+		EmberVFXAsset = EmberVFXFinder.Object;
+		EmberParticles->SetAsset(EmberVFXFinder.Object);
+	}
 }
 
 namespace
@@ -82,28 +98,50 @@ namespace
 void ASculptorsIdol::BeginPlay()
 {
 	Super::BeginPlay();
+	if (IdolFlameMesh)
+	{
+		BaseFlameScale = IdolFlameMesh->GetRelativeScale3D();
+	}
 	if (IdolBaseMesh && IdolBaseMesh->GetStaticMesh())
 	{
 		const FBox Bounds = IdolBaseMesh->GetStaticMesh()->GetBoundingBox();
 		const FVector S = IdolBaseMesh->GetRelativeScale3D();
 		if (Bounds.IsValid)
 		{
-			IdolBaseMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -Bounds.Min.Z * S.Z));
+			const float ScaledMinZ = FMath::Min(Bounds.Min.Z * S.Z, Bounds.Max.Z * S.Z);
+			const float ScaledMaxZ = FMath::Max(Bounds.Min.Z * S.Z, Bounds.Max.Z * S.Z);
+			LanternHeight = FMath::Max(10.0f, ScaledMaxZ - ScaledMinZ);
+			IdolBaseMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -ScaledMinZ));
+			BaseFlameLocation = FVector(0.0f, 0.0f, LanternHeight * 0.38f);
 			if (IdolFlameMesh)
 			{
-				IdolFlameMesh->SetRelativeLocation(FVector(0.0f, 0.0f, (Bounds.Max.Z - Bounds.Min.Z) * S.Z * 0.62f));
+				IdolFlameMesh->SetRelativeLocation(BaseFlameLocation);
+			}
+			if (EmberLight)
+			{
+				EmberLight->SetRelativeLocation(BaseFlameLocation + FVector(0.0f, 0.0f, 8.0f));
+			}
+			if (EmberParticles)
+			{
+				EmberParticles->SetRelativeLocation(BaseFlameLocation);
 			}
 		}
+	}
+	if (TriggerSphere)
+	{
+		TriggerSphere->SetSphereRadius(InteractionRadius);
 	}
 	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
 	{
 		Reg->RegisterIdol(this);
 	}
+
+	// Apply immediate baseline state (discovered if bStartsDiscovered or no GraceId, e.g. Arena Idol).
+	// Defer the save-backed HasDiscoveredGrace check by 1 tick so LoadPlayerSave() finishes first.
+	bIsDiscovered = bStartsDiscovered || GraceId.IsNone();
+	ApplyDiscoveryVisuals(bIsDiscovered);
+
 	CachedFlickerLights.Empty();
-	if (EmberLight)
-	{
-		CachedFlickerLights.Add({EmberLight, EmberLight->Intensity, 0.37f, 5.2f});
-	}
 	for (auto It = GWorldLightOwners.CreateIterator(); It; ++It)
 	{
 		if (!It.Key().IsValid() || !It.Value().IsValid() || It.Value()->IsActorBeingDestroyed())
@@ -113,6 +151,8 @@ void ASculptorsIdol::BeginPlay()
 	}
 	if (UWorld* World = GetWorld())
 	{
+		World->GetTimerManager().SetTimerForNextTick(this, &ASculptorsIdol::RefreshDiscoveryState);
+
 		TWeakObjectPtr<ASculptorsIdol>& WorldOwner = GWorldLightOwners.FindOrAdd(World);
 		ASculptorsIdol* ExistingOwner = WorldOwner.Get();
 		if (!ExistingOwner || ExistingOwner->IsActorBeingDestroyed())
@@ -141,8 +181,141 @@ void ASculptorsIdol::BeginPlay()
 	}
 }
 
+void ASculptorsIdol::RefreshDiscoveryState()
+{
+	if (bIsDiscovered)
+	{
+		return;
+	}
+	bool bShouldBeDiscovered = bStartsDiscovered || GraceId.IsNone();
+	if (!bShouldBeDiscovered && GetWorld())
+	{
+		if (const AAshboundPlayerController* PC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+		{
+			bShouldBeDiscovered = PC->HasDiscoveredGrace(GraceId);
+		}
+	}
+	bIsDiscovered = bShouldBeDiscovered;
+	ApplyDiscoveryVisuals(bIsDiscovered);
+}
+
+void ASculptorsIdol::ApplyDiscoveryVisuals(bool bDiscovered)
+{
+	if (IdolFlameMesh)
+	{
+		IdolFlameMesh->SetHiddenInGame(!bDiscovered);
+		IdolFlameMesh->SetVisibility(bDiscovered);
+		if (bDiscovered && IgnitionTimer <= 0.0f)
+		{
+			IdolFlameMesh->SetRelativeLocation(BaseFlameLocation);
+			IdolFlameMesh->SetRelativeScale3D(BaseFlameScale);
+		}
+	}
+	if (EmberLight)
+	{
+		if (bDiscovered)
+		{
+			EmberLight->SetLightColor(FLinearColor(1.0f, 0.62f, 0.24f, 1.0f));
+			EmberLight->SetIntensity(IgnitionTimer > 0.0f ? 11.5f : 2.6f);
+			EmberLight->SetAttenuationRadius(580.0f);
+		}
+		else
+		{
+			EmberLight->SetLightColor(FLinearColor(0.32f, 0.44f, 0.62f, 1.0f));
+			EmberLight->SetIntensity(0.25f);
+			EmberLight->SetAttenuationRadius(280.0f);
+		}
+	}
+	if (EmberParticles)
+	{
+		if (bDiscovered)
+		{
+			if (EmberVFXAsset && !EmberParticles->GetAsset())
+			{
+				EmberParticles->SetAsset(EmberVFXAsset);
+			}
+			EmberParticles->Activate(true);
+		}
+		else
+		{
+			EmberParticles->DeactivateImmediate();
+		}
+	}
+}
+
+void ASculptorsIdol::IgniteGrace(AAshboundCharacter* InteractingPlayer)
+{
+	if (bIsDiscovered)
+	{
+		return;
+	}
+	bIsDiscovered = true;
+	IgnitionTimer = IgnitionDuration;
+
+	if (IdolFlameMesh)
+	{
+		IdolFlameMesh->SetHiddenInGame(false);
+		IdolFlameMesh->SetVisibility(true);
+		IdolFlameMesh->SetRelativeLocation(BaseFlameLocation);
+		IdolFlameMesh->SetRelativeScale3D(BaseFlameScale * 0.08f);
+	}
+	ApplyDiscoveryVisuals(true);
+
+	UWorld* World = GetWorld();
+	if (World && EmberVFXAsset)
+	{
+		const FVector FlameWorldLocation = IdolFlameMesh
+			? IdolFlameMesh->GetComponentLocation()
+			: GetActorTransform().TransformPosition(BaseFlameLocation);
+		const FRotator FlameWorldRotation = IdolFlameMesh
+			? IdolFlameMesh->GetComponentRotation()
+			: GetActorRotation();
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+			World,
+			EmberVFXAsset,
+			FlameWorldLocation,
+			FlameWorldRotation,
+			FVector(1.45f),
+			true,
+			true);
+	}
+
+	const FText BannerName = GraceDisplayName.IsEmpty()
+		? FText::FromString(TEXT("SITE OF GRACE"))
+		: GraceDisplayName;
+
+	AAshboundPlayerController* PC = InteractingPlayer
+		? Cast<AAshboundPlayerController>(InteractingPlayer->GetController())
+		: (World ? Cast<AAshboundPlayerController>(World->GetFirstPlayerController()) : nullptr);
+
+	if (PC)
+	{
+		PC->DiscoverGrace(GraceId, BannerName);
+		PC->ShowWorldNotice(FText::FromString(TEXT("GRACE DISCOVERED")), BannerName);
+	}
+
+	if (World && InteractingPlayer)
+	{
+		if (const UCombatStateComponent* State = InteractingPlayer->GetCombatStateComponent())
+		{
+			if (State->FeedbackData && State->FeedbackData->LevelUpSFX)
+			{
+				UGameplayStatics::PlaySound2D(
+					World,
+					State->FeedbackData->LevelUpSFX,
+					0.88f * State->SFXVolumeScale,
+					1.04f);
+			}
+		}
+	}
+}
+
 void ASculptorsIdol::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearAllTimersForObject(this);
+	}
 	// Restore original point-light intensities and release world flicker ownership cleanly.
 	for (const FFlickerLightEntry& E : CachedFlickerLights)
 	{
@@ -169,6 +342,7 @@ void ASculptorsIdol::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	FlickerClock += DeltaSeconds;
+
 	for (const FFlickerLightEntry& E : CachedFlickerLights)
 	{
 		if (UPointLightComponent* PLC = E.Light.Get())
@@ -178,6 +352,78 @@ void ASculptorsIdol::Tick(float DeltaSeconds)
 			const float Pulse = 1.0f + 0.14f * W1 + 0.06f * W2;
 			PLC->SetIntensity(E.BaseIntensity * Pulse);
 		}
+	}
+
+	if (!bIsDiscovered)
+	{
+		if (EmberLight)
+		{
+			const float ColdPulse = 0.25f + 0.03f * FMath::Sin(FlickerClock * 1.4f);
+			EmberLight->SetIntensity(ColdPulse);
+		}
+		return;
+	}
+
+	if (IgnitionTimer > 0.0f)
+	{
+		IgnitionTimer = FMath::Max(0.0f, IgnitionTimer - DeltaSeconds);
+		const float Alpha = 1.0f - (IgnitionTimer / IgnitionDuration);
+
+		// Fast flare peak followed by smooth settle into warm alive lantern glow.
+		const float FlareCurve = (Alpha < 0.22f)
+			? FMath::InterpEaseOut(0.3f, 1.0f, Alpha / 0.22f, 2.0f)
+			: FMath::InterpEaseInOut(1.0f, 0.0f, (Alpha - 0.22f) / 0.78f, 2.2f);
+
+		if (EmberLight)
+		{
+			const float Intensity = 2.6f + 10.5f * FlareCurve;
+			EmberLight->SetIntensity(Intensity);
+			EmberLight->SetLightColor(FLinearColor::LerpUsingHSV(
+				FLinearColor(1.0f, 0.62f, 0.24f, 1.0f),
+				FLinearColor(1.0f, 0.86f, 0.45f, 1.0f),
+				FlareCurve));
+			EmberLight->SetAttenuationRadius(580.0f + 420.0f * FlareCurve);
+		}
+		if (IdolFlameMesh)
+		{
+			float FlameScaleMult = 1.0f;
+			if (Alpha < 0.30f)
+			{
+				FlameScaleMult = FMath::Lerp(0.08f, 1.32f, FMath::InterpEaseOut(0.0f, 1.0f, Alpha / 0.30f, 2.0f));
+			}
+			else
+			{
+				FlameScaleMult = FMath::Lerp(1.32f, 1.0f, FMath::InterpEaseInOut(0.0f, 1.0f, (Alpha - 0.30f) / 0.70f, 2.0f));
+			}
+			const float Lift = FMath::Sin(Alpha * UE_PI) * 5.5f;
+			IdolFlameMesh->SetRelativeLocation(BaseFlameLocation + FVector(0.0f, 0.0f, Lift));
+			IdolFlameMesh->SetRelativeScale3D(BaseFlameScale * FlameScaleMult);
+		}
+		return;
+	}
+
+	// Alive discovered idle breathing glow + gentle flame bob/flicker inside the lantern cage.
+	const float W1 = FMath::Sin(FlickerClock * 4.8f + 0.37f);
+	const float W2 = FMath::Sin(FlickerClock * 11.1f + 1.15f);
+	const float Breathe = FMath::Sin(FlickerClock * 1.9f);
+	if (EmberLight)
+	{
+		const float Pulse = 1.0f + 0.16f * W1 + 0.07f * W2 + 0.06f * Breathe;
+		EmberLight->SetIntensity(2.6f * Pulse);
+		EmberLight->SetAttenuationRadius(580.0f + 32.0f * Breathe);
+		const float WarmShift = 0.58f + 0.06f * W1;
+		EmberLight->SetLightColor(FLinearColor(1.0f, WarmShift, 0.22f, 1.0f));
+	}
+	if (IdolFlameMesh)
+	{
+		const float BobZ = 2.4f * FMath::Sin(FlickerClock * 2.6f) + 0.7f * W2;
+		const float ScaleXY = 1.0f + 0.09f * W1 + 0.04f * W2;
+		const float ScaleZ = 1.0f + 0.14f * W1 + 0.05f * Breathe;
+		IdolFlameMesh->SetRelativeLocation(BaseFlameLocation + FVector(0.0f, 0.0f, BobZ));
+		IdolFlameMesh->SetRelativeScale3D(FVector(
+			BaseFlameScale.X * ScaleXY,
+			BaseFlameScale.Y * ScaleXY,
+			BaseFlameScale.Z * ScaleZ));
 	}
 }
 

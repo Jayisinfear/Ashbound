@@ -175,8 +175,29 @@ void UCombatAIComponent::ActivateEncounter(AActor* TargetActor)
 void UCombatAIComponent::QueuePhase2TransitionOpener()
 {
 	PendingComboQueue.Empty();
-	PendingComboQueue.Add(TEXT("Boss_AerialSlam"));
-	PendingComboQueue.Add(TEXT("Boss_RollCatch_Cleaver"));
+	if (const AAshboundBossCharacter* Boss = Cast<AAshboundBossCharacter>(GetOwner()))
+	{
+		switch (Boss->GetBossRigType())
+		{
+		case EAshboundBossRigType::Kwang:
+			PendingComboQueue.Add(TEXT("Boss_KW_AirSlam"));
+			PendingComboQueue.Add(TEXT("Boss_KW_LightningR"));
+			break;
+		case EAshboundBossRigType::Greystone:
+			PendingComboQueue.Add(TEXT("Boss_GS_Whirlwind"));
+			PendingComboQueue.Add(TEXT("Boss_GS_Hammer_Charge"));
+			break;
+		default:
+			PendingComboQueue.Add(TEXT("Boss_AerialSlam"));
+			PendingComboQueue.Add(TEXT("Boss_RollCatch_Cleaver"));
+			break;
+		}
+	}
+	else
+	{
+		PendingComboQueue.Add(TEXT("Boss_AerialSlam"));
+		PendingComboQueue.Add(TEXT("Boss_RollCatch_Cleaver"));
+	}
 	RemainingComboFollowups = PendingComboQueue.Num();
 	if (GetWorld())
 	{
@@ -532,9 +553,20 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		bPendingCounterRiposte = false;
 		if (Dist <= 250.0f)
 		{
-			const FName RiposteId = bIsFeelGauntletDummy ? TEXT("Enemy_Slash_2") : TEXT("Boss_Combo_2");
+			FName RiposteId = TEXT("Boss_Combo_2");
+			AAshboundBossCharacter* BossOwner = Cast<AAshboundBossCharacter>(GetOwner());
+			if (bIsFeelGauntletDummy)
+			{
+				RiposteId = TEXT("Enemy_Slash_2");
+			}
+			else if (BossOwner)
+			{
+				if (BossOwner->GetBossRigType() == EAshboundBossRigType::Kwang) { RiposteId = TEXT("Boss_KW_Slash_2"); }
+				else if (BossOwner->GetBossRigType() == EAshboundBossRigType::Greystone) { RiposteId = TEXT("Boss_GS_Hammer_Light2"); }
+			}
 			if (CombatStateComp->TryStartAttackById(RiposteId))
 			{
+				if (BossOwner) { BossOwner->NotifyBossAttackStarted(RiposteId); }
 				LastStartedAttackId = RiposteId;
 				NextDecisionTime = Now + static_cast<double>(bIsFeelGauntletDummy ? 0.90f : DecisionIntervalSec);
 				return;
@@ -609,6 +641,10 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		}
 		if (CombatStateComp->TryStartAttackById(FollowupId))
 		{
+			if (AAshboundBossCharacter* BossOwner = Cast<AAshboundBossCharacter>(GetOwner()))
+			{
+				BossOwner->NotifyBossAttackStarted(FollowupId);
+			}
 			if (FollowupRow && FollowupRow->bIsDelayedFeint)
 			{
 				CombatStateComp->TriggerDelayedFeintHold(0.14f, CurrentPhase >= 2 ? 0.36f : 0.44f);
@@ -624,7 +660,10 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 		}
 		else
 		{
-			NextDecisionTime = Now + 0.08;
+			// Drop an unplayable/missing follow-up cleanly so the AI never retries it indefinitely.
+			PendingComboQueue.Empty();
+			RemainingComboFollowups = 0;
+			NextDecisionTime = Now + static_cast<double>(DecisionIntervalSec);
 		}
 		return;
 	}
@@ -633,6 +672,10 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 	{
 		if (CombatStateComp->TryStartAttackById(Chosen->AttackId))
 		{
+			if (AAshboundBossCharacter* BossOwner = Cast<AAshboundBossCharacter>(GetOwner()))
+			{
+				BossOwner->NotifyBossAttackStarted(Chosen->AttackId);
+			}
 			if (Chosen->bIsDelayedFeint)
 			{
 				CombatStateComp->TriggerDelayedFeintHold(0.14f, CurrentPhase >= 2 ? 0.36f : 0.44f);
@@ -648,6 +691,72 @@ void UCombatAIComponent::UpdateMovementAndAttacks(double Now)
 				{
 					PendingComboQueue.Add(TEXT("Enemy_Slash_2"));
 				}
+			}
+			else if (Chosen->AttackId == TEXT("Boss_KW_Slash_1"))
+			{
+				PendingComboQueue.Add(TEXT("Boss_KW_Slash_2"));
+				if (CurrentPhase >= 2)
+				{
+					PendingComboQueue.Add(TEXT("Boss_KW_ComboC"));
+					if (RngStream.FRand() < 0.70f)
+					{
+						PendingComboQueue.Add(RngStream.FRand() < 0.55f ? TEXT("Boss_KW_ComboD") : TEXT("Boss_KW_HeavyRMB"));
+					}
+				}
+				else if (RngStream.FRand() < 0.65f)
+				{
+					PendingComboQueue.Add(TEXT("Boss_KW_ComboC"));
+				}
+			}
+			else if (Chosen->AttackId == TEXT("Boss_KW_ComboC"))
+			{
+				PendingComboQueue.Add(TEXT("Boss_KW_ComboD"));
+				if (CurrentPhase >= 2 && RngStream.FRand() < 0.65f)
+				{
+					PendingComboQueue.Add(TEXT("Boss_KW_LightningR"));
+				}
+			}
+			else if (Chosen->AttackId == TEXT("Boss_KW_ThrowQ") && CurrentPhase >= 2 && RngStream.FRand() < 0.70f)
+			{
+				PendingComboQueue.Add(TEXT("Boss_KW_AirSlam"));
+			}
+			else if (Chosen->AttackId == TEXT("Boss_KW_AirSlam") && CurrentPhase >= 2 && RngStream.FRand() < 0.75f)
+			{
+				PendingComboQueue.Add(TEXT("Boss_KW_Slash_2"));
+			}
+			else if (Chosen->AttackId == TEXT("Boss_GS_Hammer_Light1"))
+			{
+				PendingComboQueue.Add(TEXT("Boss_GS_Hammer_Light2"));
+				if (CurrentPhase >= 2)
+				{
+					if (RngStream.FRand() < 0.85f)
+					{
+						PendingComboQueue.Add(RngStream.FRand() < 0.55f ? TEXT("Boss_GS_Hammer_Heavy") : TEXT("Boss_GS_Whirlwind"));
+					}
+				}
+				else if (RngStream.FRand() < 0.55f)
+				{
+					PendingComboQueue.Add(TEXT("Boss_GS_Hammer_Heavy"));
+				}
+			}
+			else if (Chosen->AttackId == TEXT("Boss_GS_SprintSlash"))
+			{
+				if (CurrentPhase >= 2 && RngStream.FRand() < 0.85f)
+				{
+					PendingComboQueue.Add(TEXT("Boss_GS_Hammer_Charge"));
+				}
+				else if (RngStream.FRand() < 0.60f)
+				{
+					PendingComboQueue.Add(TEXT("Boss_GS_HeavyAttack"));
+				}
+			}
+			else if (Chosen->AttackId == TEXT("Boss_GS_Hammer_Heavy") && CurrentPhase >= 2 && RngStream.FRand() < 0.70f)
+			{
+				PendingComboQueue.Add(RngStream.FRand() < 0.50f ? TEXT("Boss_GS_Axe_Heavy") : TEXT("Boss_GS_ChargedThrust"));
+			}
+			else if (Chosen->AttackId == TEXT("Boss_GS_Whirlwind") && CurrentPhase >= 2 && RngStream.FRand() < 0.65f)
+			{
+				PendingComboQueue.Add(TEXT("Boss_GS_Hammer_Charge"));
 			}
 			else if (Chosen->AttackId == TEXT("Boss_Combo_1"))
 			{

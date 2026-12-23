@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Animation/AshboundAnimInstance.h"
+#include "UObject/SoftObjectPath.h"
 #include "AshboundCinematicDirector.generated.h"
 
 class ACineCameraActor;
@@ -11,6 +12,7 @@ class UAudioComponent;
 class USoundBase;
 class UAshboundCinematicWidget;
 class AAshboundCharacter;
+class ACharacter;
 class AAshboundEnemy;
 class AAshboundBossCharacter;
 class AAshboundPlayerController;
@@ -21,7 +23,10 @@ enum class EAshboundCutsceneId : uint8
 	None,
 	Act1_CourtyardOath,
 	Act2_ToriiThreshold,
-	Act3_SanctumConfrontation
+	Act3_SanctumConfrontation,
+	Guardian_GroveIntro,
+	Guardian_FoundryIntro,
+	Guardian_CitadelIntro
 };
 
 UENUM(BlueprintType)
@@ -48,6 +53,8 @@ struct FLipSyncClipData
 struct FAshboundCineShot
 {
 	FName LineId;
+	/** Optional direct USoundWave/USoundBase asset path (e.g. studio Paragon VO outside /Game/Ashbound/Audio/Dialogue). */
+	FSoftObjectPath DirectSoundPath;
 	FText SpeakerName;
 	FText SubtitleText;
 	ECineActorRole SpeakerRole = ECineActorRole::None;
@@ -113,6 +120,9 @@ public:
 	bool PlayCutscene(EAshboundCutsceneId CutsceneId, bool bForceReplay = false);
 
 	UFUNCTION(BlueprintCallable, Category = "Cinematic")
+	bool PlayCutsceneForBoss(EAshboundCutsceneId CutsceneId, AActor* TargetBoss);
+
+	UFUNCTION(BlueprintCallable, Category = "Cinematic")
 	void SkipCutscene();
 
 	/** Plays a non-blocking mid-fight or victory voice line with bottom cinema subtitle (no camera lock). */
@@ -159,6 +169,7 @@ private:
 	TWeakObjectPtr<AAshboundCharacter> PlayerActor;
 	TWeakObjectPtr<AAshboundEnemy> LeadWardenActor;
 	TWeakObjectPtr<AAshboundBossCharacter> BossActor;
+	TWeakObjectPtr<AAshboundBossCharacter> OverrideBossActor;
 
 	TMap<FName, FLipSyncClipData> LipSyncMap;
 	TMap<FName, FFacePerformanceClip> PerformanceMap;
@@ -204,6 +215,7 @@ private:
 	FVector GetActorBasisForward(ECineActorRole TargetRole) const;
 	AActor* GetRoleActor(ECineActorRole TargetRole) const;
 	USoundBase* LoadDialogueWave(FName LineId) const;
+	USoundBase* LoadShotSound(const FAshboundCineShot& Shot) const;
 	float GetVoiceVolume() const;
 	void HandleSkipInput();
 };

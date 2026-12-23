@@ -30,6 +30,7 @@ namespace AshboundMapStyle
 	static const FLinearColor Muted(0.66f, 0.62f, 0.54f, 1.0f);
 	static const FLinearColor GraceEmerald(0.28f, 0.90f, 0.62f, 1.0f);
 	static const FLinearColor ShrineAmber(0.96f, 0.74f, 0.30f, 1.0f);
+	static const FLinearColor UndiscoveredGrey(0.50f, 0.50f, 0.52f, 0.88f);
 	static const FLinearColor BossCrimson(0.94f, 0.26f, 0.18f, 1.0f);
 	static const FLinearColor BossDefeated(0.56f, 0.54f, 0.48f, 0.90f);
 	static const FLinearColor PlayerCyan(0.22f, 0.88f, 1.0f, 1.0f);
@@ -59,13 +60,9 @@ namespace AshboundMapStyle
 		{
 			return P.bDefeated ? BossDefeated : BossCrimson;
 		}
-		if (IsGraceType(P.Type))
+		if (IsGraceType(P.Type) || IsHubFastTravelType(P.Type))
 		{
-			return GraceEmerald;
-		}
-		if (IsHubFastTravelType(P.Type))
-		{
-			return ShrineAmber;
+			return P.bDiscovered ? GraceEmerald : UndiscoveredGrey;
 		}
 		return Ivory;
 	}
@@ -76,21 +73,11 @@ namespace AshboundMapStyle
 		{
 			return P.bDefeated ? TEXT("GUARDIAN DEFEATED  •  FAST TRAVEL READY") : TEXT("ACTIVE GUARDIAN");
 		}
-		if (IsGraceType(P.Type))
+		if (IsGraceType(P.Type) || IsHubFastTravelType(P.Type))
 		{
-			return TEXT("SITE OF GRACE  •  FAST TRAVEL READY");
-		}
-		if (P.Type == TEXT("refuge"))
-		{
-			return TEXT("REFUGE  •  FAST TRAVEL READY");
-		}
-		if (P.Type == TEXT("crossroads"))
-		{
-			return TEXT("CROSSROADS  •  FAST TRAVEL READY");
-		}
-		if (P.Type == TEXT("shrine"))
-		{
-			return TEXT("SHRINE  •  FAST TRAVEL READY");
+			return P.bDiscovered
+				? TEXT("GRACE DISCOVERED  •  FAST TRAVEL READY")
+				: TEXT("UNDISCOVERED GRACE  •  LOCKED");
 		}
 		FString S = P.Type.ToString().ToUpper();
 		return S.IsEmpty() ? TEXT("LANDMARK") : S;
@@ -217,6 +204,13 @@ public:
 		if (UAshboundWorldMapWidget* W = Owner.Get())
 		{
 			const FSlateFontInfo Font = AshboundMapStyle::Font(11, true);
+			struct FPlacedLabelRect { FVector2D Pos; FVector2D Size; };
+			TArray<FPlacedLabelRect> PlacedLabels;
+			auto OverlapsLabel = [](const FVector2D& A, const FVector2D& ASize, const FVector2D& B, const FVector2D& BSize)
+			{
+				return A.X < B.X + BSize.X + 2.0 && A.X + ASize.X + 2.0 > B.X
+					&& A.Y < B.Y + BSize.Y + 2.0 && A.Y + ASize.Y + 2.0 > B.Y;
+			};
 			for (int32 Index = 0; Index < W->Points.Num(); ++Index)
 			{
 				const FAshboundMapPoint& Point = W->Points[Index];
@@ -255,7 +249,9 @@ public:
 				}
 				else if (bGrace || bHub)
 				{
-					Diamond(P, bGrace ? 5.5f : 5.0f, DarkOutline, Col, Layer + 2);
+					const FLinearColor FillCol = Point.bDiscovered ? Col : FLinearColor(0.14f, 0.14f, 0.16f, 0.90f);
+					const FLinearColor OutlineCol = Point.bDiscovered ? DarkOutline : AshboundMapStyle::UndiscoveredGrey;
+					Diamond(P, bGrace ? 5.5f : 5.0f, OutlineCol, FillCol, Layer + 2);
 				}
 				else
 				{
@@ -269,16 +265,58 @@ public:
 				{
 					FString LabelStr = Point.Name.ToString();
 					if (bBoss && Point.bDefeated) { LabelStr += TEXT(" (Defeated)"); }
-					const float BoxW = FMath::Clamp(LabelStr.Len() * 7.2f + 16.0f, 96.0f, 210.0f);
-					const double LabelX = (P.X + BoxW + 10.0 < Size.X) ? (P.X + 12.0) : FMath::Max(4.0, P.X - BoxW - 12.0);
-					const FVector2D LabelPos(LabelX, FMath::Clamp(P.Y - 11.0, 4.0, Size.Y - 26.0));
-					Box(LabelPos - FVector2D(1, 1), FVector2D(BoxW + 2, 24), White, AshboundMapStyle::DimGold, Layer + 4);
-					Box(LabelPos, FVector2D(BoxW, 22), White, FLinearColor(0.032f, 0.029f, 0.024f, 0.90f), Layer + 4);
+					// Shorten Grace/Shrine labels on the map canvas (grey hollow diamond already indicates locked!)
+					LabelStr.ReplaceInline(TEXT(" Sanctuary"), TEXT(""));
+					LabelStr.ReplaceInline(TEXT(" Gate"), TEXT(""));
+					LabelStr.ReplaceInline(TEXT(" Steps"), TEXT(""));
+					const FSlateFontInfo SmallFont = AshboundMapStyle::Font(9, true);
+					const float BoxW = FMath::Clamp(LabelStr.Len() * 6.0f + 12.0f, 64.0f, 152.0f);
+					const FVector2D LabelSize(BoxW, 18.0f);
+					const double RightX = FMath::Clamp(P.X + 10.0, 4.0, FMath::Max(4.0, Size.X - BoxW - 4.0));
+					const double LeftX = FMath::Clamp(P.X - BoxW - 10.0, 4.0, FMath::Max(4.0, Size.X - BoxW - 4.0));
+					const double PrefX = (P.X + BoxW + 10.0 < Size.X) ? RightX : LeftX;
+					const double AltX = (PrefX == RightX) ? LeftX : RightX;
+					const double YBias = bBoss ? -24.0 : ((bGrace || bHub) ? 6.0 : -9.0);
+					const double PrefY = FMath::Clamp(P.Y + YBias, 4.0, Size.Y - 22.0);
+					const FVector2D Candidates[] = {
+						FVector2D(PrefX, PrefY),
+						FVector2D(PrefX, FMath::Clamp(P.Y + (bBoss ? -42.0 : 26.0), 4.0, Size.Y - 22.0)),
+						FVector2D(AltX, PrefY),
+						FVector2D(AltX, FMath::Clamp(P.Y + (bBoss ? -42.0 : 26.0), 4.0, Size.Y - 22.0)),
+						FVector2D(PrefX, FMath::Clamp(P.Y + (bBoss ? 22.0 : -24.0), 4.0, Size.Y - 22.0)),
+						FVector2D(AltX, FMath::Clamp(P.Y + (bBoss ? 22.0 : -24.0), 4.0, Size.Y - 22.0)),
+					};
+					FVector2D LabelPos = Candidates[0];
+					int32 BestOverlapCount = MAX_int32;
+					for (const FVector2D& Cand : Candidates)
+					{
+						int32 OverlapCount = 0;
+						for (const FPlacedLabelRect& Existing : PlacedLabels)
+						{
+							if (OverlapsLabel(Cand, LabelSize, Existing.Pos, Existing.Size))
+							{
+								++OverlapCount;
+							}
+						}
+						if (OverlapCount == 0)
+						{
+							LabelPos = Cand;
+							break;
+						}
+						if (OverlapCount < BestOverlapCount)
+						{
+							BestOverlapCount = OverlapCount;
+							LabelPos = Cand;
+						}
+					}
+					PlacedLabels.Add({ LabelPos, LabelSize });
+					Box(LabelPos - FVector2D(1, 1), FVector2D(BoxW + 2, 18), White, AshboundMapStyle::DimGold, Layer + 4);
+					Box(LabelPos, FVector2D(BoxW, 16), White, FLinearColor(0.032f, 0.029f, 0.024f, 0.88f), Layer + 4);
 					FSlateDrawElement::MakeText(
 						Out, Layer + 5,
-						G.ToPaintGeometry(FVector2f(BoxW - 8, 22), FSlateLayoutTransform(FVector2f(LabelPos + FVector2D(5, 3)))),
-						FText::FromString(LabelStr), Font, ESlateDrawEffect::None,
-						bBoss ? Col : (bGrace ? AshboundMapStyle::GraceEmerald : (bHub ? AshboundMapStyle::ShrineAmber : AshboundMapStyle::Ivory)));
+						G.ToPaintGeometry(FVector2f(BoxW - 6, 16), FSlateLayoutTransform(FVector2f(LabelPos + FVector2D(4, 2)))),
+						FText::FromString(LabelStr), SmallFont, ESlateDrawEffect::None,
+						bBoss ? Col : ((bGrace || bHub) ? (Point.bDiscovered ? AshboundMapStyle::GraceEmerald : AshboundMapStyle::UndiscoveredGrey) : AshboundMapStyle::Ivory));
 				}
 			}
 
@@ -443,33 +481,86 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 
 	if (GetWorld())
 	{
+		TArray<ASculptorsIdol*> AllIdols;
+		for (TActorIterator<ASculptorsIdol> It(GetWorld()); It; ++It)
+		{
+			AllIdols.Add(*It);
+		}
+
+		auto FindMatchingIdol = [&AllIdols](FName InGraceId, FVector2D Pos) -> ASculptorsIdol*
+		{
+			if (!InGraceId.IsNone())
+			{
+				for (ASculptorsIdol* Idol : AllIdols)
+				{
+					if (Idol && Idol->GraceId == InGraceId)
+					{
+						return Idol;
+					}
+				}
+				return nullptr;
+			}
+			ASculptorsIdol* Nearest = nullptr;
+			double BestDist = 2500.0;
+			for (ASculptorsIdol* Idol : AllIdols)
+			{
+				if (!Idol) { continue; }
+				const double D = FVector2D::Distance(FVector2D(Idol->GetActorLocation()), Pos);
+				if (D < BestDist)
+				{
+					BestDist = D;
+					Nearest = Idol;
+				}
+			}
+			return Nearest;
+		};
+
 		for (TActorIterator<AAshboundMapLandmark> It(GetWorld()); It; ++It)
 		{
 			FAshboundMapPoint P;
 			P.Name = It->DisplayName;
 			P.Type = It->SiteType;
 			P.GuardianId = It->GuardianId;
+			P.GraceId = It->GraceId;
 			P.Position = FVector2D(It->GetActorLocation());
-			if (P.Type == TEXT("boss") && AshPC && !P.GuardianId.IsNone())
+			if (P.Type == TEXT("boss"))
 			{
-				P.bDefeated = AshPC->HasDefeatedWorldGuardian(P.GuardianId);
+				if (AshPC && !P.GuardianId.IsNone())
+				{
+					P.bDefeated = AshPC->HasDefeatedWorldGuardian(P.GuardianId);
+				}
+				P.bDiscovered = P.bDefeated;
+				P.bFastTravelAllowed = P.bDefeated;
 			}
-			P.bFastTravelAllowed = AshboundMapStyle::IsGraceType(P.Type)
-				|| AshboundMapStyle::IsHubFastTravelType(P.Type)
-				|| (P.Type == TEXT("boss") && P.bDefeated);
+			else if (AshboundMapStyle::IsGraceType(P.Type) || AshboundMapStyle::IsHubFastTravelType(P.Type))
+			{
+				ASculptorsIdol* MatchedIdol = FindMatchingIdol(P.GraceId, P.Position);
+				if (MatchedIdol && P.GraceId.IsNone())
+				{
+					P.GraceId = MatchedIdol->GraceId;
+				}
+				const bool bSavedDiscovered = AshPC && !P.GraceId.IsNone() && AshPC->HasDiscoveredGrace(P.GraceId);
+				const bool bIdolDiscovered = MatchedIdol && MatchedIdol->IsDiscovered();
+				P.bDiscovered = bIdolDiscovered || bSavedDiscovered;
+				P.bFastTravelAllowed = P.bDiscovered;
+			}
 			MaxObservedCoord = FMath::Max3(MaxObservedCoord, FMath::Abs(P.Position.X), FMath::Abs(P.Position.Y));
 			Points.Add(P);
 		}
 
-		// Also include any Sculptor's Idols not already covered by a nearby fast-travel landmark.
+		// Also include any Sculptor's Idols not already covered by a nearby Grace/Hub landmark.
 		int32 IdolCounter = 1;
-		for (TActorIterator<ASculptorsIdol> It(GetWorld()); It; ++It)
+		for (ASculptorsIdol* Idol : AllIdols)
 		{
-			const FVector2D Pos(It->GetActorLocation());
+			if (!Idol) { continue; }
+			const FVector2D Pos(Idol->GetActorLocation());
 			bool bNearExisting = false;
 			for (const FAshboundMapPoint& Existing : Points)
 			{
-				if (Existing.bFastTravelAllowed && FVector2D::Distance(Existing.Position, Pos) < 2500.0)
+				const bool bGraceOrHub = AshboundMapStyle::IsGraceType(Existing.Type) || AshboundMapStyle::IsHubFastTravelType(Existing.Type);
+				const bool bSameGrace = bGraceOrHub && !Idol->GraceId.IsNone() && Existing.GraceId == Idol->GraceId;
+				const bool bNearbyFallback = bGraceOrHub && (Idol->GraceId.IsNone() || Existing.GraceId.IsNone()) && FVector2D::Distance(Existing.Position, Pos) < 2500.0;
+				if (bSameGrace || bNearbyFallback)
 				{
 					bNearExisting = true;
 					break;
@@ -478,21 +569,27 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 			if (!bNearExisting)
 			{
 				FAshboundMapPoint Grace;
-				FString GraceLabel;
-				double BestDist = 6500.0;
-				for (const FAshboundMapPoint& Ref : Points)
+				FString GraceLabel = Idol->GraceDisplayName.ToString();
+				if (GraceLabel.IsEmpty())
 				{
-					const double D = FVector2D::Distance(Ref.Position, Pos);
-					if (D < BestDist)
+					double BestDist = 6500.0;
+					for (const FAshboundMapPoint& Ref : Points)
 					{
-						BestDist = D;
-						GraceLabel = Ref.Name.ToString() + TEXT(" Grace");
+						const double D = FVector2D::Distance(Ref.Position, Pos);
+						if (D < BestDist)
+						{
+							BestDist = D;
+							GraceLabel = Ref.Name.ToString() + TEXT(" Grace");
+						}
 					}
 				}
 				Grace.Name = FText::FromString(GraceLabel.IsEmpty() ? FString::Printf(TEXT("Sanctuary Grace %d"), IdolCounter++) : GraceLabel);
 				Grace.Type = TEXT("grace");
+				Grace.GraceId = Idol->GraceId;
 				Grace.Position = Pos;
-				Grace.bFastTravelAllowed = true;
+				const bool bSavedDiscovered = AshPC && !Grace.GraceId.IsNone() && AshPC->HasDiscoveredGrace(Grace.GraceId);
+				Grace.bDiscovered = Idol->IsDiscovered() || bSavedDiscovered;
+				Grace.bFastTravelAllowed = Grace.bDiscovered;
 				MaxObservedCoord = FMath::Max3(MaxObservedCoord, FMath::Abs(Pos.X), FMath::Abs(Pos.Y));
 				Points.Add(Grace);
 			}
@@ -533,10 +630,16 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 		const bool bBoss = P.Type == TEXT("boss");
 		const bool bGrace = AshboundMapStyle::IsGraceType(P.Type);
 		const bool bHub = AshboundMapStyle::IsHubFastTravelType(P.Type);
+		const bool bDiscovered = P.bDiscovered;
 		const FLinearColor AccentCol = AshboundMapStyle::ColorForPoint(P);
 		FString RowLabel = P.Name.ToString();
 		if (bBoss && P.bDefeated) { RowLabel += TEXT("  (Defeated)"); }
-		else if (bGrace || bHub) { RowLabel = TEXT("\u25C6 ") + RowLabel; }
+		else if (bGrace || bHub)
+		{
+			RowLabel = bDiscovered
+				? (TEXT("\u25C6 ") + RowLabel)
+				: (TEXT("\u25C7 ") + RowLabel + TEXT("  (Locked)"));
+		}
 		else if (bBoss) { RowLabel = TEXT("\u2694 ") + RowLabel; }
 
 		Locations->AddSlot().Padding(0, 2)
@@ -551,12 +654,17 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 			})
 			[
 				SNew(SButton)
-				.ButtonColorAndOpacity_Lambda([WeakThis, Index, bBoss, bGrace, bHub]()
+				.ButtonColorAndOpacity_Lambda([WeakThis, Index, bBoss, bGrace, bHub, bDiscovered]()
 				{
 					const bool bSel = WeakThis.IsValid() && WeakThis->SelectedPoint == Index;
 					if (bSel) { return FSlateColor(FLinearColor(0.24f, 0.20f, 0.12f, 1.0f)); }
 					if (bBoss) { return FSlateColor(FLinearColor(0.20f, 0.11f, 0.09f, 1.0f)); }
-					if (bGrace || bHub) { return FSlateColor(FLinearColor(0.09f, 0.14f, 0.11f, 1.0f)); }
+					if (bGrace || bHub)
+					{
+						return FSlateColor(bDiscovered
+							? FLinearColor(0.09f, 0.14f, 0.11f, 1.0f)
+							: FLinearColor(0.08f, 0.08f, 0.09f, 1.0f));
+					}
 					return FSlateColor(FLinearColor(0.08f, 0.08f, 0.07f, 1.0f));
 				})
 				.ContentPadding(FMargin(10, 6))
@@ -812,7 +920,7 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 						+ SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
 						[
 							SNew(STextBlock)
-							.Text(FText::FromString(TEXT("Cyan Arrow: You   •   Emerald / Amber Diamond: Fast Travel (Grace / Shrine / Refuge)   •   Crimson: Active Guardian   •   Grey X: Defeated   •   Violet: Waypoint\nClick a landmark to focus  •  Double-click a Grace/Shrine to fast travel  •  Click map to pin  •  Right-drag to pan  •  Wheel to zoom  •  M / Esc to close")))
+							.Text(FText::FromString(TEXT("Cyan Arrow: You   •   Emerald Diamond: Discovered Grace (Fast Travel)   •   Grey Diamond: Undiscovered (Locked)   •   Crimson: Active Guardian   •   Grey X: Defeated   •   Violet: Waypoint\nClick a landmark to focus  •  Double-click a discovered Grace to fast travel  •  Click map to pin  •  Right-drag to pan  •  Wheel to zoom  •  M / Esc to close")))
 							.Font(AshboundMapStyle::Font(9, false))
 							.ColorAndOpacity(FSlateColor(AshboundMapStyle::Muted))
 						]

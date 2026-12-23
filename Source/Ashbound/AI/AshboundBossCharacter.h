@@ -8,8 +8,18 @@
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class USkeletalMesh;
+class UStaticMeshComponent;
+class UDataTable;
 class UPointLightComponent;
 class UNiagaraComponent;
+
+UENUM(BlueprintType)
+enum class EAshboundBossRigType : uint8
+{
+	Sevarog,
+	Kwang,
+	Greystone
+};
 
 /** Explicit visual and archetype configuration applied to connected-world guardians. */
 USTRUCT(BlueprintType)
@@ -18,7 +28,25 @@ struct FGuardianBossProfile
 	GENERATED_BODY()
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
+	FText DisplayName;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
+	EAshboundBossRigType RigType = EAshboundBossRigType::Sevarog;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
 	TObjectPtr<USkeletalMesh> SkinMesh = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
+	FSoftClassPath AnimBPClass;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
+	FSoftObjectPath FeedbackDataPath;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
+	FSoftObjectPath WeaponMeshPath;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
+	FName WeaponSocketName = NAME_None;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss|Appearance")
 	TObjectPtr<UMaterialInterface> RimMaterial = nullptr;
@@ -81,8 +109,15 @@ public:
 	AAshboundBossCharacter();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void ResetCombatActor_Implementation() override;
+
+	UFUNCTION(BlueprintPure, Category = "Boss|Appearance")
+	EAshboundBossRigType GetBossRigType() const { return ActiveRigType; }
+
+	/** Schedules a fallback blade trace if the boss's started montage lacks an authored ANS_WeaponTrace notify. */
+	void NotifyBossAttackStarted(FName AttackId);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Boss")
 	FText BossDisplayName = NSLOCTEXT("Ashbound", "BossName", "SEVAROG, REAPER OF ASH");
@@ -128,6 +163,21 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UPointLightComponent> GuardianAuraLight;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> BossWeaponMeshComp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> RigAttackDataTable;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UDataTable> RigMoveDataTable;
+
+	EAshboundBossRigType ActiveRigType = EAshboundBossRigType::Sevarog;
+	TSet<FName> AttacksNeedingFallbackTrace;
+	TMap<FName, float> FallbackTraceStartupSec;
+	FTimerHandle FallbackBossTraceStartHandle;
+	FTimerHandle FallbackBossTraceEndHandle;
+
 	float BaseStage2Morph = 0.0f;
 	float BaseStage3Morph = 0.0f;
 	float Phase2Stage2Morph = 1.0f;
@@ -139,6 +189,9 @@ private:
 	bool bPhase2VisualsActive = false;
 
 	void HideUnwantedClothBones();
+	void ApplyWeaponAttachment(const FGuardianBossProfile& Profile);
+	void ConfigureRigCombatTables(EAshboundBossRigType RigType);
+	void ClearFallbackBossTraceTimers();
 	void ApplyRimOverlay(float IntensityMultiplier);
 	void EnsureGuardianAuraLight();
 	void UpdateAuraLightVisual();

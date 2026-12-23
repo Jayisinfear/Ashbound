@@ -83,9 +83,18 @@ void AAshboundWorldEncounter::RestoreProgress()
 	{
 		return;
 	}
+	UWorld* World = GetWorld();
+	AAshboundPlayerController* PC = World ? Cast<AAshboundPlayerController>(World->GetFirstPlayerController()) : nullptr;
+	if (!PC)
+	{
+		if (World)
+		{
+			World->GetTimerManager().SetTimerForNextTick(this, &AAshboundWorldEncounter::RestoreProgress);
+		}
+		return;
+	}
 	bProgressRestored = true;
-	AAshboundPlayerController* PC = GetWorld() ? Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()) : nullptr;
-	if (PC && PC->HasDefeatedWorldGuardian(GuardianId))
+	if (PC->HasDefeatedWorldGuardian(GuardianId))
 	{
 		bClaimed = true;
 		Entry->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -114,6 +123,11 @@ void AAshboundWorldEncounter::OnEntry(UPrimitiveComponent*, AActor* Other, UPrim
 		{
 			PC->StartBossMusic();
 			PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(TEXT("Guardian encounter")));
+			if (!bIntroCutscenePlayed && ResolveGuardianRelic(GuardianId) != EAshboundRelic::None)
+			{
+				bIntroCutscenePlayed = true;
+				PC->TryPlayGuardianIntroCutscene(LinkedGuardian, GuardianId);
+			}
 		}
 	}
 }
@@ -169,6 +183,11 @@ void AAshboundWorldEncounter::OnGuardianDied(AActor* Dead)
 	{
 		PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(FString::Printf(
 			TEXT("%s unlocked in Relics. %d bonus Ash recovered."), GetRelicDisplayName(Relic), BonusAsh)));
+	}
+	else if (GuardianId == TEXT("CrossroadsWarden"))
+	{
+		PC->ShowWorldNotice(LinkedGuardian->BossDisplayName, FText::FromString(FString::Printf(
+			TEXT("Gate reaver felled. %d bonus Ash recovered."), BonusAsh)));
 	}
 	else
 	{

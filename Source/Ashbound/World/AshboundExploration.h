@@ -32,6 +32,7 @@ public:
 	UPROPERTY(EditInstanceOnly, Category="Map") FText DisplayName;
 	UPROPERTY(EditInstanceOnly, Category="Map") FName SiteType;
 	UPROPERTY(EditInstanceOnly, Category="Map") FName GuardianId;
+	UPROPERTY(EditInstanceOnly, Category="Map") FName GraceId;
 };
 
 UCLASS()

@@ -29,6 +29,7 @@ private:
 	bool bClaimed = false;
 	bool bProgressRestored = false;
 	bool bVisualInitialized = false;
+	bool bIntroCutscenePlayed = false;
 	bool bVictoryPending = false;
 	FTimerHandle VictoryRetryTimer;
 	void RestoreProgress();

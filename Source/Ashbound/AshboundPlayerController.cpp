@@ -36,6 +36,9 @@
 #include "AI/AshboundEnemy.h"
 #include "AI/CombatAIComponent.h"
 #include "Combat/PostureComponent.h"
+#include "Components/ProstheticComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Ashbound.h"
@@ -156,6 +159,7 @@ void AAshboundPlayerController::BeginPlay()
 		bSuppressSave = true;
 		FullAuditStage = 0;
 		FullAuditShotStage = -1;
+		FullAuditActionStage = -1;
 		FullAuditStageStart = FPlatformTime::Seconds();
 		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] Started in %s"), *GetWorld()->GetMapName());
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float DeltaSeconds)
@@ -479,11 +483,13 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 
 	if (FullAuditStage == 0)
 	{
+		if (P) { P->SetCanBeDamaged(false); }
 		if (Elapsed > 2.2) { TakeShot(TEXT("01_title_menu.png")); }
 		if (Elapsed > 3.2) { bAct1PendingAfterTitle = false; CloseMenu(); Advance(); }
 	}
 	else if (FullAuditStage == 1)
 	{
+		if (P) { P->SetCanBeDamaged(false); }
 		if (Elapsed > 1.2) { TakeShot(TEXT("02_spawn_hud_back.png")); }
 		if (Elapsed > 2.0) { Advance(); }
 	}
@@ -535,77 +541,190 @@ void AAshboundPlayerController::TickFullAudit(float DeltaSeconds)
 	}
 	else if (FullAuditStage == 8)
 	{
-		if (FullAuditShotStage != 108)
+		if (FullAuditActionStage != 8)
 		{
-			const bool bOK = FastTravelToWorldLocation(FVector2D(0.0, 0.0), FText::FromString(TEXT("Ruined Gate")));
-			UE_LOG(LogAshbound, Display, TEXT("[FullAudit] FastTravel Ruined Gate=%d Loc=%s"), bOK ? 1 : 0, P ? *P->GetActorLocation().ToString() : TEXT("null"));
-			FullAuditShotStage = 108;
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("MALAKOR")))
+			{
+				if (UCombatAIComponent* AI = B->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
+			}
+			const bool bOK = FastTravelToWorldLocation(FVector2D(-520.0, -480.0), FText::FromString(TEXT("Ruined Gate")));
+			UE_LOG(LogAshbound, Display, TEXT("[FullAudit] FastTravel Ruined Gate=%d"), bOK ? 1 : 0);
+			FullAuditActionStage = 8;
 		}
-		if (Elapsed > 1.0) { TakeShot(TEXT("09_fast_travel_crossroads.png")); }
-		if (Elapsed > 1.7) { Advance(); }
+		if (!bFastTravelInProgress && Elapsed > 2.4)
+		{
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("MALAKOR")))
+			{
+				const FVector BL = B->GetActorLocation();
+				const FVector Fwd = B->GetActorForwardVector();
+				SetAuditCam(BL + Fwd * 390.0f + FVector(0, 0, 75.0f), BL + FVector(0, 0, 65.0f));
+			}
+		}
+		if (!bFastTravelInProgress && Elapsed > 3.6) { TakeShot(TEXT("09_fast_travel_crossroads.png")); }
+		if (!bFastTravelInProgress && Elapsed > 4.2) { Advance(); }
 	}
 	else if (FullAuditStage == 9)
 	{
-		if (FullAuditShotStage != 109)
+		if (FullAuditActionStage != 9)
 		{
-			// Land safely at sanctuary entrance (never on boss skull!)
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("VAEL")))
+			{
+				if (UCombatAIComponent* AI = B->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
+			}
 			FastTravelToWorldLocation(FVector2D(-11650.0, 10600.0), FText::FromString(TEXT("Hollow Grove Sanctuary")));
+			FullAuditActionStage = 9;
+		}
+		else if (!bFastTravelInProgress && Elapsed > 2.4)
+		{
 			if (AAshboundBossCharacter* B = FindBoss(TEXT("VAEL")))
 			{
 				const FVector BL = B->GetActorLocation();
 				const FVector Fwd = B->GetActorForwardVector();
-				SetAuditCam(BL + Fwd * 380.0f + FVector(0, 0, 75.0f), BL + FVector(0, 0, 65.0f));
+				SetAuditCam(BL + Fwd * 340.0f + FVector(0, 0, 65.0f), BL + FVector(0, 0, 55.0f));
 			}
-			FullAuditShotStage = 109;
 		}
-		if (Elapsed > 1.0) { TakeShot(TEXT("10_boss_vael_grove.png")); }
-		if (Elapsed > 1.7) { Advance(); }
+		if (!bFastTravelInProgress && Elapsed > 3.6) { TakeShot(TEXT("10_boss_vael_grove.png")); }
+		if (!bFastTravelInProgress && Elapsed > 4.2) { Advance(); }
 	}
 	else if (FullAuditStage == 10)
 	{
-		if (FullAuditShotStage != 110)
+		if (FullAuditActionStage != 10)
 		{
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("ORUN")))
+			{
+				if (UCombatAIComponent* AI = B->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
+			}
 			FastTravelToWorldLocation(FVector2D(11550.0, -9750.0), FText::FromString(TEXT("Cinder Foundry Gate")));
+			FullAuditActionStage = 10;
+		}
+		else if (!bFastTravelInProgress && Elapsed > 2.4)
+		{
 			if (AAshboundBossCharacter* B = FindBoss(TEXT("ORUN")))
 			{
 				const FVector BL = B->GetActorLocation();
 				const FVector Fwd = B->GetActorForwardVector();
-				SetAuditCam(BL + Fwd * 420.0f + FVector(0, 0, 85.0f), BL + FVector(0, 0, 70.0f));
+				SetAuditCam(BL + Fwd * 390.0f + FVector(0, 0, 80.0f), BL + FVector(0, 0, 65.0f));
 			}
-			FullAuditShotStage = 110;
 		}
-		if (Elapsed > 1.0) { TakeShot(TEXT("11_boss_orun_foundry.png")); }
-		if (Elapsed > 1.7) { Advance(); }
+		if (!bFastTravelInProgress && Elapsed > 3.6) { TakeShot(TEXT("11_boss_orun_foundry.png")); }
+		if (!bFastTravelInProgress && Elapsed > 4.2) { Advance(); }
 	}
 	else if (FullAuditStage == 11)
 	{
-		if (FullAuditShotStage != 111)
+		if (FullAuditActionStage != 11)
 		{
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("ITHREN")))
+			{
+				if (UCombatAIComponent* AI = B->GetCombatAIComponent()) { AI->SetCinematicPaused(true); }
+			}
 			FastTravelToWorldLocation(FVector2D(10550.0, 11400.0), FText::FromString(TEXT("Hollow Citadel Steps")));
+			FullAuditActionStage = 11;
+		}
+		else if (!bFastTravelInProgress && Elapsed > 2.4)
+		{
 			if (AAshboundBossCharacter* B = FindBoss(TEXT("ITHREN")))
 			{
 				const FVector BL = B->GetActorLocation();
 				const FVector Fwd = B->GetActorForwardVector();
-				SetAuditCam(BL + Fwd * 440.0f + FVector(0, 0, 95.0f), BL + FVector(0, 0, 80.0f));
+				SetAuditCam(BL + Fwd * 450.0f + FVector(0, 0, 95.0f), BL + FVector(0, 0, 80.0f));
 			}
-			FullAuditShotStage = 111;
 		}
-		if (Elapsed > 1.0) { TakeShot(TEXT("12_boss_ithren_citadel.png")); }
-		if (Elapsed > 1.7) { Advance(); }
+		if (!bFastTravelInProgress && Elapsed > 3.6) { TakeShot(TEXT("12_boss_ithren_citadel.png")); }
+		if (!bFastTravelInProgress && Elapsed > 4.2) { Advance(); }
 	}
 	else if (FullAuditStage == 12)
 	{
-		if (FullAuditShotStage != 112)
+		if (FullAuditActionStage != 12)
 		{
 			SetAuditCam(FVector(-11250.0f, -10420.0f, 125.0f), FVector(-11580.0f, -10680.0f, 55.0f));
-			FullAuditShotStage = 112;
+			FullAuditActionStage = 12;
 		}
 		if (Elapsed > 0.9) { TakeShot(TEXT("13_spawn_refuge_idol.png")); }
-		if (Elapsed > 1.6) { Advance(); }
+		if (Elapsed > 1.5) { Advance(); }
+	}
+	else if (FullAuditStage == 13)
+	{
+		if (FullAuditActionStage != 13)
+		{
+			for (TActorIterator<ASculptorsIdol> It(GetWorld()); It; ++It)
+			{
+				if (It->GraceId == TEXT("Grace_Crossroads"))
+				{
+					const FVector IL = It->GetActorLocation();
+					SetAuditCam(IL + FVector(210.0f, -210.0f, 95.0f), IL + FVector(0.0f, 0.0f, 48.0f));
+					It->IgniteGrace(Cast<AAshboundCharacter>(P));
+					break;
+				}
+			}
+			FullAuditActionStage = 13;
+		}
+		if (Elapsed > 0.5) { TakeShot(TEXT("14_grace_ignite_unlock.png")); }
+		if (Elapsed > 1.5) { Advance(); }
+	}
+	else if (FullAuditStage == 14)
+	{
+		if (FullAuditActionStage != 14)
+		{
+			SetAuditCam(FVector(-5850.0f, -5050.0f, 440.0f), FVector(-6450.0f, -5650.0f, 175.0f));
+			FullAuditActionStage = 14;
+		}
+		if (Elapsed > 0.9) { TakeShot(TEXT("15_camp_and_chest.png")); }
+		if (Elapsed > 1.5) { Advance(); }
+	}
+	else if (FullAuditStage == 15)
+	{
+		if (FullAuditActionStage != 15)
+		{
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("VAEL")))
+			{
+				if (P)
+				{
+					P->SetActorLocation(B->GetActorLocation() + FVector(420.0f, -420.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+				}
+				TryPlayGuardianIntroCutscene(B, TEXT("GroveGuardian"));
+			}
+			FullAuditActionStage = 15;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("16_cutscene_vael_grove.png")); }
+		if (Elapsed > 1.8) { SkipActiveCutscene(); Advance(); }
+	}
+	else if (FullAuditStage == 16)
+	{
+		if (FullAuditActionStage != 16)
+		{
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("ORUN")))
+			{
+				if (P)
+				{
+					P->SetActorLocation(B->GetActorLocation() + FVector(-440.0f, 440.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+				}
+				TryPlayGuardianIntroCutscene(B, TEXT("FoundryGuardian"));
+			}
+			FullAuditActionStage = 16;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("17_cutscene_orun_foundry.png")); }
+		if (Elapsed > 1.8) { SkipActiveCutscene(); Advance(); }
+	}
+	else if (FullAuditStage == 17)
+	{
+		if (FullAuditActionStage != 17)
+		{
+			if (AAshboundBossCharacter* B = FindBoss(TEXT("ITHREN")))
+			{
+				if (P)
+				{
+					P->SetActorLocation(B->GetActorLocation() + FVector(-460.0f, -460.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+				}
+				TryPlayGuardianIntroCutscene(B, TEXT("CitadelGuardian"));
+			}
+			FullAuditActionStage = 17;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("18_cutscene_ithren_citadel.png")); }
+		if (Elapsed > 1.8) { SkipActiveCutscene(); Advance(); }
 	}
 	else
 	{
-		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] COMPLETE — 13 live-game PIE screenshots saved to %s"), *OutDir);
+		UE_LOG(LogAshbound, Display, TEXT("[FullAudit] COMPLETE — 18 live-game PIE screenshots saved to %s"), *OutDir);
 		bFullAudit = false;
 		FPlatformMisc::RequestExit(false);
 	}
@@ -877,6 +996,14 @@ void AAshboundPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason
 		GetWorld()->GetTimerManager().ClearTimer(Act2RevealTimerHandle);
 		GetWorld()->GetTimerManager().ClearTimer(CourtyardWatchTimerHandle);
 		GetWorld()->GetTimerManager().ClearTimer(WorldNoticeTimer);
+		GetWorld()->GetTimerManager().ClearTimer(FastTravelDelayTimer);
+		GetWorld()->GetTimerManager().ClearTimer(FastTravelFinishTimer);
+	}
+	if (bFastTravelInProgress)
+	{
+		bFastTravelInProgress = false;
+		SetIgnoreMoveInput(false);
+		SetIgnoreLookInput(false);
 	}
 	if (IsValid(CinematicDirector))
 	{
@@ -953,6 +1080,9 @@ void AAshboundPlayerController::LoadPlayerSave()
 		bStoryStartedSaved = Save->bStoryStarted;
 		JourneyGuideStep = FMath::Min<uint8>(Save->JourneyGuideStep, 10);
 		ClaimedExplorationRewardsSaved = Save->ClaimedExplorationRewards;
+		DiscoveredGracesSaved = Save->DiscoveredGraces;
+		BonusMaxGourdsSaved = FMath::Max(0, Save->BonusMaxGourds);
+		BonusMaxEmblemsSaved = FMath::Max(0, Save->BonusMaxEmblems);
 		bExplorationMemoryClaimedSaved = Save->bExplorationMemoryClaimed;
 		if (bExplorationMemoryClaimedSaved)
 		{
@@ -982,6 +1112,7 @@ void AAshboundPlayerController::LoadPlayerSave()
 			PlayerChar->ApplyStatLevels(LoadedVigorLevel, LoadedEnduranceLevel, LoadedStrengthLevel, LoadedAshRunes);
 			PlayerChar->EquipArmor(LoadedArmor, /*bPlayAudio=*/false);
 			PlayerChar->EquipWeapon(LoadedWeapon, /*bPlayAudio=*/false);
+			ApplyBonusConsumableCaps(PlayerChar, /*bRefill=*/true);
 			RestorePendingCheckpoint(PlayerChar);
 		}
 		ApplyAudioSettings(MasterVolume, SFXVolume, AmbienceVolume, MusicVolume);
@@ -1042,6 +1173,9 @@ void AAshboundPlayerController::SavePlayerProgress()
 	Save->JourneyGuideStep = JourneyGuideStep;
 	Save->bExplorationMemoryClaimed = bExplorationMemoryClaimedSaved || ClaimedExplorationRewardsSaved.Contains(TEXT("DefaultEmberMemory"));
 	Save->ClaimedExplorationRewards = ClaimedExplorationRewardsSaved;
+	Save->DiscoveredGraces = DiscoveredGracesSaved;
+	Save->BonusMaxGourds = BonusMaxGourdsSaved;
+	Save->BonusMaxEmblems = BonusMaxEmblemsSaved;
 	Save->bHasCheckpoint = bHasSavedCheckpoint;
 	Save->CheckpointTransform = LoadedCheckpointTransform;
 	Save->CheckpointMapName = LoadedCheckpointMapName;
@@ -1152,6 +1286,7 @@ void AAshboundPlayerController::RematchBoss()
 void AAshboundPlayerController::StartNewGame()
 {
 	bBossDefeatedSaved = false;
+	bStoryStartedSaved = false;
 	DefeatedWorldGuardians.Reset();
 	WorldRelicMask = 0;
 	EquippedWorldRelic = EAshboundRelic::None;
@@ -1159,6 +1294,9 @@ void AAshboundPlayerController::StartNewGame()
 	JourneyGuideStep = 0;
 	bExplorationMemoryClaimedSaved = false;
 	ClaimedExplorationRewardsSaved.Reset();
+	DiscoveredGracesSaved.Reset();
+	BonusMaxGourdsSaved = 0;
+	BonusMaxEmblemsSaved = 0;
 	bCheckpointRestorePending = false;
 	LoadedCheckpointTransform = FTransform::Identity;
 	LoadedCheckpointMapName = NAME_None;
@@ -1175,6 +1313,7 @@ void AAshboundPlayerController::StartNewGame()
 		PlayerChar->ApplyStatLevels(1, 1, 1, 0);
 		PlayerChar->EquipArmor(EPlayerArmorType::KnightPlate, false);
 		PlayerChar->EquipWeapon(EPlayerWeaponType::Sword, false);
+		ApplyBonusConsumableCaps(PlayerChar, /*bRefill=*/true);
 		if (!IsOpenWorldMap())
 		{
 			if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
@@ -1337,6 +1476,115 @@ bool AAshboundPlayerController::TryClaimExplorationMemory(AAshboundCharacter* Pl
 	return true;
 }
 
+void AAshboundPlayerController::ApplyBonusConsumableCaps(AAshboundCharacter* PlayerChar, bool bRefill)
+{
+	if (!PlayerChar)
+	{
+		return;
+	}
+	const int32 ClampedGourds = FMath::Max(0, BonusMaxGourdsSaved);
+	const int32 ClampedEmblems = FMath::Max(0, BonusMaxEmblemsSaved);
+	if (UPostureComponent* PostureComp = PlayerChar->GetPostureComponent())
+	{
+		PostureComp->MaxGourdCharges = 3 + ClampedGourds;
+		if (bRefill)
+		{
+			PostureComp->RestoreAll();
+		}
+	}
+	if (UProstheticComponent* ProstheticComp = PlayerChar->FindComponentByClass<UProstheticComponent>())
+	{
+		ProstheticComp->MaxSpiritEmblems = 15 + ClampedEmblems;
+		if (bRefill)
+		{
+			ProstheticComp->RestoreEmblems();
+		}
+	}
+}
+
+bool AAshboundPlayerController::TryClaimLootReward(
+	AAshboundCharacter* PlayerChar,
+	FName RewardId,
+	int32 AshReward,
+	int32 BonusGourds,
+	int32 BonusEmblems,
+	bool bRefillConsumables,
+	const FText& Title,
+	const FText& Body)
+{
+	if (!PlayerChar || RewardId.IsNone() || HasClaimedExplorationReward(RewardId))
+	{
+		return false;
+	}
+	ClaimedExplorationRewardsSaved.Add(RewardId);
+	if (RewardId == TEXT("DefaultEmberMemory"))
+	{
+		bExplorationMemoryClaimedSaved = true;
+	}
+	if (AshReward > 0)
+	{
+		PlayerChar->AddAshRunes(AshReward);
+	}
+	UPostureComponent* PostureComp = PlayerChar->GetPostureComponent();
+	if (BonusGourds > 0)
+	{
+		BonusMaxGourdsSaved += BonusGourds;
+		if (PostureComp)
+		{
+			PostureComp->MaxGourdCharges += BonusGourds;
+		}
+	}
+	UProstheticComponent* ProstheticComp = PlayerChar->FindComponentByClass<UProstheticComponent>();
+	if (BonusEmblems > 0)
+	{
+		BonusMaxEmblemsSaved += BonusEmblems;
+		if (ProstheticComp)
+		{
+			ProstheticComp->MaxSpiritEmblems += BonusEmblems;
+		}
+	}
+	if (bRefillConsumables)
+	{
+		if (PostureComp)
+		{
+			PostureComp->RestoreAll();
+		}
+		if (ProstheticComp)
+		{
+			ProstheticComp->RestoreEmblems();
+		}
+	}
+	SavePlayerProgress();
+	if (GetWorld())
+	{
+		if (const UCombatStateComponent* State = PlayerChar->GetCombatStateComponent())
+		{
+			if (State->FeedbackData && State->FeedbackData->LevelUpSFX)
+			{
+				UGameplayStatics::PlaySound2D(GetWorld(), State->FeedbackData->LevelUpSFX, 0.85f * MasterVolume * SFXVolume, 1.0f);
+			}
+		}
+	}
+	ShowWorldNotice(Title, Body);
+	return true;
+}
+
+bool AAshboundPlayerController::HasDiscoveredGrace(FName GraceId) const
+{
+	return GraceId.IsNone() || DiscoveredGracesSaved.Contains(GraceId);
+}
+
+bool AAshboundPlayerController::DiscoverGrace(FName GraceId, const FText& DisplayName)
+{
+	if (GraceId.IsNone() || DiscoveredGracesSaved.Contains(GraceId))
+	{
+		return false;
+	}
+	DiscoveredGracesSaved.Add(GraceId);
+	SavePlayerProgress();
+	return true;
+}
+
 void AAshboundPlayerController::ApplyAudioSettings(float InMaster, float InSFX, float InAmb, float InMusic)
 {
 	MasterVolume = FMath::Clamp(InMaster, 0.0f, 1.0f);
@@ -1431,6 +1679,37 @@ bool AAshboundPlayerController::TryPlayBossIntroCutscene(AActor* LinkedBoss)
 	}
 	PendingBossAfterAct3.Reset();
 	return false;
+}
+
+bool AAshboundPlayerController::TryPlayGuardianIntroCutscene(AActor* LinkedBoss, FName GuardianId)
+{
+	if (!LinkedBoss || GuardianId.IsNone())
+	{
+		return false;
+	}
+	EAshboundCutsceneId CutsceneId = EAshboundCutsceneId::None;
+	if (GuardianId == TEXT("GroveGuardian"))
+	{
+		CutsceneId = EAshboundCutsceneId::Guardian_GroveIntro;
+	}
+	else if (GuardianId == TEXT("FoundryGuardian"))
+	{
+		CutsceneId = EAshboundCutsceneId::Guardian_FoundryIntro;
+	}
+	else if (GuardianId == TEXT("CitadelGuardian"))
+	{
+		CutsceneId = EAshboundCutsceneId::Guardian_CitadelIntro;
+	}
+	else
+	{
+		return false;
+	}
+	EnsureCinematicDirector();
+	if (!IsValid(CinematicDirector))
+	{
+		return false;
+	}
+	return CinematicDirector->PlayCutsceneForBoss(CutsceneId, LinkedBoss);
 }
 
 void AAshboundPlayerController::PlayFloatingVoiceBeat(FName LineId, const FText& SpeakerName, const FText& SubtitleText, bool bIsBossAccent)
@@ -1730,7 +2009,7 @@ void AAshboundPlayerController::UpdatePlayerInputBlock()
 {
 	if (AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn()))
 	{
-		PlayerChar->SetInventoryOpen(bInventoryVisible || bMenuVisible || bWorldMapVisible);
+		PlayerChar->SetInventoryOpen(bInventoryVisible || bMenuVisible || bWorldMapVisible || bFastTravelInProgress);
 	}
 }
 
@@ -1754,7 +2033,7 @@ void AAshboundPlayerController::ApplyUIMode(UUserWidget* FocusWidget, bool bShow
 
 void AAshboundPlayerController::ToggleInventory()
 {
-	if (bWorldMapVisible) { return; }
+	if (bWorldMapVisible || bFastTravelInProgress) { return; }
 	if (!IsLocalPlayerController() || IsCutscenePlaying())
 	{
 		return;
@@ -1821,6 +2100,15 @@ void AAshboundPlayerController::CloseInventory()
 
 void AAshboundPlayerController::OpenGraceMenu(ASculptorsIdol* Idol)
 {
+	if (bFastTravelInProgress)
+	{
+		return;
+	}
+	if (Idol && !Idol->IsDiscovered())
+	{
+		Idol->IgniteGrace(Cast<AAshboundCharacter>(GetPawn()));
+		return;
+	}
 	NotifyJourneyAction(EAshboundJourneyAction::Grace);
 	ActiveGraceIdol = Idol;
 	if (bInventoryVisible)
@@ -1859,6 +2147,10 @@ void AAshboundPlayerController::OpenGraceMenu(ASculptorsIdol* Idol)
 
 void AAshboundPlayerController::OpenPauseMenu()
 {
+	if (bFastTravelInProgress)
+	{
+		return;
+	}
 	if (bInventoryVisible)
 	{
 		CloseInventory();
@@ -1966,6 +2258,7 @@ void AAshboundPlayerController::OnPossess(APawn* InPawn)
 			PlayerChar->ApplyStatLevels(LoadedVigorLevel, LoadedEnduranceLevel, LoadedStrengthLevel, LoadedAshRunes);
 			PlayerChar->EquipArmor(LoadedArmor, /*bPlayAudio=*/false);
 			PlayerChar->EquipWeapon(LoadedWeapon, /*bPlayAudio=*/false);
+			ApplyBonusConsumableCaps(PlayerChar, /*bRefill=*/true);
 			RestorePendingCheckpoint(PlayerChar);
 		}
 	}
@@ -2065,7 +2358,7 @@ bool AAshboundPlayerController::ShouldUseTouchControls() const
 void AAshboundPlayerController::ToggleWorldMap()
 {
 	if (bWorldMapVisible) { CloseWorldMap(); return; }
-	if (!IsLocalPlayerController() || !IsOpenWorldMap() || bMenuVisible || bInventoryVisible || IsCutscenePlaying()) { return; }
+	if (!IsLocalPlayerController() || !IsOpenWorldMap() || bMenuVisible || bInventoryVisible || bFastTravelInProgress || IsCutscenePlaying()) { return; }
 	ActiveWorldMap = CreateWidget<UAshboundWorldMapWidget>(this, UAshboundWorldMapWidget::StaticClass());
 	if (!ActiveWorldMap) { return; }
 	bWorldMapVisible = true;
@@ -2122,7 +2415,7 @@ bool AAshboundPlayerController::FastTravelToWorldLocation(FVector2D Position, co
 {
 	UWorld* World = GetWorld();
 	AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn());
-	if (!World || !IsOpenWorldMap() || !IsValid(PlayerChar))
+	if (bFastTravelInProgress || !World || !IsOpenWorldMap() || !IsValid(PlayerChar))
 	{
 		return false;
 	}
@@ -2209,56 +2502,139 @@ bool AAshboundPlayerController::FastTravelToWorldLocation(FVector2D Position, co
 		return false;
 	}
 
+	bFastTravelInProgress = true;
+	CloseWorldMap();
+	if (bMenuVisible) { CloseMenu(); }
+	if (bInventoryVisible) { CloseInventory(); }
+	SetPause(false);
+	ApplyUIMode(nullptr, false);
+	UpdatePlayerInputBlock();
+	SetIgnoreMoveInput(true);
+	SetIgnoreLookInput(true);
+
+	if (const UCombatStateComponent* State = PlayerChar->GetCombatStateComponent())
+	{
+		if (State->FeedbackData)
+		{
+			USoundBase* TravelChime = State->FeedbackData->LevelUpSFX
+				? State->FeedbackData->LevelUpSFX.Get()
+				: State->FeedbackData->UIOpenSFX.Get();
+			if (TravelChime)
+			{
+				UGameplayStatics::PlaySound2D(World, TravelChime, 0.56f * MasterVolume * SFXVolume, 1.06f);
+			}
+			USoundBase* TravelWhoosh = State->FeedbackData->RollClothSFX
+				? State->FeedbackData->RollClothSFX.Get()
+				: State->FeedbackData->DashStepSFX.Get();
+			if (TravelWhoosh)
+			{
+				UGameplayStatics::PlaySound2D(World, TravelWhoosh, 0.42f * MasterVolume * SFXVolume, 0.72f);
+			}
+		}
+	}
+
+	// Phase 1: Elden Ring-style dark fade out (0.45s).
+	if (PlayerCameraManager)
+	{
+		PlayerCameraManager->StartCameraFade(0.0f, 1.0f, 0.45f, FLinearColor(0.01f, 0.01f, 0.014f, 1.0f), true, true);
+	}
+
+	// Phase 2: Execute teleport under black screen at 0.50s.
+	const FTimerDelegate DelayDelegate = FTimerDelegate::CreateUObject(
+		this,
+		&AAshboundPlayerController::ExecuteDelayedFastTravel,
+		SafeLocation,
+		FacingRot,
+		CapsuleHalfHeight,
+		DestinationName);
+	World->GetTimerManager().SetTimer(FastTravelDelayTimer, DelayDelegate, 0.50f, false);
+	return true;
+}
+
+void AAshboundPlayerController::ExecuteDelayedFastTravel(FVector SafeLocation, FRotator FacingRot, float CapsuleHalfHeight, FText DestinationName)
+{
+	UWorld* World = GetWorld();
+	AAshboundCharacter* PlayerChar = Cast<AAshboundCharacter>(GetPawn());
+	if (!World || !IsValid(PlayerChar))
+	{
+		bFastTravelInProgress = false;
+		SetIgnoreMoveInput(false);
+		SetIgnoreLookInput(false);
+		if (PlayerCameraManager)
+		{
+			PlayerCameraManager->StartCameraFade(1.0f, 0.0f, 0.35f, FLinearColor(0.01f, 0.01f, 0.014f, 1.0f), true, false);
+		}
+		UpdatePlayerInputBlock();
+		return;
+	}
+
 	PlayerChar->ClearLockOn();
 	USpringArmComponent* Boom = PlayerChar->GetCameraBoom();
 	const bool bHadLag = Boom && Boom->bEnableCameraLag;
 	if (Boom) { Boom->bEnableCameraLag = false; }
 
 	const bool bTeleported = PlayerChar->TeleportTo(SafeLocation, FacingRot, false, true);
-	if (!bTeleported)
+	if (bTeleported)
 	{
-		if (Boom) { Boom->bEnableCameraLag = bHadLag; }
-		return false;
-	}
+		if (UCharacterMovementComponent* MoveComp = PlayerChar->GetCharacterMovement())
+		{
+			MoveComp->StopMovementImmediately();
+			MoveComp->SetMovementMode(MOVE_Walking);
+		}
+		SetControlRotation(FRotator(-12.0f, FacingRot.Yaw, 0.0f));
+		if (PlayerCameraManager)
+		{
+			PlayerCameraManager->SetGameCameraCutThisFrame();
+		}
+		if (WorldMapPin.IsValid() && FVector::Dist2D(WorldMapPin->GetActorLocation(), SafeLocation) < 400.0)
+		{
+			ClearWorldMapWaypoint();
+		}
 
-	if (UCharacterMovementComponent* MoveComp = PlayerChar->GetCharacterMovement())
-	{
-		MoveComp->StopMovementImmediately();
-		MoveComp->SetMovementMode(MOVE_Walking);
-	}
-	SetControlRotation(FRotator(-12.0f, FacingRot.Yaw, 0.0f));
-	if (PlayerCameraManager)
-	{
-		PlayerCameraManager->SetGameCameraCutThisFrame();
+		// Spawn arrival ember burst.
+		UNiagaraSystem* EmbersFX = nullptr;
+		if (const UCombatStateComponent* State = PlayerChar->GetCombatStateComponent(); State && State->FeedbackData)
+		{
+			EmbersFX = State->FeedbackData->AshEmbersVFX.Get();
+		}
+		if (!EmbersFX)
+		{
+			EmbersFX = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
+		}
+		if (EmbersFX)
+		{
+			UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+				World,
+				EmbersFX,
+				SafeLocation - FVector(0.0, 0.0, CapsuleHalfHeight * 0.5),
+				FRotator::ZeroRotator,
+				FVector(1.35f),
+				true,
+				true);
+		}
 	}
 	if (Boom) { Boom->bEnableCameraLag = bHadLag; }
 
-	if (WorldMapPin.IsValid() && FVector::Dist2D(WorldMapPin->GetActorLocation(), SafeLocation) < 400.0)
+	// Phase 3: Settle briefly (+0.12s), then fade back in and unlock input.
+	const FTimerDelegate FinishDelegate = FTimerDelegate::CreateUObject(
+		this,
+		&AAshboundPlayerController::FinishFastTravelTransition,
+		DestinationName);
+	World->GetTimerManager().SetTimer(FastTravelFinishTimer, FinishDelegate, 0.12f, false);
+}
+
+void AAshboundPlayerController::FinishFastTravelTransition(FText DestinationName)
+{
+	if (PlayerCameraManager)
 	{
-		ClearWorldMapWaypoint();
+		PlayerCameraManager->StartCameraFade(1.0f, 0.0f, 0.65f, FLinearColor(0.01f, 0.01f, 0.014f, 1.0f), true, false);
 	}
-	CloseWorldMap();
-	if (bMenuVisible) { CloseMenu(); }
-	if (bInventoryVisible) { CloseInventory(); }
-	SetPause(false);
+	SetIgnoreMoveInput(false);
+	SetIgnoreLookInput(false);
+	bFastTravelInProgress = false;
+	UpdatePlayerInputBlock();
 	ApplyUIMode(nullptr, false);
-
-	if (const UCombatStateComponent* State = PlayerChar->GetCombatStateComponent())
-	{
-		if (State->FeedbackData)
-		{
-			USoundBase* TravelSFX = State->FeedbackData->LevelUpSFX
-				? State->FeedbackData->LevelUpSFX.Get()
-				: State->FeedbackData->UIOpenSFX.Get();
-			if (TravelSFX)
-			{
-				UGameplayStatics::PlaySound2D(World, TravelSFX, 0.55f * MasterVolume * SFXVolume, 1.08f);
-			}
-		}
-	}
-
 	ShowWorldNotice(
 		FText::FromString(TEXT("FAST TRAVEL")),
 		FText::Format(FText::FromString(TEXT("Arrived at {0}")), DestinationName));
-	return true;
 }

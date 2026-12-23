@@ -61,6 +61,15 @@ public:
 	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")
 	TSet<FName> ClaimedExplorationRewards;
 
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")
+	TSet<FName> DiscoveredGraces;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")
+	int32 BonusMaxGourds = 0;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Save|Progress")
+	int32 BonusMaxEmblems = 0;
+
 	UPROPERTY(BlueprintReadWrite, Category = "Save|Progression")
 	int32 AshRunes = 0;
 

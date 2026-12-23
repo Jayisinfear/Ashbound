@@ -66,11 +66,7 @@ void UWeaponTraceComponent::ValidateWeaponSockets() const
 			*GetNameSafe(GetOwner()),
 			*BaseSocketName.ToString(),
 			*TipSocketName.ToString());
-		UE_LOG(LogAshbound, Warning, TEXT("%s"), *Msg);
-		if (GEngine)
-		{
-			GEngine->AddOnScreenDebugMessage(-1, 6.0f, FColor::Yellow, Msg);
-		}
+		UE_LOG(LogAshbound, Display, TEXT("%s"), *Msg);
 	}
 }
 
@@ -349,10 +345,19 @@ void UWeaponTraceComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 			FCollisionQueryParams WallParams(SCENE_QUERY_STAT(AshboundWallClank), false, WeakOwner.Get());
 			if (UWorld* World = Self->GetWorld())
 			{
-				bool bHitWall = World->SweepSingleByChannel(WallHit, CurrPoints[0], CurrPoints.Last(), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(8.0f), WallParams);
-				if (!bHitWall && Self->PrevSampleLocations.Num() == CurrPoints.Num())
+				const ECollisionChannel WallChannels[] = { ECC_WorldStatic, ECC_WorldDynamic };
+				bool bHitWall = false;
+				for (const ECollisionChannel WallChannel : WallChannels)
 				{
-					bHitWall = World->SweepSingleByChannel(WallHit, Self->PrevSampleLocations.Last(), CurrPoints.Last(), FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(8.0f), WallParams);
+					bHitWall = World->SweepSingleByChannel(WallHit, CurrPoints[0], CurrPoints.Last(), FQuat::Identity, WallChannel, FCollisionShape::MakeSphere(8.0f), WallParams);
+					if (!bHitWall && Self->PrevSampleLocations.Num() == CurrPoints.Num())
+					{
+						bHitWall = World->SweepSingleByChannel(WallHit, Self->PrevSampleLocations.Last(), CurrPoints.Last(), FQuat::Identity, WallChannel, FCollisionShape::MakeSphere(8.0f), WallParams);
+					}
+					if (bHitWall)
+					{
+						break;
+					}
 				}
 				if (bHitWall)
 				{

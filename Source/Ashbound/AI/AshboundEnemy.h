@@ -29,6 +29,18 @@ public:
 	virtual void NotifyDanger_Implementation(const FVector& DangerLocation, AActor* DangerSource, EPerilousType PerilousType) override;
 	virtual void ResetCombatActor_Implementation() override;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|World")
+	bool bWorldEnemy = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI|World", meta = (ClampMin = "0.0"))
+	float PatrolLeashRadius = 2200.0f;
+
+	UFUNCTION(BlueprintPure, Category = "AI|World")
+	bool IsWorldEnemy() const { return bWorldEnemy; }
+
+	UFUNCTION(BlueprintPure, Category = "AI|World")
+	FVector GetHomeLocation() const { return bHasCapturedSpawnTransform ? InitialSpawnTransform.GetLocation() : GetActorLocation(); }
+
 	FORCEINLINE UCombatStateComponent* GetCombatStateComponent() const { return CombatStateComp; }
 	FORCEINLINE UPostureComponent* GetPostureComponent() const { return PostureComp; }
 	FORCEINLINE UWeaponTraceComponent* GetWeaponTraceComponent() const { return WeaponTraceComp; }

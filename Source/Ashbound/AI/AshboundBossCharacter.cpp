@@ -1,15 +1,24 @@
 #include "AI/AshboundBossCharacter.h"
 #include "AI/CombatAIComponent.h"
+#include "Animation/AshboundAnimNotifies.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/PostureComponent.h"
+#include "Combat/WeaponTraceComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/DataTable.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Misc/PackageName.h"
+#include "TimerManager.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "Combat/AshboundCameraShake.h"
+#include "Combat/AshboundGameplayTags.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/PointLightComponent.h"
@@ -19,6 +28,108 @@
 #include "AshboundPlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Ashbound.h"
+
+namespace
+{
+	/** Safely loads an optional montage without logging missing-package warnings when dynamic assets aren't generated yet. */
+	UAnimMontage* TryLoadOptionalMontage(const TCHAR* ObjectPath, UAnimMontage* FallbackMontage)
+	{
+		if (ObjectPath && *ObjectPath)
+		{
+			const FString PackagePath = FSoftObjectPath(ObjectPath).GetLongPackageName();
+			if (!PackagePath.IsEmpty() && FPackageName::DoesPackageExist(PackagePath))
+			{
+				if (UAnimMontage* Loaded = LoadObject<UAnimMontage>(nullptr, ObjectPath))
+				{
+					return Loaded;
+				}
+			}
+		}
+		return FallbackMontage;
+	}
+
+	bool MontageHasWeaponTraceNotify(const UAnimMontage* Montage)
+	{
+		if (!Montage)
+		{
+			return false;
+		}
+		for (const FAnimNotifyEvent& Event : Montage->Notifies)
+		{
+			if (Event.NotifyStateClass && Event.NotifyStateClass->IsA<UANS_WeaponTrace>())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	FAttackFrameDataRow MakeBossAttackRow(
+		FName AttackId,
+		UAnimMontage* Montage,
+		float PlayRate,
+		float StartupSec,
+		float LungeDistance,
+		float HealthDamage,
+		float PostureDamage,
+		float BlockedPostureDamage,
+		float DeflectedAttackerPostureDamage,
+		float HitPushbackImpulse,
+		float HitstopDuration,
+		EPerilousType PerilousType,
+		bool bBlockable,
+		bool bDeflectable,
+		bool bSuperArmor)
+	{
+		FAttackFrameDataRow Row;
+		Row.AttackId = AttackId;
+		Row.Montage = Montage;
+		Row.MontageSection = NAME_None;
+		Row.PlayRate = PlayRate;
+		Row.StartupSec = StartupSec;
+		Row.TrackingWindowSec = StartupSec * 0.72f;
+		Row.CommitPointSec = StartupSec * 0.88f;
+		Row.LungeDistance = LungeDistance;
+		Row.HealthDamage = HealthDamage;
+		Row.PostureDamage = PostureDamage;
+		Row.BlockedHealthChip = (bBlockable ? 0.0f : 6.0f);
+		Row.BlockedPostureDamage = BlockedPostureDamage;
+		Row.DeflectedAttackerPostureDamage = DeflectedAttackerPostureDamage;
+		Row.BlockedPushbackImpulse = HitPushbackImpulse * 1.18f;
+		Row.HitPushbackImpulse = HitPushbackImpulse;
+		Row.HitstopDuration = HitstopDuration;
+		Row.PerilousType = PerilousType;
+		Row.bBlockable = bBlockable;
+		Row.bDeflectable = bDeflectable;
+		Row.bCausesInterrupt = true;
+		Row.bAttackerHasSuperArmor = bSuperArmor;
+		return Row;
+	}
+
+	FBossMoveRow MakeBossMoveRow(
+		FName AttackId,
+		int32 MinPhase,
+		int32 MaxPhase,
+		float MinRange,
+		float MaxRange,
+		float Weight,
+		float CooldownSec,
+		bool bIsDelayedFeint = false)
+	{
+		FBossMoveRow Row;
+		Row.AttackId = AttackId;
+		Row.MinPhase = MinPhase;
+		Row.MaxPhase = MaxPhase;
+		Row.MinRange = MinRange;
+		Row.MaxRange = MaxRange;
+		Row.Weight = Weight;
+		Row.CooldownSec = CooldownSec;
+		Row.bRequiresPlayerGuarding = false;
+		Row.bIsDelayedFeint = bIsDelayedFeint;
+		return Row;
+	}
+}
 
 AAshboundBossCharacter::AAshboundBossCharacter()
 {
@@ -63,7 +174,10 @@ void AAshboundBossCharacter::BeginPlay()
 
 	if (GetMesh())
 	{
-		HideUnwantedClothBones();
+		if (ActiveRigType == EAshboundBossRigType::Sevarog)
+		{
+			HideUnwantedClothBones();
+		}
 		InitialMeshRelLocation = GetMesh()->GetRelativeLocation();
 		InitialMeshRelRotation = GetMesh()->GetRelativeRotation();
 		ActiveMeshScale = GetMesh()->GetRelativeScale3D().Z;
@@ -77,8 +191,65 @@ void AAshboundBossCharacter::BeginPlay()
 	if (bUseArenaStoryEffects) { CaptureArenaAtmosphere(); }
 }
 
+void AAshboundBossCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	ClearFallbackBossTraceTimers();
+	Super::EndPlay(EndPlayReason);
+}
+
+void AAshboundBossCharacter::ClearFallbackBossTraceTimers()
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(FallbackBossTraceStartHandle);
+		World->GetTimerManager().ClearTimer(FallbackBossTraceEndHandle);
+	}
+}
+
+void AAshboundBossCharacter::NotifyBossAttackStarted(FName AttackId)
+{
+	ClearFallbackBossTraceTimers();
+	if (!AttacksNeedingFallbackTrace.Contains(AttackId) || !WeaponTraceComp || !CombatStateComp || !GetWorld())
+	{
+		return;
+	}
+	const float Startup = FallbackTraceStartupSec.Contains(AttackId)
+		? FMath::Max(0.08f, FallbackTraceStartupSec[AttackId])
+		: 0.28f;
+	TWeakObjectPtr<AAshboundBossCharacter> WeakSelf(this);
+	GetWorld()->GetTimerManager().SetTimer(FallbackBossTraceStartHandle, [WeakSelf, AttackId]()
+	{
+		if (!WeakSelf.IsValid() || !WeakSelf->CombatStateComp || !WeakSelf->WeaponTraceComp)
+		{
+			return;
+		}
+		if (WeakSelf->CombatStateComp->HasTag(AshboundTags::Action_Attacking) &&
+			WeakSelf->CombatStateComp->GetActiveAttackId() == AttackId)
+		{
+			WeakSelf->CombatStateComp->MarkAttackCommitted();
+			WeakSelf->WeaponTraceComp->BeginSwingTrace(AttackId);
+		}
+	}, Startup, false);
+
+	GetWorld()->GetTimerManager().SetTimer(FallbackBossTraceEndHandle, [WeakSelf, AttackId]()
+	{
+		if (!WeakSelf.IsValid() || !WeakSelf->WeaponTraceComp)
+		{
+			return;
+		}
+		if (WeakSelf->WeaponTraceComp->IsSwingActive() && WeakSelf->WeaponTraceComp->GetActiveAttackId() == AttackId)
+		{
+			WeakSelf->WeaponTraceComp->EndSwingTrace();
+		}
+	}, Startup + 0.24f, false);
+}
+
 void AAshboundBossCharacter::HideUnwantedClothBones()
 {
+	if (ActiveRigType != EAshboundBossRigType::Sevarog)
+	{
+		return;
+	}
 	USkeletalMeshComponent* SkelMesh = GetMesh();
 	if (!SkelMesh)
 	{
@@ -98,6 +269,268 @@ void AAshboundBossCharacter::HideUnwantedClothBones()
 		{
 			SkelMesh->HideBoneByName(ClothBone, PBO_None);
 		}
+	}
+}
+
+void AAshboundBossCharacter::ApplyWeaponAttachment(const FGuardianBossProfile& Profile)
+{
+	USkeletalMeshComponent* SkelMesh = GetMesh();
+	if (!SkelMesh)
+	{
+		return;
+	}
+
+	// Bosses never use AAshboundEnemy's inherited KatanaMeshComp; keep it unconditionally hidden.
+	if (KatanaMeshComp)
+	{
+		KatanaMeshComp->SetHiddenInGame(true, true);
+		KatanaMeshComp->SetVisibility(false, true);
+	}
+
+	auto ClearReplacementWeapon = [&]()
+	{
+		if (BossWeaponMeshComp)
+		{
+			BossWeaponMeshComp->SetHiddenInGame(true, true);
+			BossWeaponMeshComp->SetVisibility(false, true);
+			BossWeaponMeshComp->SetStaticMesh(nullptr);
+			BossWeaponMeshComp->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
+		}
+		if (WeaponTraceComp)
+		{
+			WeaponTraceComp->SetActiveWeaponMesh(nullptr);
+		}
+	};
+
+	UStaticMesh* LoadedWeapon = Profile.WeaponMeshPath.IsValid()
+		? Cast<UStaticMesh>(Profile.WeaponMeshPath.TryLoad())
+		: nullptr;
+	if (!LoadedWeapon)
+	{
+		ClearReplacementWeapon();
+		return;
+	}
+
+	FName AttachSocket = Profile.WeaponSocketName;
+	if (AttachSocket.IsNone() || !SkelMesh->DoesSocketExist(AttachSocket))
+	{
+		if (SkelMesh->DoesSocketExist(TEXT("FX_Sword_Bottom")))
+		{
+			AttachSocket = TEXT("FX_Sword_Bottom");
+		}
+		else if (SkelMesh->DoesSocketExist(TEXT("weapon_r")))
+		{
+			AttachSocket = TEXT("weapon_r");
+		}
+		else if (SkelMesh->DoesSocketExist(TEXT("hand_r")))
+		{
+			AttachSocket = TEXT("hand_r");
+		}
+		else
+		{
+			AttachSocket = NAME_None;
+		}
+	}
+
+	if (AttachSocket.IsNone())
+	{
+		UE_LOG(LogAshbound, Warning, TEXT("Boss %s has no valid socket for %s; keeping built-in weapon."),
+			*GetNameSafe(this), *LoadedWeapon->GetName());
+		ClearReplacementWeapon();
+		return;
+	}
+
+	if (!BossWeaponMeshComp)
+	{
+		BossWeaponMeshComp = NewObject<UStaticMeshComponent>(this, TEXT("BossWeaponMeshComp"));
+		AddInstanceComponent(BossWeaponMeshComp);
+		BossWeaponMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		BossWeaponMeshComp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		BossWeaponMeshComp->RegisterComponent();
+	}
+
+	BossWeaponMeshComp->SetStaticMesh(LoadedWeapon);
+	BossWeaponMeshComp->AttachToComponent(SkelMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale, AttachSocket);
+
+	const FString WeaponName = LoadedWeapon->GetName();
+	if (ActiveRigType == EAshboundBossRigType::Greystone)
+	{
+		// Hide Greystone's built-in sword & oversized shield ONLY after replacement weapon attaches cleanly.
+		for (const TCHAR* NativeBone : { TEXT("sword_bottom"), TEXT("shield_inner"), TEXT("shield_outer") })
+		{
+			if (SkelMesh->GetBoneIndex(NativeBone) != INDEX_NONE)
+			{
+				SkelMesh->HideBoneByName(NativeBone, PBO_None);
+			}
+		}
+		if (WeaponName.Contains(TEXT("WarHammer")))
+		{
+			BossWeaponMeshComp->SetRelativeLocation(FVector(0.0f, 0.0f, -12.0f));
+			BossWeaponMeshComp->SetRelativeRotation(FRotator::ZeroRotator);
+		}
+		else if (WeaponName.Contains(TEXT("BattleAxe")))
+		{
+			BossWeaponMeshComp->SetRelativeLocation(FVector(0.0f, 0.0f, -10.0f));
+			BossWeaponMeshComp->SetRelativeRotation(FRotator(0.0f, 180.0f, 0.0f));
+		}
+	}
+	else if (ActiveRigType == EAshboundBossRigType::Kwang)
+	{
+		if (SkelMesh->GetBoneIndex(TEXT("weapon_r")) != INDEX_NONE)
+		{
+			SkelMesh->HideBoneByName(TEXT("weapon_r"), PBO_None);
+		}
+		BossWeaponMeshComp->SetRelativeLocation(FVector::ZeroVector);
+		BossWeaponMeshComp->SetRelativeRotation(FRotator::ZeroRotator);
+	}
+
+	BossWeaponMeshComp->SetHiddenInGame(false, true);
+	BossWeaponMeshComp->SetVisibility(true, true);
+	if (WeaponTraceComp)
+	{
+		WeaponTraceComp->SetActiveWeaponMesh(BossWeaponMeshComp);
+		WeaponTraceComp->FallbackBladeLength = WeaponName.Contains(TEXT("WarHammer")) ? 145.0f : 132.0f;
+	}
+}
+
+void AAshboundBossCharacter::ConfigureRigCombatTables(EAshboundBossRigType RigType)
+{
+	AttacksNeedingFallbackTrace.Empty();
+	FallbackTraceStartupSec.Empty();
+
+	if (RigType == EAshboundBossRigType::Sevarog)
+	{
+		return;
+	}
+
+	// Copy base DT_AttackData rows so any AttackId baked inside montage ANS_WeaponTrace notifies
+	// (e.g. Player_Light_*, Player_HeavyAttack, Enemy_Slash_*) still resolves to real damage & posture!
+	UDataTable* AttackTable = NewObject<UDataTable>(this, NAME_None, RF_Transient);
+	AttackTable->RowStruct = FAttackFrameDataRow::StaticStruct();
+	const UDataTable* BaseAttacks = (CombatStateComp && CombatStateComp->AttackDataTable)
+		? CombatStateComp->AttackDataTable.Get()
+		: AshboundData::LoadCsvTable(this, FAttackFrameDataRow::StaticStruct(), TEXT("DT_AttackData.csv"));
+	if (BaseAttacks && BaseAttacks->GetRowStruct() == FAttackFrameDataRow::StaticStruct())
+	{
+		for (const TPair<FName, uint8*>& Pair : BaseAttacks->GetRowMap())
+		{
+			if (const FAttackFrameDataRow* Src = reinterpret_cast<const FAttackFrameDataRow*>(Pair.Value))
+			{
+				FAttackFrameDataRow Copy = *Src;
+				// Give boss attacks light super-armor so bosses feel commanding rather than easily stunlocked.
+				if (Pair.Key.ToString().StartsWith(TEXT("Player_Heavy")) ||
+					Pair.Key.ToString().StartsWith(TEXT("Player_Charge")) ||
+					Pair.Key.ToString().StartsWith(TEXT("Player_CombatArt")))
+				{
+					Copy.bAttackerHasSuperArmor = true;
+				}
+				AttackTable->AddRow(Pair.Key, Copy);
+			}
+		}
+	}
+
+	UDataTable* MoveTable = NewObject<UDataTable>(this, NAME_None, RF_Transient);
+	MoveTable->RowStruct = FBossMoveRow::StaticStruct();
+
+	auto RegisterAttackAndMove = [&](const FAttackFrameDataRow& AtkRow, const FBossMoveRow& MoveRow)
+	{
+		AttackTable->AddRow(AtkRow.AttackId, AtkRow);
+		MoveTable->AddRow(MoveRow.AttackId, MoveRow);
+		if (UAnimMontage* M = AtkRow.Montage.Get(); M && !MontageHasWeaponTraceNotify(M))
+		{
+			AttacksNeedingFallbackTrace.Add(AtkRow.AttackId);
+			FallbackTraceStartupSec.Add(AtkRow.AttackId, AtkRow.StartupSec / FMath::Max(0.1f, AtkRow.PlayRate));
+		}
+	};
+
+	if (RigType == EAshboundBossRigType::Kwang)
+	{
+		UAnimMontage* Slash1 = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_Slash_1.AM_KW_Slash_1"), nullptr);
+		UAnimMontage* Slash2 = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_Slash_2.AM_KW_Slash_2"), Slash1);
+		if (!Slash1) { Slash1 = Slash2; }
+
+		UAnimMontage* ComboC = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_ComboC.AM_KW_ComboC"), Slash1);
+		UAnimMontage* ComboD = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_ComboD.AM_KW_ComboD"), Slash2);
+		UAnimMontage* AirSlam = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_AirSlam.AM_KW_AirSlam"), Slash2);
+		UAnimMontage* ThrowQ = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_ThrowQ.AM_KW_ThrowQ"), Slash1);
+		UAnimMontage* LightningR = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_LightningR.AM_KW_LightningR"), Slash2);
+		UAnimMontage* HeavyRMB = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Kwang/AM_KW_HeavyRMB.AM_KW_HeavyRMB"), Slash1);
+
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_Slash_1"), Slash1, 1.05f, 0.24f, 145.0f, 22.0f, 18.0f, 24.0f, 36.0f, 230.0f, 0.056f, EPerilousType::None, true, true, false),
+			MakeBossMoveRow(TEXT("Boss_KW_Slash_1"), 1, 2, 0.0f, 275.0f, 1.85f, 0.85f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_Slash_2"), Slash2, 1.08f, 0.22f, 155.0f, 24.0f, 20.0f, 26.0f, 38.0f, 245.0f, 0.058f, EPerilousType::None, true, true, false),
+			MakeBossMoveRow(TEXT("Boss_KW_Slash_2"), 1, 2, 0.0f, 285.0f, 1.50f, 0.95f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_ComboC"), ComboC, 1.06f, 0.26f, 175.0f, 28.0f, 24.0f, 28.0f, 40.0f, 270.0f, 0.062f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_KW_ComboC"), 1, 2, 0.0f, 300.0f, 1.45f, 1.6f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_ComboD"), ComboD, 1.00f, 0.34f, 195.0f, 36.0f, 30.0f, 32.0f, 0.0f, 320.0f, 0.078f, EPerilousType::Sweep, false, false, true),
+			MakeBossMoveRow(TEXT("Boss_KW_ComboD"), 1, 2, 0.0f, 305.0f, 1.15f, 2.8f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_AirSlam"), AirSlam, 1.02f, 0.36f, 310.0f, 42.0f, 36.0f, 38.0f, 0.0f, 360.0f, 0.088f, EPerilousType::None, false, true, true),
+			MakeBossMoveRow(TEXT("Boss_KW_AirSlam"), 1, 2, 180.0f, 520.0f, 1.65f, 3.6f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_ThrowQ"), ThrowQ, 1.00f, 0.38f, 220.0f, 34.0f, 28.0f, 32.0f, 44.0f, 300.0f, 0.074f, EPerilousType::Thrust, false, true, true),
+			MakeBossMoveRow(TEXT("Boss_KW_ThrowQ"), 1, 2, 120.0f, 430.0f, 1.25f, 3.2f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_LightningR"), LightningR, 0.96f, 0.44f, 180.0f, 46.0f, 40.0f, 42.0f, 0.0f, 380.0f, 0.094f, EPerilousType::Sweep, false, false, true),
+			MakeBossMoveRow(TEXT("Boss_KW_LightningR"), 2, 2, 0.0f, 360.0f, 1.55f, 4.4f, /*bIsDelayedFeint=*/true));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_KW_HeavyRMB"), HeavyRMB, 0.94f, 0.42f, 200.0f, 38.0f, 34.0f, 38.0f, 48.0f, 340.0f, 0.082f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_KW_HeavyRMB"), 1, 2, 0.0f, 320.0f, 1.35f, 2.5f, /*bIsDelayedFeint=*/true));
+	}
+	else if (RigType == EAshboundBossRigType::Greystone)
+	{
+		UAnimMontage* HammerLight1 = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Hammer_Light1.AM_GS_Hammer_Light1"), nullptr);
+		UAnimMontage* HammerLight2 = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Hammer_Light2.AM_GS_Hammer_Light2"), HammerLight1);
+		UAnimMontage* HammerHeavy = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Hammer_Heavy.AM_GS_Hammer_Heavy"), HammerLight2);
+		UAnimMontage* HammerCharge = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Hammer_Charge.AM_GS_Hammer_Charge"), HammerHeavy);
+		UAnimMontage* Whirlwind = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Whirlwind.AM_GS_Whirlwind"), HammerHeavy);
+		UAnimMontage* ChargedThrust = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_ChargedThrust.AM_GS_ChargedThrust"), HammerHeavy);
+		UAnimMontage* SprintSlash = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_SprintSlash.AM_GS_SprintSlash"), HammerLight1);
+		UAnimMontage* HeavyAttack = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_HeavyAttack.AM_GS_HeavyAttack"), HammerHeavy);
+		UAnimMontage* AxeHeavy = TryLoadOptionalMontage(TEXT("/Game/Ashbound/Animations/Montages/Greystone/AM_GS_Axe_Heavy.AM_GS_Axe_Heavy"), HammerHeavy);
+
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_Hammer_Light1"), HammerLight1, 0.94f, 0.34f, 150.0f, 28.0f, 26.0f, 30.0f, 40.0f, 280.0f, 0.072f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_GS_Hammer_Light1"), 1, 2, 0.0f, 290.0f, 1.75f, 1.0f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_Hammer_Light2"), HammerLight2, 0.98f, 0.30f, 165.0f, 32.0f, 30.0f, 34.0f, 42.0f, 300.0f, 0.078f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_GS_Hammer_Light2"), 1, 2, 0.0f, 295.0f, 1.45f, 1.2f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_Hammer_Heavy"), HammerHeavy, 0.92f, 0.44f, 190.0f, 44.0f, 42.0f, 46.0f, 52.0f, 380.0f, 0.092f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_GS_Hammer_Heavy"), 1, 2, 0.0f, 320.0f, 1.55f, 2.4f, /*bIsDelayedFeint=*/true));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_Hammer_Charge"), HammerCharge, 0.88f, 0.56f, 240.0f, 54.0f, 52.0f, 54.0f, 0.0f, 440.0f, 0.105f, EPerilousType::Sweep, false, false, true),
+			MakeBossMoveRow(TEXT("Boss_GS_Hammer_Charge"), 1, 2, 90.0f, 370.0f, 1.35f, 3.8f, /*bIsDelayedFeint=*/true));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_Whirlwind"), Whirlwind, 1.00f, 0.40f, 195.0f, 42.0f, 46.0f, 44.0f, 0.0f, 380.0f, 0.088f, EPerilousType::Sweep, false, false, true),
+			MakeBossMoveRow(TEXT("Boss_GS_Whirlwind"), 1, 2, 0.0f, 315.0f, 1.45f, 3.2f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_ChargedThrust"), ChargedThrust, 1.02f, 0.46f, 240.0f, 48.0f, 40.0f, 42.0f, 50.0f, 390.0f, 0.090f, EPerilousType::Thrust, false, true, true),
+			MakeBossMoveRow(TEXT("Boss_GS_ChargedThrust"), 1, 2, 110.0f, 360.0f, 1.25f, 3.4f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_SprintSlash"), SprintSlash, 1.15f, 0.42f, 310.0f, 36.0f, 32.0f, 36.0f, 44.0f, 340.0f, 0.080f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_GS_SprintSlash"), 1, 2, 180.0f, 520.0f, 1.70f, 3.4f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_HeavyAttack"), HeavyAttack, 0.96f, 0.42f, 190.0f, 40.0f, 38.0f, 42.0f, 48.0f, 360.0f, 0.086f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_GS_HeavyAttack"), 1, 2, 0.0f, 310.0f, 1.35f, 2.5f));
+		RegisterAttackAndMove(
+			MakeBossAttackRow(TEXT("Boss_GS_Axe_Heavy"), AxeHeavy, 0.94f, 0.42f, 195.0f, 46.0f, 44.0f, 46.0f, 52.0f, 400.0f, 0.094f, EPerilousType::None, true, true, true),
+			MakeBossMoveRow(TEXT("Boss_GS_Axe_Heavy"), 2, 2, 0.0f, 320.0f, 1.30f, 2.9f, /*bIsDelayedFeint=*/true));
+	}
+
+	RigAttackDataTable = AttackTable;
+	RigMoveDataTable = MoveTable;
+	if (CombatStateComp)
+	{
+		CombatStateComp->AttackDataTable = RigAttackDataTable;
+	}
+	if (CombatAIComp)
+	{
+		CombatAIComp->MoveDataTable = RigMoveDataTable;
 	}
 }
 
@@ -170,28 +603,57 @@ void AAshboundBossCharacter::UpdateAuraLightVisual()
 
 void AAshboundBossCharacter::ApplyGuardianVisualProfile(const FGuardianBossProfile& Profile)
 {
+	ActiveRigType = Profile.RigType;
+	if (!Profile.DisplayName.IsEmpty())
+	{
+		BossDisplayName = Profile.DisplayName;
+	}
+
 	USkeletalMeshComponent* SkelMesh = GetMesh();
 	if (SkelMesh)
 	{
 		if (Profile.SkinMesh)
 		{
-			SkelMesh->SetSkeletalMesh(Profile.SkinMesh, false);
+			SkelMesh->SetSkeletalMesh(Profile.SkinMesh, /*bReinitPose=*/true);
+		}
+		if (Profile.AnimBPClass.IsValid())
+		{
+			if (UClass* LoadedAnimBP = Profile.AnimBPClass.TryLoadClass<UAnimInstance>())
+			{
+				SkelMesh->SetAnimInstanceClass(LoadedAnimBP);
+				SkelMesh->InitAnim(/*bForceReinit=*/true);
+			}
 		}
 		SkelMesh->SetVisibility(true, true);
 		SkelMesh->SetHiddenInGame(false, true);
-		HideUnwantedClothBones();
+		if (ActiveRigType == EAshboundBossRigType::Sevarog)
+		{
+			HideUnwantedClothBones();
+		}
 
 		const float NewScale = FMath::Clamp(Profile.MeshScale, 0.5f, 2.5f);
 		ActiveMeshScale = NewScale;
 		SkelMesh->SetRelativeScale3D(FVector(NewScale));
 
-		// Gently scale capsule to match towering guardians while keeping feet planted at ground level.
+		// Ground each skeleton flush with the floor based on its authored boot/cloak proportions.
 		if (UCapsuleComponent* Cap = GetCapsuleComponent())
 		{
 			const float OldHalfHeight = Cap->GetUnscaledCapsuleHalfHeight();
-			const float Ratio = FMath::Clamp(NewScale / 1.08f, 0.95f, 1.22f);
-			const float NewRadius = FMath::RoundToFloat(46.0f * Ratio);
-			const float NewHalfHeight = FMath::RoundToFloat(104.0f * Ratio);
+			float NewRadius = 46.0f;
+			float NewHalfHeight = 104.0f;
+			if (ActiveRigType == EAshboundBossRigType::Sevarog)
+			{
+				const float Ratio = FMath::Clamp(NewScale / 1.08f, 0.95f, 1.22f);
+				NewRadius = FMath::RoundToFloat(46.0f * Ratio);
+				NewHalfHeight = FMath::RoundToFloat(104.0f * Ratio);
+			}
+			else
+			{
+				// Kwang & Greystone boots sit exactly at Z = -96 at scale 1.0.
+				const float Ratio = FMath::Clamp(NewScale, 0.95f, 1.35f);
+				NewRadius = FMath::RoundToFloat(42.0f * FMath::Clamp(Ratio, 0.95f, 1.28f));
+				NewHalfHeight = FMath::RoundToFloat(96.0f * Ratio);
+			}
 			Cap->SetCapsuleSize(NewRadius, NewHalfHeight, true);
 			const float DeltaZ = NewHalfHeight - OldHalfHeight;
 			if (!FMath::IsNearlyZero(DeltaZ))
@@ -206,6 +668,22 @@ void AAshboundBossCharacter::ApplyGuardianVisualProfile(const FGuardianBossProfi
 		InitialMeshRelRotation = SkelMesh->GetRelativeRotation();
 		bCapturedInitialMeshTransform = true;
 	}
+
+	if (CombatStateComp)
+	{
+		if (Profile.FeedbackDataPath.IsValid())
+		{
+			if (UCombatFeedbackDataAsset* LoadedFB = Cast<UCombatFeedbackDataAsset>(Profile.FeedbackDataPath.TryLoad()))
+			{
+				CombatStateComp->FeedbackData = LoadedFB;
+			}
+		}
+		// Only Sevarog skips the default DeathMontage (to avoid upside-down Death_front); Kwang & Greystone use native death montages.
+		CombatStateComp->bSkipDefaultDeathMontage = (ActiveRigType == EAshboundBossRigType::Sevarog);
+	}
+
+	ApplyWeaponAttachment(Profile);
+	ConfigureRigCombatTables(ActiveRigType);
 
 	if (Profile.RimMaterial)
 	{
@@ -226,8 +704,11 @@ void AAshboundBossCharacter::ApplyGuardianVisualProfile(const FGuardianBossProfi
 	ApplyRimOverlay(bPhase2VisualsActive ? 0.30f : 0.14f);
 	EnsureGuardianAuraLight();
 	UpdateAuraLightVisual();
-	SetArmorMorphStage(bPhase2VisualsActive ? Phase2Stage2Morph : BaseStage2Morph,
-		bPhase2VisualsActive ? Phase2Stage3Morph : BaseStage3Morph);
+	if (ActiveRigType == EAshboundBossRigType::Sevarog)
+	{
+		SetArmorMorphStage(bPhase2VisualsActive ? Phase2Stage2Morph : BaseStage2Morph,
+			bPhase2VisualsActive ? Phase2Stage3Morph : BaseStage3Morph);
+	}
 
 	if (PostureComp && Profile.MaxHealth > 0.0f)
 	{
@@ -348,6 +829,7 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 	bBossDeathAnimPaused = false;
 	bBossDeathSettleBurstDone = false;
 	BossDeathElapsed = 0.0f;
+	ClearFallbackBossTraceTimers();
 	bPhase2AtmosphereActive = false;
 	bPhase2VisualsActive = false;
 	AwakenLightTimer = 0.0f;
@@ -360,15 +842,18 @@ void AAshboundBossCharacter::HandleBossDied(AActor* DeadActor)
 	if (USkeletalMeshComponent* SkelMesh = GetMesh())
 	{
 		SkelMesh->bPauseAnims = false;
-		// Play Sevarog's hunched defeat stagger (Stun_Start) cleanly instead of upside-down Death_front!
 		if (CombatStateComp && CombatStateComp->FeedbackData)
 		{
-			if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
+			// Only Sevarog overrides death with hunched Stun_Start collapse; Kwang & Greystone play native DeathMontage.
+			if (ActiveRigType == EAshboundBossRigType::Sevarog)
 			{
-				AnimInst->StopAllMontages(0.08f);
-				if (UAnimMontage* CollapseAnim = CombatStateComp->FeedbackData->PostureBrokenMontage.Get())
+				if (UAnimInstance* AnimInst = SkelMesh->GetAnimInstance())
 				{
-					AnimInst->Montage_Play(CollapseAnim, 0.72f);
+					AnimInst->StopAllMontages(0.08f);
+					if (UAnimMontage* CollapseAnim = CombatStateComp->FeedbackData->PostureBrokenMontage.Get())
+					{
+						AnimInst->Montage_Play(CollapseAnim, 0.72f);
+					}
 				}
 			}
 			if (GetWorld())
@@ -444,6 +929,28 @@ void AAshboundBossCharacter::Tick(float DeltaSeconds)
 	BossDeathElapsed += DeltaSeconds;
 	USkeletalMeshComponent* SkelMesh = GetMesh();
 
+	// Kwang & Greystone play their native grounded death montages, then softly sink into ash.
+	if (ActiveRigType != EAshboundBossRigType::Sevarog)
+	{
+		if (BossDeathElapsed >= 2.8f)
+		{
+			const float AshAlpha = FMath::Clamp((BossDeathElapsed - 2.8f) / 2.2f, 0.0f, 1.0f);
+			FVector SinkLoc = InitialMeshRelLocation;
+			SinkLoc.Z = InitialMeshRelLocation.Z - (165.0f * FMath::Clamp(ActiveMeshScale, 0.9f, 1.4f)) * AshAlpha;
+			SkelMesh->SetRelativeLocation(SinkLoc);
+			if (AshAlpha >= 1.0f)
+			{
+				SkelMesh->SetHiddenInGame(true, true);
+				if (BossWeaponMeshComp)
+				{
+					BossWeaponMeshComp->SetHiddenInGame(true, true);
+				}
+				bBossDeathSequenceActive = false;
+			}
+		}
+		return;
+	}
+
 	// Freeze the hunched kneel pose right at the bottom of Stun_Start before any blend-back to Idle/Death_front!
 	if (!bBossDeathAnimPaused && BossDeathElapsed >= 1.25f)
 	{
@@ -500,6 +1007,7 @@ void AAshboundBossCharacter::Tick(float DeltaSeconds)
 void AAshboundBossCharacter::ResetCombatActor_Implementation()
 {
 	if (bWorldGuardianDefeated) { return; }
+	ClearFallbackBossTraceTimers();
 	bBossDeathSequenceActive = false;
 	bBossDeathAnimPaused = false;
 	bBossDeathSettleBurstDone = false;
@@ -530,6 +1038,11 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 			SkelMesh->SetRelativeRotation(InitialMeshRelRotation);
 		}
 	}
+	if (BossWeaponMeshComp && BossWeaponMeshComp->GetStaticMesh())
+	{
+		BossWeaponMeshComp->SetHiddenInGame(false, true);
+		BossWeaponMeshComp->SetVisibility(true, true);
+	}
 
 	Super::ResetCombatActor_Implementation();
 	if (!FMath::IsNearlyZero(CapsuleSpawnDeltaZ))
@@ -545,6 +1058,10 @@ void AAshboundBossCharacter::ResetCombatActor_Implementation()
 
 void AAshboundBossCharacter::SetArmorMorphStage(float Stage2Weight, float Stage3Weight)
 {
+	if (ActiveRigType != EAshboundBossRigType::Sevarog)
+	{
+		return;
+	}
 	USkeletalMeshComponent* SkelMesh = GetMesh();
 	USkeletalMesh* MeshAsset = SkelMesh ? SkelMesh->GetSkeletalMeshAsset() : nullptr;
 	if (!SkelMesh || !MeshAsset)

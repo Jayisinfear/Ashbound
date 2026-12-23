@@ -7,9 +7,11 @@
 #include "Combat/WeaponTraceComponent.h"
 #include "MotionWarpingComponent.h"
 #include "Animation/AnimInstance.h"
+#include "CollisionQueryParams.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
 AAshboundEnemy::AAshboundEnemy()
@@ -66,6 +68,26 @@ AAshboundEnemy::AAshboundEnemy()
 void AAshboundEnemy::BeginPlay()
 {
 	Super::BeginPlay();
+	if (bWorldEnemy)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			const FVector Loc = GetActorLocation();
+			const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 96.0f;
+			FHitResult Hit;
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(AshboundEnemyGround), false, this);
+			if (World->LineTraceSingleByChannel(Hit, Loc + FVector(0.0f, 0.0f, 40.0f), Loc - FVector(0.0f, 0.0f, 360.0f), ECC_WorldStatic, Params))
+			{
+				const float TargetZ = Hit.ImpactPoint.Z + HalfHeight + 2.0f;
+				SetActorLocation(FVector(Loc.X, Loc.Y, TargetZ), false, nullptr, ETeleportType::TeleportPhysics);
+			}
+		}
+		if (CombatAIComp)
+		{
+			CombatAIComp->bIsFeelGauntletDummy = false;
+			CombatAIComp->bAwaitEncounterActivation = false;
+		}
+	}
 	InitialSpawnTransform = GetActorTransform();
 	bHasCapturedSpawnTransform = true;
 	if (UAshboundWorldSubsystem* Reg = UAshboundWorldSubsystem::Get(this))
@@ -120,6 +142,10 @@ void AAshboundEnemy::ResetCombatActor_Implementation()
 	if (CombatStateComp)
 	{
 		CombatStateComp->ResetToIdle();
+	}
+	if (bWorldEnemy && PostureComp)
+	{
+		PostureComp->RestoreAll();
 	}
 	if (CombatAIComp)
 	{

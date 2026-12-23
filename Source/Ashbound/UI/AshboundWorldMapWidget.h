@@ -13,8 +13,10 @@ struct FAshboundMapPoint
 	FText Name;
 	FName Type;
 	FName GuardianId;
+	FName GraceId;
 	FVector2D Position = FVector2D::ZeroVector;
 	bool bFastTravelAllowed = false;
+	bool bDiscovered = false;
 	bool bDefeated = false;
 };
 
