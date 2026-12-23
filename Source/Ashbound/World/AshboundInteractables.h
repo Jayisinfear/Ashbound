@@ -190,6 +190,9 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraSystem> LaunchVFX;
 
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> RingMaterial;
+
 	float PulseClock = 0.0f;
 	double LastLaunchWorldTime = -10.0;
 };

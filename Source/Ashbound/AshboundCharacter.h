@@ -279,6 +279,9 @@ protected:
 	void OnGuardPressed();
 	void OnGuardReleased();
 	void OnDodgePressed();
+	void OnDodgeReleased();
+	bool bShiftGallopHeld = false;
+	bool bCtrlGallopHeld = false;
 	void OnLockOnPressed();
 	void OnSwitchTarget(const FInputActionValue& Value);
 	void OnHealPressed();

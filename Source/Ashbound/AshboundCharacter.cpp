@@ -675,6 +675,8 @@ void AAshboundCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputC
 		if (DodgeAction)
 		{
 			EnhancedInputComponent->BindAction(DodgeAction, ETriggerEvent::Started, this, &AAshboundCharacter::OnDodgePressed);
+			EnhancedInputComponent->BindAction(DodgeAction, ETriggerEvent::Completed, this, &AAshboundCharacter::OnDodgeReleased);
+			EnhancedInputComponent->BindAction(DodgeAction, ETriggerEvent::Canceled, this, &AAshboundCharacter::OnDodgeReleased);
 		}
 		if (LockOnAction)
 		{
@@ -1053,6 +1055,8 @@ void AAshboundCharacter::ToggleHorseMount()
 		if (ActiveMount->DismountRider(true))
 		{
 			ActiveMount.Reset();
+			bShiftGallopHeld = false;
+			bCtrlGallopHeld = false;
 		}
 		return;
 	}
@@ -1069,6 +1073,8 @@ void AAshboundCharacter::ToggleHorseMount()
 	AAshboundHorseMount* Horse = GetWorld()->SpawnActor<AAshboundHorseMount>(SpawnLoc, FRotator(0.0f, GetActorRotation().Yaw, 0.0f), SP);
 	if (Horse)
 	{
+		bShiftGallopHeld = false;
+		bCtrlGallopHeld = false;
 		ActiveMount = Horse;
 		Horse->MountRider(this);
 	}
@@ -1155,9 +1161,10 @@ void AAshboundCharacter::OnSprintStart()
 		return;
 	}
 	bIsSprinting = true;
+	bCtrlGallopHeld = true;
 	if (ActiveMount.IsValid())
 	{
-		ActiveMount->SetGallopHeld(true);
+		ActiveMount->SetGallopHeld(bShiftGallopHeld || bCtrlGallopHeld);
 		return;
 	}
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
@@ -1173,9 +1180,10 @@ void AAshboundCharacter::OnSprintStart()
 void AAshboundCharacter::OnSprintEnd()
 {
 	bIsSprinting = false;
+	bCtrlGallopHeld = false;
 	if (ActiveMount.IsValid())
 	{
-		ActiveMount->SetGallopHeld(false);
+		ActiveMount->SetGallopHeld(bShiftGallopHeld || bCtrlGallopHeld);
 	}
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
@@ -1349,7 +1357,19 @@ void AAshboundCharacter::OnGuardReleased()
 
 void AAshboundCharacter::OnDodgePressed()
 {
-	if (ActiveMount.IsValid() || bInventoryOpen || !CombatStateComp ||
+	if (ActiveMount.IsValid())
+	{
+		if (!bInventoryOpen && CombatStateComp &&
+			!CombatStateComp->HasTag(AshboundTags::Status_Dead) &&
+			!CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
+		{
+			// Elden Ring ergonomics: LeftShift gallops on horseback, dodges on foot!
+			bShiftGallopHeld = true;
+			ActiveMount->SetGallopHeld(true);
+		}
+		return;
+	}
+	if (bInventoryOpen || !CombatStateComp ||
 		CombatStateComp->HasTag(AshboundTags::Status_Dead) ||
 		CombatStateComp->HasTag(AshboundTags::Status_PostureBroken))
 	{
@@ -1375,6 +1395,15 @@ void AAshboundCharacter::OnDodgePressed()
 	if (CombatStateComp->TryStartDodge(DodgeDir))
 	{
 		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetController())) { AshPC->NotifyJourneyAction(EAshboundJourneyAction::Dodge); }
+	}
+}
+
+void AAshboundCharacter::OnDodgeReleased()
+{
+	bShiftGallopHeld = false;
+	if (ActiveMount.IsValid())
+	{
+		ActiveMount->SetGallopHeld(bShiftGallopHeld || bCtrlGallopHeld);
 	}
 }
 

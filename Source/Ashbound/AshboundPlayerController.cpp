@@ -958,9 +958,20 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 				SetViewTarget(PCChar);
 				NewAuditActionStage = 4;
 			}
+			H->SetGallopHeld(true);
 			H->FeedMoveInput(0.0f, 1.0f, GetControlRotation());
 		}
-		if (Elapsed > 0.9) { TakeShot(TEXT("26_horse_gallop.png")); }
+		if (Elapsed > 0.9 && NewAuditActionStage == 4)
+		{
+			NewAuditActionStage = 44;
+			if (PCChar && PCChar->GetActiveMount())
+			{
+				AAshboundHorseMount* H = PCChar->GetActiveMount();
+				UE_LOG(LogAshbound, Display, TEXT("[NewAudit] HorseGallop speed=%.0f cm/s galloping=%d loc=%s"),
+					H->GetVelocity().Size2D(), H->IsGalloping() ? 1 : 0, *H->GetActorLocation().ToString());
+			}
+			TakeShot(TEXT("26_horse_gallop.png"));
+		}
 		if (Elapsed > 1.4) { Advance(); }
 	}
 	else if (NewAuditStage == 5) // Horse DOUBLE JUMP
@@ -1070,6 +1081,59 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		}
 		if (Elapsed > 1.2) { TakeShot(TEXT("34_ash_refuge_houses.png")); }
 		if (Elapsed > 1.8) { Advance(); }
+	}
+	else if (NewAuditStage == 13) // Spirit Spring translucent teal ring (no white pancake!)
+	{
+		if (NewAuditActionStage != 13)
+		{
+			if (PCChar && PCChar->GetPostureComponent() && !PCChar->GetPostureComponent()->IsAlive())
+			{
+				PCChar->GetPostureComponent()->RestoreAll();
+				if (UCombatStateComponent* CS = PCChar->GetCombatStateComponent()) { CS->NotifyResurrected(); }
+			}
+			const FVector G = TraceGround(-21800.0, -400.0);
+			SetAuditCam(G + FVector(560.0f, 520.0f, 340.0f), G + FVector(0.0f, 0.0f, 40.0f), 64.0f);
+			NewAuditActionStage = 13;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("35_spirit_spring.png")); }
+		if (Elapsed > 1.8) { Advance(); }
+	}
+	else if (NewAuditStage == 14) // Verify Player_SprintSlash stays on top of ground (zero pelvis sink!)
+	{
+		static bool bStage14SlashStarted = false;
+		if (NewAuditActionStage != 14 && NewAuditActionStage != 144)
+		{
+			bStage14SlashStarted = false;
+			if (PCChar)
+			{
+				if (PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
+				if (UCombatStateComponent* CS = PCChar->GetCombatStateComponent()) { CS->NotifyResurrected(); }
+				if (PCChar->GetActiveMount()) { PCChar->ToggleHorseMount(); }
+				const FVector G = TraceGround(-12000.0, -11000.0);
+				PCChar->SetActorLocationAndRotation(G + FVector(0, 0, 98.0f), FRotator(0.0f, 45.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+				if (UCombatStateComponent* CS = PCChar->GetCombatStateComponent())
+				{
+					bStage14SlashStarted = CS->TryStartAttackById(TEXT("Player_SprintSlash"));
+				}
+				if (!bStage14SlashStarted)
+				{
+					UE_LOG(LogAshbound, Error, TEXT("[NewAudit] SprintSlash failed to start!"));
+				}
+				SetAuditCam(G + FVector(-340.0f, 280.0f, 155.0f), G + FVector(0.0f, 0.0f, 95.0f), 62.0f);
+			}
+			NewAuditActionStage = 14;
+		}
+		if (Elapsed > 0.35 && NewAuditActionStage == 14)
+		{
+			NewAuditActionStage = 144;
+			if (bStage14SlashStarted && PCChar && PCChar->GetMesh())
+			{
+				UE_LOG(LogAshbound, Display, TEXT("[NewAudit] SprintSlash pelvisZ=%.1f actorZ=%.1f"),
+					PCChar->GetMesh()->GetSocketLocation(TEXT("pelvis")).Z, PCChar->GetActorLocation().Z);
+				TakeShot(TEXT("36_sprint_slash_grounded.png"));
+			}
+		}
+		if (Elapsed > 1.1) { Advance(); }
 	}
 	else
 	{

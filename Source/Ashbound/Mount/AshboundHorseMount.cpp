@@ -62,9 +62,10 @@ AAshboundHorseMount::AAshboundHorseMount()
 	Move->bRunPhysicsWithNoController = true;
 	Move->bOrientRotationToMovement = true;
 	Move->RotationRate = FRotator(0.0f, 260.0f, 0.0f);
-	Move->MaxWalkSpeed = 780.0f;
+	Move->MaxWalkSpeed = 820.0f;
 	Move->MaxAcceleration = 1650.0f;
-	Move->BrakingDecelerationWalking = 1300.0f;
+	Move->BrakingDecelerationWalking = 1400.0f;
+	Move->GroundFriction = 8.0f;
 	Move->JumpZVelocity = 760.0f;
 	Move->AirControl = 0.65f;
 	Move->GravityScale = 1.65f;
@@ -105,6 +106,10 @@ void AAshboundHorseMount::AutoAlignMeshForward()
 void AAshboundHorseMount::BeginPlay()
 {
 	Super::BeginPlay();
+	if (GetMesh())
+	{
+		GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	}
 	AutoAlignMeshForward();
 	LastYaw = GetActorRotation().Yaw;
 	PlayGaitClip(AnimIdle, true, 1.0f);
@@ -271,12 +276,22 @@ void AAshboundHorseMount::FeedMoveInput(float Right, float Forward, const FRotat
 	const FVector RightDir = FRotationMatrix(YawRot).GetUnitAxis(EAxis::Y);
 	PendingMoveDir = (FwdDir * Forward + RightDir * Right).GetClampedToMaxSize(1.0f);
 	InputHoldTimer = PendingMoveDir.IsNearlyZero() ? 0.0f : 0.09f;
+	// Disable CMC friction/braking BEFORE its next tick runs so it doesn't damp our velocity back toward zero.
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		const bool bKeepSteering = !PendingMoveDir.IsNearlyZero() || InputHoldTimer > 0.0f;
+		Move->GroundFriction = bKeepSteering ? 0.0f : 8.0f;
+		Move->BrakingDecelerationWalking = bKeepSteering ? 0.0f : 1400.0f;
+	}
 }
 
 void AAshboundHorseMount::SetGallopHeld(bool bHeld)
 {
 	bGallopHeld = bHeld;
-	GetCharacterMovement()->MaxWalkSpeed = bHeld ? 1120.0f : 780.0f;
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		Move->MaxWalkSpeed = bHeld ? 1220.0f : 820.0f;
+	}
 }
 
 bool AAshboundHorseMount::IsHorseAirborne() const
@@ -388,7 +403,7 @@ void AAshboundHorseMount::TriggerMountedSlash(bool bRightSide)
 void AAshboundHorseMount::PlayGaitClip(UAnimSequence* Seq, bool bLoop, float Rate)
 {
 	if (!Seq || !GetMesh()) { return; }
-	if (CurrentClip == Seq && bLoop)
+	if (CurrentClip == Seq && bLoop && GetMesh()->IsPlaying())
 	{
 		GetMesh()->SetPlayRate(Rate);
 		return;
@@ -483,15 +498,15 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 		GaitPhase += DeltaSeconds * 9.5f;
 		GaitBobOffset = FMath::Sin(GaitPhase) * 3.8f;
 	}
-	else if (Speed < 850.0f)
+	else if (Speed < 740.0f)
 	{
-		PlayGaitClip(AnimCanter, true, FMath::Clamp(Speed / 700.0f, 0.85f, 1.25f));
+		PlayGaitClip(AnimCanter, true, FMath::Clamp(Speed / 640.0f, 0.85f, 1.25f));
 		GaitPhase += DeltaSeconds * 11.5f;
 		GaitBobOffset = FMath::Sin(GaitPhase) * 5.2f;
 	}
 	else
 	{
-		PlayGaitClip(AnimGallop, true, FMath::Clamp(Speed / 980.0f, 0.9f, 1.35f));
+		PlayGaitClip(AnimGallop, true, FMath::Clamp(Speed / 920.0f, 0.95f, 1.40f));
 		GaitPhase += DeltaSeconds * 14.0f;
 		GaitBobOffset = FMath::Sin(GaitPhase) * 6.4f;
 	}
@@ -538,28 +553,32 @@ void AAshboundHorseMount::Tick(float DeltaSeconds)
 	MountedSlashCooldown = FMath::Max(0.0f, MountedSlashCooldown - DeltaSeconds);
 
 	// The horse stays unpossessed (bRunPhysicsWithNoController = true) so the rider retains camera/UI/input ownership,
-	// meaning AddMovementInput is ignored; interpolate planar velocity directly from PendingMoveDir instead.
+	// meaning AddMovementInput is ignored; FeedMoveInput disables CMC friction/braking while steering, and we restore it when InputHoldTimer expires.
 	if (UCharacterMovementComponent* Move = GetCharacterMovement())
 	{
-		const float MaxSpd = bGallopHeld ? 1120.0f : 780.0f;
+		const bool bHasInput = !PendingMoveDir.IsNearlyZero();
+		const float MaxSpd = bGallopHeld ? 1220.0f : 820.0f;
 		const FVector DesiredVel2D = PendingMoveDir.GetSafeNormal2D() * MaxSpd;
-		const float Rate = PendingMoveDir.IsNearlyZero() ? 7.5f : 6.2f;
+		const float Rate = bHasInput ? 7.2f : 7.5f;
 		const FVector CurVel2D(Move->Velocity.X, Move->Velocity.Y, 0.0f);
 		const FVector NewVel2D = FMath::VInterpTo(CurVel2D, DesiredVel2D, DeltaSeconds, Rate);
 		Move->Velocity.X = NewVel2D.X;
 		Move->Velocity.Y = NewVel2D.Y;
-		if (!PendingMoveDir.IsNearlyZero())
+		Move->MaxWalkSpeed = MaxSpd;
+		if (bHasInput)
 		{
 			const FRotator DesiredYaw(0.0f, PendingMoveDir.Rotation().Yaw, 0.0f);
-			SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredYaw, DeltaSeconds, 5.5f));
+			SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredYaw, DeltaSeconds, 6.0f));
 		}
 		if (InputHoldTimer > 0.0f)
 		{
 			InputHoldTimer = FMath::Max(0.0f, InputHoldTimer - DeltaSeconds);
 		}
-		else
+		else if (bHasInput)
 		{
 			PendingMoveDir = FVector::ZeroVector;
+			Move->GroundFriction = 8.0f;
+			Move->BrakingDecelerationWalking = 1400.0f;
 		}
 	}
 

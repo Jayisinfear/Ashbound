@@ -351,15 +351,16 @@ AAshboundSpiritSpring::AAshboundSpiritSpring()
 	RingMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("RingMesh"));
 	RingMesh->SetupAttachment(TriggerSphere);
 	RingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	RingMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 10.0f));
-	RingMesh->SetRelativeScale3D(FVector(4.6f, 4.6f, 0.08f));
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cyl(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-	if (Cyl.Succeeded()) { RingMesh->SetStaticMesh(Cyl.Object); }
+	RingMesh->SetCastShadow(false);
+	RingMesh->SetRelativeLocation(FVector(0.0f, 0.0f, 16.0f));
+	RingMesh->SetRelativeScale3D(FVector(5.4f, 5.4f, 1.0f));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMesh(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	if (PlaneMesh.Succeeded()) { RingMesh->SetStaticMesh(PlaneMesh.Object); }
 
 	WindVFX = CreateDefaultSubobject<UNiagaraComponent>(TEXT("WindVFX"));
 	WindVFX->SetupAttachment(TriggerSphere);
 	WindVFX->SetRelativeLocation(FVector(0.0f, 0.0f, 20.0f));
-	WindVFX->SetRelativeScale3D(FVector(2.2f, 2.2f, 5.5f));
+	WindVFX->SetRelativeScale3D(FVector(2.8f, 2.8f, 7.5f));
 	WindVFX->bAutoActivate = true;
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Amb(TEXT("/Game/Ashbound/VFX/NS_AmbientAsh.NS_AmbientAsh"));
 	if (Amb.Succeeded()) { WindVFX->SetAsset(Amb.Object); }
@@ -374,6 +375,8 @@ AAshboundSpiritSpring::AAshboundSpiritSpring()
 
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Burst(TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
 	if (Burst.Succeeded()) { LaunchVFX = Burst.Object; }
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RingMatFinder(TEXT("/Game/Ashbound/Materials/M_SpiritSpringRing.M_SpiritSpringRing"));
+	if (RingMatFinder.Succeeded()) { RingMaterial = RingMatFinder.Object; }
 }
 
 void AAshboundSpiritSpring::BeginPlay()
@@ -382,14 +385,31 @@ void AAshboundSpiritSpring::BeginPlay()
 	if (TriggerSphere) { TriggerSphere->SetSphereRadius(SpringRadius); }
 	if (RingMesh)
 	{
-		if (UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Ashbound/Materials/M_LanternGlow.M_LanternGlow")))
+		// Align the wind-sigil ring flush with the hillside slope; hide if trace misses or material is missing.
+		bool bAligned = false;
+		if (GetWorld())
 		{
-			UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(BaseMat, this);
-			if (MID)
+			FHitResult Hit;
+			FCollisionQueryParams QP(SCENE_QUERY_STAT(SpiritSpringSlope), false, this);
+			const FVector Base = GetActorLocation();
+			if (GetWorld()->LineTraceSingleByChannel(Hit, Base + FVector(0, 0, 200), Base - FVector(0, 0, 260), ECC_WorldStatic, QP) && Hit.ImpactNormal.Z > 0.4f)
 			{
-				MID->SetVectorParameterValue(TEXT("EmissiveColor"), FLinearColor(0.18f, 0.95f, 0.75f));
-				RingMesh->SetMaterial(0, MID);
+				const FRotator SlopeRot = FRotationMatrix::MakeFromZ(Hit.ImpactNormal).Rotator();
+				RingMesh->SetWorldLocationAndRotation(Hit.ImpactPoint + Hit.ImpactNormal * 22.0f, SlopeRot);
+				bAligned = true;
 			}
+		}
+		if (bAligned && RingMaterial)
+		{
+			RingMesh->SetMaterial(0, RingMaterial);
+			RingMesh->SetVisibility(true);
+			RingMesh->SetHiddenInGame(false);
+		}
+		else
+		{
+			// Never fall back to UE's opaque white BasicShapeMaterial pancake!
+			RingMesh->SetVisibility(false);
+			RingMesh->SetHiddenInGame(true);
 		}
 	}
 }
@@ -402,10 +422,10 @@ void AAshboundSpiritSpring::Tick(float DeltaSeconds)
 	{
 		SpringLight->SetIntensity(1850.0f + 650.0f * FMath::Sin(PulseClock * 3.4f));
 	}
-	if (RingMesh)
+	if (RingMesh && RingMesh->IsVisible())
 	{
-		const float S = 4.3f + 0.45f * FMath::Sin(PulseClock * 2.8f);
-		RingMesh->SetRelativeScale3D(FVector(S, S, 0.06f));
+		const float S = 5.2f + 0.45f * FMath::Sin(PulseClock * 2.8f);
+		RingMesh->SetRelativeScale3D(FVector(S, S, 1.0f));
 	}
 }
 
@@ -422,19 +442,19 @@ bool AAshboundSpiritSpring::TryLaunchActor(AActor* Actor)
 	if (!IsActorInside(Actor) || !GetWorld()) { return false; }
 	const double Now = GetWorld()->GetTimeSeconds();
 	if ((Now - LastLaunchWorldTime) < 0.55) { return false; }
-	LastLaunchWorldTime = Now;
+	bool bLaunched = false;
 	if (AAshboundHorseMount* Horse = Cast<AAshboundHorseMount>(Actor))
 	{
 		Horse->LaunchFromSpiritSpring(LaunchVelocityZ);
+		bLaunched = true;
 	}
 	else if (ACharacter* Ch = Cast<ACharacter>(Actor))
 	{
 		Ch->LaunchCharacter(FVector(Ch->GetVelocity().X * 0.2f, Ch->GetVelocity().Y * 0.2f, LaunchVelocityZ * 0.72f), false, true);
+		bLaunched = true;
 	}
-	else
-	{
-		return false;
-	}
+	if (!bLaunched) { return false; }
+	LastLaunchWorldTime = Now;
 	if (LaunchVFX)
 	{
 		UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), LaunchVFX, GetActorLocation() + FVector(0, 0, 60), FRotator::ZeroRotator, FVector(2.2f));
