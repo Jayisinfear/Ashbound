@@ -888,6 +888,7 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		{
 			return Hit.ImpactPoint;
 		}
+		UE_LOG(LogAshbound, Warning, TEXT("[NewAudit] TraceGround missed at (%.0f, %.0f); falling back to Z=400."), X, Y);
 		return FVector(X, Y, 400.0);
 	};
 	auto FindCreature = [&](const TCHAR* SubStr) -> AAshboundCreatureBoss*
@@ -1035,7 +1036,7 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		{
 			if (PCChar && PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
 			const FVector G = TraceGround(24000.0, -22000.0);
-			SetAuditCam(G + FVector(-1250.0f, 950.0f, 420.0f), G + FVector(420.0f, -380.0f, 380.0f), 66.0f);
+			SetAuditCam(G + FVector(-900.0f, 1150.0f, 380.0f), G + FVector(420.0f, -380.0f, 380.0f), 66.0f);
 			NewAuditActionStage = 9;
 		}
 		if (Elapsed > 1.2) { TakeShot(TEXT("31_ironhold_watchtower.png")); }
@@ -1047,7 +1048,7 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		{
 			if (PCChar && PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
 			const FVector G = TraceGround(1000.0, 25500.0);
-			SetAuditCam(G + FVector(-950.0f, -1100.0f, 280.0f), G + FVector(0.0f, 100.0f, 160.0f), 64.0f);
+			SetAuditCam(G + FVector(-520.0f, -1550.0f, 340.0f), G + FVector(0.0f, 0.0f, 180.0f), 66.0f);
 			NewAuditActionStage = 10;
 		}
 		if (Elapsed > 1.2) { TakeShot(TEXT("32_causeway_bell_spring.png")); }
@@ -1058,6 +1059,17 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		if (!bWorldMapVisible && Elapsed < 0.25) { ToggleWorldMap(); }
 		if (Elapsed > 0.9) { TakeShot(TEXT("33_expanded_world_map.png")); }
 		if (Elapsed > 1.5) { CloseWorldMap(); Advance(); }
+	}
+	else if (NewAuditStage == 12) // Ash Refuge complete Avonmere medieval houses check
+	{
+		if (NewAuditActionStage != 12)
+		{
+			const FVector G = TraceGround(-12000.0, -11000.0);
+			SetAuditCam(G + FVector(380.0f, 680.0f, 320.0f), G + FVector(-1450.0f, -1450.0f, 260.0f), 68.0f);
+			NewAuditActionStage = 12;
+		}
+		if (Elapsed > 1.2) { TakeShot(TEXT("34_ash_refuge_houses.png")); }
+		if (Elapsed > 1.8) { Advance(); }
 	}
 	else
 	{

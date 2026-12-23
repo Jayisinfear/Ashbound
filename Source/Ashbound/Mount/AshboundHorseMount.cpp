@@ -131,10 +131,18 @@ void AAshboundHorseMount::PlayMountedSFX(bool bJump)
 	{
 		if (CS->FeedbackData)
 		{
-			USoundBase* SFX = bJump ? CS->FeedbackData->DashStepSFX.Get() : CS->FeedbackData->LevelUpSFX.Get();
+			// Subtle deep leather/wind whoosh (NEVER LevelUpSFX coin ding!).
+			USoundBase* SFX = bJump
+				? (CS->FeedbackData->RollClothSFX ? CS->FeedbackData->RollClothSFX.Get() : CS->FeedbackData->DashStepSFX.Get())
+				: CS->FeedbackData->RollClothSFX.Get();
 			if (SFX)
 			{
-				UGameplayStatics::PlaySoundAtLocation(GetWorld(), SFX, GetActorLocation(), bJump ? 0.95f : 0.72f, bJump ? 1.15f : 1.35f);
+				UGameplayStatics::PlaySoundAtLocation(
+					GetWorld(), SFX, GetActorLocation(),
+					(bJump ? 0.42f : 0.34f) * CS->SFXVolumeScale,
+					bJump ? FMath::FRandRange(0.72f, 0.84f) : FMath::FRandRange(0.58f, 0.68f),
+					0.0f,
+					CS->FeedbackData->FootstepAttenuation.Get());
 			}
 		}
 	}
@@ -142,7 +150,7 @@ void AAshboundHorseMount::PlayMountedSFX(bool bJump)
 
 void AAshboundHorseMount::MountRider(AAshboundCharacter* NewRider)
 {
-	if (!NewRider) { return; }
+	if (!NewRider || Rider.Get() == NewRider || Rider.IsValid()) { return; }
 	Rider = NewRider;
 	NewRider->ClearLockOn();
 	if (UCombatStateComponent* CS = NewRider->GetCombatStateComponent())
@@ -165,6 +173,24 @@ void AAshboundHorseMount::MountRider(AAshboundCharacter* NewRider)
 		SavedRiderMeshRelLoc = NewRider->GetMesh()->GetRelativeLocation();
 		bHasSavedRiderMeshLoc = true;
 		NewRider->GetMesh()->SetRelativeLocation(FVector(0.0f, 0.0f, -108.0f));
+		// Hide bulky left-back shield while riding so it never clips into the rider's shoulder or saddle!
+		// Track each bone's prior hidden state so dismounting never reveals a bone hidden elsewhere.
+		bHidShieldInner = false;
+		bHidShieldOuter = false;
+		if (NewRider->GetEquippedWeapon() == EPlayerWeaponType::Sword)
+		{
+			USkeletalMeshComponent* RiderMesh = NewRider->GetMesh();
+			if (RiderMesh->GetBoneIndex(TEXT("shield_inner")) != INDEX_NONE && !RiderMesh->IsBoneHiddenByName(TEXT("shield_inner")))
+			{
+				RiderMesh->HideBoneByName(TEXT("shield_inner"), PBO_None);
+				bHidShieldInner = true;
+			}
+			if (RiderMesh->GetBoneIndex(TEXT("shield_outer")) != INDEX_NONE && !RiderMesh->IsBoneHiddenByName(TEXT("shield_outer")))
+			{
+				RiderMesh->HideBoneByName(TEXT("shield_outer"), PBO_None);
+				bHidShieldOuter = true;
+			}
+		}
 	}
 
 	PlayMountedSFX(false);
@@ -172,7 +198,7 @@ void AAshboundHorseMount::MountRider(AAshboundCharacter* NewRider)
 	LastYaw = GetActorRotation().Yaw;
 }
 
-void AAshboundHorseMount::DismountRider(bool bDismissHorse)
+bool AAshboundHorseMount::DismountRider(bool bDismissHorse, bool bForce)
 {
 	if (AAshboundCharacter* R = Rider.Get())
 	{
@@ -201,24 +227,41 @@ void AAshboundHorseMount::DismountRider(bool bDismissHorse)
 				}
 			}
 		}
+		if (!bFoundSafeSpot && !bForce)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[HorseMount] Dismount blocked: no clear spot beside horse; keeping rider mounted."));
+			return false;
+		}
 		R->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
 		if (R->GetMesh())
 		{
 			R->GetMesh()->SetRelativeLocation(bHasSavedRiderMeshLoc ? SavedRiderMeshRelLoc : FVector(0.0f, 0.0f, -96.0f));
 			bHasSavedRiderMeshLoc = false;
+			if (bHidShieldInner && R->GetMesh()->GetBoneIndex(TEXT("shield_inner")) != INDEX_NONE)
+			{
+				R->GetMesh()->UnHideBoneByName(TEXT("shield_inner"));
+			}
+			if (bHidShieldOuter && R->GetMesh()->GetBoneIndex(TEXT("shield_outer")) != INDEX_NONE)
+			{
+				R->GetMesh()->UnHideBoneByName(TEXT("shield_outer"));
+			}
+			bHidShieldInner = false;
+			bHidShieldOuter = false;
 		}
-		R->SetActorLocationAndRotation(bFoundSafeSpot ? SafeLoc : (GetActorLocation() + FVector(0, 0, 120.0f)), FRotator(0.0f, GetActorRotation().Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		const FVector FinalLoc = bFoundSafeSpot ? SafeLoc : (GetActorLocation() + FVector(0.0f, 0.0f, 120.0f));
+		R->SetActorLocationAndRotation(FinalLoc, FRotator(0.0f, GetActorRotation().Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 		R->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		R->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
 		R->ResetExplorationSafeTransform();
 		Rider.Reset();
 	}
-	bGallopHeld = false;
+	SetGallopHeld(false);
 	if (bDismissHorse)
 	{
 		SpawnSummonBurst(GetActorLocation(), 1.3f);
 		Destroy();
 	}
+	return true;
 }
 
 void AAshboundHorseMount::FeedMoveInput(float Right, float Forward, const FRotator& ControlRot)
@@ -227,6 +270,7 @@ void AAshboundHorseMount::FeedMoveInput(float Right, float Forward, const FRotat
 	const FVector FwdDir = FRotationMatrix(YawRot).GetUnitAxis(EAxis::X);
 	const FVector RightDir = FRotationMatrix(YawRot).GetUnitAxis(EAxis::Y);
 	PendingMoveDir = (FwdDir * Forward + RightDir * Right).GetClampedToMaxSize(1.0f);
+	InputHoldTimer = PendingMoveDir.IsNearlyZero() ? 0.0f : 0.09f;
 }
 
 void AAshboundHorseMount::SetGallopHeld(bool bHeld)
@@ -302,13 +346,13 @@ void AAshboundHorseMount::TriggerRearFlourish()
 void AAshboundHorseMount::TriggerMountedSlash(bool bRightSide)
 {
 	if (MountedSlashCooldown > 0.0f || !Rider.IsValid() || !GetWorld()) { return; }
-	MountedSlashCooldown = 0.42f;
 	AAshboundCharacter* R = Rider.Get();
 	UCombatStateComponent* CS = R->GetCombatStateComponent();
 	if (!CS || !CS->TryStartAttackById(bRightSide ? TEXT("Player_Light_1") : TEXT("Player_Light_2")))
 	{
 		return;
 	}
+	MountedSlashCooldown = 0.42f;
 	const FVector SideDir = GetActorRightVector() * (bRightSide ? 1.0f : -1.0f);
 	const FVector SweepOrigin = GetActorLocation() + GetActorForwardVector() * 110.0f + SideDir * 105.0f + FVector(0, 0, 45);
 	const float Radius = 210.0f;
@@ -450,10 +494,6 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 		PlayGaitClip(AnimGallop, true, FMath::Clamp(Speed / 980.0f, 0.9f, 1.35f));
 		GaitPhase += DeltaSeconds * 14.0f;
 		GaitBobOffset = FMath::Sin(GaitPhase) * 6.4f;
-		if (DustVFX && GetWorld() && HoofTimer <= 0.05f)
-		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DustVFX, GetActorLocation() - FVector(0, 0, 82), FRotator::ZeroRotator, FVector(0.85f));
-		}
 	}
 
 	if (Speed > 80.0f && Rider.IsValid())
@@ -461,14 +501,18 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 		HoofTimer -= DeltaSeconds;
 		if (HoofTimer <= 0.0f)
 		{
-			HoofTimer = (Speed > 850.0f) ? 0.19f : (Speed > 560.0f ? 0.25f : 0.36f);
+			HoofTimer = (Speed > 850.0f) ? 0.25f : (Speed > 560.0f ? 0.32f : 0.44f);
 			if (UCombatStateComponent* CS = Rider->GetCombatStateComponent(); CS && CS->FeedbackData)
 			{
 				USoundBase* SFX = CS->FeedbackData->FootstepDirtSFX ? CS->FeedbackData->FootstepDirtSFX.Get() : CS->FeedbackData->FootstepSFX.Get();
 				if (SFX)
 				{
-					UGameplayStatics::PlaySoundAtLocation(GetWorld(), SFX, GetActorLocation() - FVector(0, 0, 85),
-						FMath::Lerp(0.55f, 1.0f, GetNormalizedSpeed()), FMath::FRandRange(0.72f, 0.88f));
+					UGameplayStatics::PlaySoundAtLocation(
+						GetWorld(), SFX, GetActorLocation() - FVector(0, 0, 85),
+						FMath::Lerp(0.20f, 0.38f, GetNormalizedSpeed()) * CS->SFXVolumeScale,
+						FMath::FRandRange(0.56f, 0.70f),
+						0.0f,
+						CS->FeedbackData->FootstepAttenuation.Get());
 				}
 			}
 		}
@@ -493,12 +537,13 @@ void AAshboundHorseMount::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	MountedSlashCooldown = FMath::Max(0.0f, MountedSlashCooldown - DeltaSeconds);
 
-	// Drive unpossessed horse capsule directly from PendingMoveDir (so WASD + Shift gallop + audit inputs ALWAYS move smoothly!)
+	// The horse stays unpossessed (bRunPhysicsWithNoController = true) so the rider retains camera/UI/input ownership,
+	// meaning AddMovementInput is ignored; interpolate planar velocity directly from PendingMoveDir instead.
 	if (UCharacterMovementComponent* Move = GetCharacterMovement())
 	{
 		const float MaxSpd = bGallopHeld ? 1120.0f : 780.0f;
 		const FVector DesiredVel2D = PendingMoveDir.GetSafeNormal2D() * MaxSpd;
-		const float Rate = PendingMoveDir.IsNearlyZero() ? 7.5f : 5.5f;
+		const float Rate = PendingMoveDir.IsNearlyZero() ? 7.5f : 6.2f;
 		const FVector CurVel2D(Move->Velocity.X, Move->Velocity.Y, 0.0f);
 		const FVector NewVel2D = FMath::VInterpTo(CurVel2D, DesiredVel2D, DeltaSeconds, Rate);
 		Move->Velocity.X = NewVel2D.X;
@@ -506,9 +551,16 @@ void AAshboundHorseMount::Tick(float DeltaSeconds)
 		if (!PendingMoveDir.IsNearlyZero())
 		{
 			const FRotator DesiredYaw(0.0f, PendingMoveDir.Rotation().Yaw, 0.0f);
-			SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredYaw, DeltaSeconds, 5.2f));
+			SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredYaw, DeltaSeconds, 5.5f));
 		}
-		PendingMoveDir = FVector::ZeroVector;
+		if (InputHoldTimer > 0.0f)
+		{
+			InputHoldTimer = FMath::Max(0.0f, InputHoldTimer - DeltaSeconds);
+		}
+		else
+		{
+			PendingMoveDir = FVector::ZeroVector;
+		}
 	}
 
 	UpdateSlopeAndBank(DeltaSeconds);

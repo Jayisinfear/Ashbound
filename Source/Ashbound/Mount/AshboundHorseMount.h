@@ -28,7 +28,7 @@ public:
 	void MountRider(AAshboundCharacter* NewRider);
 
 	UFUNCTION(BlueprintCallable, Category = "Mount")
-	void DismountRider(bool bDismissHorse = true);
+	bool DismountRider(bool bDismissHorse = true, bool bForce = false);
 
 	UFUNCTION(BlueprintPure, Category = "Mount")
 	AAshboundCharacter* GetRider() const { return Rider.Get(); }
@@ -80,10 +80,13 @@ private:
 	float CurrentSlopePitch = 0.0f;
 	float GaitPhase = 0.0f;
 	float GaitBobOffset = 0.0f;
+	float InputHoldTimer = 0.0f;
 	float LastYaw = 0.0f;
 	float BaseMeshYaw = 90.0f;
 	FVector SavedRiderMeshRelLoc = FVector(0.0f, 0.0f, -96.0f);
 	bool bHasSavedRiderMeshLoc = false;
+	bool bHidShieldInner = false;
+	bool bHidShieldOuter = false;
 
 	void PlayGaitClip(UAnimSequence* Seq, bool bLoop, float Rate = 1.0f);
 	void AutoAlignMeshForward();

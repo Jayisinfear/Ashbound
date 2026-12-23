@@ -221,7 +221,7 @@ void AAshboundCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	if (ActiveMount.IsValid())
 	{
-		ActiveMount->DismountRider(true);
+		ActiveMount->DismountRider(true, true);
 		ActiveMount.Reset();
 	}
 	RestoreDeathblowTimeDilation();
@@ -534,15 +534,14 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 					StepParams.bReturnPhysicalMaterial = true;
 					const UCombatFeedbackDataAsset* FB = CombatStateComp->FeedbackData.Get();
 					USoundBase* StepSound = FB->FootstepStoneSFX ? FB->FootstepStoneSFX.Get() : FB->FootstepSFX.Get();
-					bool bSpawnDust = (Speed2D > 580.0f);
 					if (GetWorld()->LineTraceSingleByChannel(StepHit, FootStart, FootEnd, ECC_Visibility, StepParams))
 					{
 						if (const UPhysicalMaterial* PM = StepHit.PhysMaterial.Get())
 						{
 							const FString PMName = PM->GetName();
-							if (PMName.Contains(TEXT("Dirt")) && FB->FootstepDirtSFX) { StepSound = FB->FootstepDirtSFX.Get(); bSpawnDust = true; }
-							else if (PMName.Contains(TEXT("Wood")) && FB->FootstepWoodSFX) { StepSound = FB->FootstepWoodSFX.Get(); bSpawnDust = false; }
-							else if (PMName.Contains(TEXT("Undergrowth")) && FB->FootstepFoliageSFX) { StepSound = FB->FootstepFoliageSFX.Get(); bSpawnDust = true; }
+							if (PMName.Contains(TEXT("Dirt")) && FB->FootstepDirtSFX) { StepSound = FB->FootstepDirtSFX.Get(); }
+							else if (PMName.Contains(TEXT("Wood")) && FB->FootstepWoodSFX) { StepSound = FB->FootstepWoodSFX.Get(); }
+							else if (PMName.Contains(TEXT("Undergrowth")) && FB->FootstepFoliageSFX) { StepSound = FB->FootstepFoliageSFX.Get(); }
 							else if (PMName.Contains(TEXT("Cobblestone")) && FB->FootstepStoneSFX) { StepSound = FB->FootstepStoneSFX.Get(); }
 						}
 					}
@@ -552,14 +551,10 @@ void AAshboundCharacter::Tick(float DeltaSeconds)
 							GetWorld(),
 							StepSound,
 							GetActorLocation() - FVector(0.0f, 0.0f, 92.0f),
-							(Speed2D > 580.0f ? 0.42f : 0.30f) * CombatStateComp->SFXVolumeScale,
-							FMath::FRandRange(0.94f, 1.06f),
+							(Speed2D > 580.0f ? 0.28f : 0.22f) * CombatStateComp->SFXVolumeScale,
+							FMath::FRandRange(0.92f, 1.04f),
 							0.0f,
 							FB->FootstepAttenuation.Get());
-					}
-					if (bSpawnDust && FB->DodgeDustVFX)
-					{
-						UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), FB->DodgeDustVFX, GetActorLocation() - FVector(0.0f, 0.0f, 92.0f), FRotator::ZeroRotator, FVector(0.28f));
 					}
 				}
 			}
@@ -1055,8 +1050,10 @@ void AAshboundCharacter::ToggleHorseMount()
 	}
 	if (ActiveMount.IsValid())
 	{
-		ActiveMount->DismountRider(true);
-		ActiveMount.Reset();
+		if (ActiveMount->DismountRider(true))
+		{
+			ActiveMount.Reset();
+		}
 		return;
 	}
 	// Spawn armored warhorse cleanly beneath player's facing vector!

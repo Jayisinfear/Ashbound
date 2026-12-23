@@ -81,7 +81,10 @@ namespace AshboundImportNew
 			Tex->CompressionSettings = Compression;
 			Tex->UpdateResource();
 			FAssetRegistryModule::AssetCreated(Tex);
-			SavePkg(Tex);
+			if (!SavePkg(Tex))
+			{
+				return nullptr;
+			}
 			UE_LOG(LogTemp, Display, TEXT("[ImportNew] Texture OK: %s"), *DestPkg);
 		}
 		return Tex;
@@ -203,7 +206,10 @@ namespace AshboundImportNew
 		Mat->PreEditChange(nullptr);
 		Mat->PostEditChange();
 		FAssetRegistryModule::AssetCreated(Mat);
-		SavePkg(Mat);
+		if (!SavePkg(Mat))
+		{
+			return nullptr;
+		}
 		UE_LOG(LogTemp, Display, TEXT("[ImportNew] Material OK: %s"), *DestPkg);
 		return Mat;
 	}
@@ -333,6 +339,17 @@ namespace AshboundImportNew
 		if (FPackageName::DoesPackageExist(DestPkg)) { Pkg->FullyLoad(); }
 
 		UFbxFactory* Factory = NewObject<UFbxFactory>();
+		if (!Factory)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Failed to create FBX factory for %s"), *SrcFile);
+			return nullptr;
+		}
+		Factory->ImportUI = NewObject<UFbxImportUI>(Factory);
+		if (!Factory->ImportUI || !Factory->ImportUI->StaticMeshImportData)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Failed to initialize static mesh import settings for %s"), *SrcFile);
+			return nullptr;
+		}
 		Factory->SetDetectImportTypeOnImport(false);
 		Factory->ImportUI->bAutomatedImportShouldDetectType = false;
 		Factory->ImportUI->MeshTypeToImport = FBXIT_StaticMesh;
@@ -345,6 +362,7 @@ namespace AshboundImportNew
 		Factory->ImportUI->StaticMeshImportData->bCombineMeshes = true;
 		Factory->ImportUI->StaticMeshImportData->bAutoGenerateCollision = false;
 		Factory->ImportUI->StaticMeshImportData->bConvertScene = true;
+		Factory->ImportUI->StaticMeshImportData->bConvertSceneUnit = true;
 		Factory->ImportUI->StaticMeshImportData->ImportUniformScale = ScaleFactor;
 
 		bool bCancelled = false;
@@ -354,10 +372,26 @@ namespace AshboundImportNew
 		{
 			if (Mat)
 			{
-				for (int32 I = 0; I < Mesh->GetStaticMaterials().Num(); ++I)
+				if (Mesh->GetStaticMaterials().IsEmpty())
 				{
-					Mesh->SetMaterial(I, Mat);
+					Mesh->GetStaticMaterials().Add(FStaticMaterial(Mat));
 				}
+				else
+				{
+					for (int32 I = 0; I < Mesh->GetStaticMaterials().Num(); ++I)
+					{
+						Mesh->SetMaterial(I, Mat);
+					}
+				}
+			}
+			Mesh->Build(false);
+			// UE5 Factory->ImportObject can ignore ImportUniformScale on 1m-unit Blender FBXs; enforce BuildScale3D if mesh came in <1m.
+			if (ScaleFactor > 1.0f && Mesh->GetNumSourceModels() > 0 && Mesh->GetBoundingBox().GetSize().GetMax() < 100.0)
+			{
+				Mesh->GetSourceModel(0).BuildSettings.BuildScale3D = FVector(ScaleFactor);
+				Mesh->Build(false);
+				UE_LOG(LogTemp, Display, TEXT("[ImportNew] Applied BuildScale3D=%.1f to %s (new max=%.0f cm)"),
+					ScaleFactor, *DestPkg, Mesh->GetBoundingBox().GetSize().GetMax());
 			}
 			if (bAddSimpleBox)
 			{
@@ -381,9 +415,11 @@ namespace AshboundImportNew
 					BS->CreatePhysicsMeshes();
 				}
 			}
-			Mesh->Build(false);
 			FAssetRegistryModule::AssetCreated(Mesh);
-			SavePkg(Mesh);
+			if (!SavePkg(Mesh))
+			{
+				return nullptr;
+			}
 			const FBox B = Mesh->GetBoundingBox();
 			UE_LOG(LogTemp, Display, TEXT("[ImportNew] StaticMesh OK: %s (Size=%.0fx%.0fx%.0f cm)"),
 				*DestPkg, B.GetSize().X, B.GetSize().Y, B.GetSize().Z);
@@ -725,6 +761,51 @@ namespace AshboundImportNew
 		}
 		return Fixed == UE_ARRAY_COUNT(List) ? 0 : 1;
 	}
+	static int32 ImportAvonmereHouse()
+	{
+		const FString BldTex = TEXT("C:/Dev/Ashbound_Sources/props/MedievalBuildings/Medieval_Buildings_Sampler/Textures");
+		const FString DestRoot = TEXT("/Game/Ashbound/Props/Buildings");
+		UTexture2D* Base = ImportTexture(BldTex / TEXT("Avonmere_House_II_BaseColor.jpg"), DestRoot / TEXT("T_SM_AvonmereHouse_Base"), TEXT("T_SM_AvonmereHouse_Base"), true, TC_Default);
+		UTexture2D* ORM  = ImportTexture(BldTex / TEXT("Avonmere_House_II_ORM.jpg"), DestRoot / TEXT("T_SM_AvonmereHouse_ORM"), TEXT("T_SM_AvonmereHouse_ORM"), false, TC_Masks);
+		UTexture2D* Nrm  = ImportTexture(BldTex / TEXT("Avonmere_House_II_Normal.png"), DestRoot / TEXT("T_SM_AvonmereHouse_Normal"), TEXT("T_SM_AvonmereHouse_Normal"), false, TC_Normalmap);
+		if (!Base || !ORM || !Nrm)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[ImportNew] Avonmere texture import incomplete; skipping material and mesh import."));
+			return 1;
+		}
+		// Darkened moody slate/plaster tint so it fits Stormveil Dusk Ash Refuge seamlessly!
+		UMaterial* Mat = CreatePBRMaterial(DestRoot / TEXT("M_SM_AvonmereHouse"), TEXT("M_SM_AvonmereHouse"), Base, Nrm, ORM, true, FLinearColor(0.56f, 0.54f, 0.58f, 1.0f), 1.18f);
+		if (!Mat)
+		{
+			return 1;
+		}
+		bool bNeedsRecompile = false;
+		Mat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_InstancedStaticMeshes);
+		Mat->PreEditChange(nullptr);
+		Mat->PostEditChange();
+		if (!SavePkg(Mat))
+		{
+			return 1;
+		}
+		// bConvertSceneUnit=true already converts Blender 1m units -> 100cm UE units; pass ScaleFactor=1.0f to avoid 100x double-scaling.
+		UStaticMesh* Mesh = ImportStaticFbx(TEXT("C:/Dev/Ashbound_Sources/props/Ready/SM_AvonmereHouse.fbx"), DestRoot / TEXT("SM_AvonmereHouse"), TEXT("SM_AvonmereHouse"), Mat, 1.0f, true);
+		if (!Mesh)
+		{
+			return 1;
+		}
+		if (Mesh->GetStaticMaterials().IsEmpty())
+		{
+			Mesh->GetStaticMaterials().Add(FStaticMaterial(Mat));
+		}
+		else
+		{
+			for (int32 I = 0; I < Mesh->GetStaticMaterials().Num(); ++I)
+			{
+				Mesh->SetMaterial(I, Mat);
+			}
+		}
+		return SavePkg(Mesh) ? 0 : 1;
+	}
 }
 
 UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
@@ -738,6 +819,10 @@ UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
 int32 UAshboundImportNewAssetsCommandlet::Main(const FString& Params)
 {
 	using namespace AshboundImportNew;
+	if (Params.Contains(TEXT("ImportAvonmere")))
+	{
+		return ImportAvonmereHouse();
+	}
 	if (Params.Contains(TEXT("FixCreatureMats")))
 	{
 		return FixCreatureSkeletalMaterials();
