@@ -24,6 +24,7 @@
 #include "Components/SizeBox.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
+#include "Engine/Font.h"
 #include "Engine/Texture2D.h"
 #include "Blueprint/WidgetTree.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -68,21 +69,41 @@ namespace AshboundHUDStyle
 		Raw.TrimStartAndEndInline();
 		return Raw.IsEmpty() ? FString(TEXT("ASHEN GUARD")) : Raw.ToUpper();
 	}
-	static const FLinearColor GoldEdge(0.80f, 0.64f, 0.32f, 0.96f);
-	static const FLinearColor BronzeBevel(0.24f, 0.19f, 0.12f, 0.98f);
-	static const FLinearColor TroughBg(0.032f, 0.026f, 0.025f, 0.96f);
-	static const FLinearColor CardBg(0.048f, 0.042f, 0.038f, 0.92f);
-	static const FLinearColor CrimsonFill(0.60f, 0.085f, 0.095f, 1.0f);
-	static const FLinearColor GoldTrail(0.95f, 0.84f, 0.56f, 0.88f);
-	static const FLinearColor EmeraldFill(0.14f, 0.50f, 0.25f, 1.0f);
-	static const FLinearColor EmeraldTrail(0.55f, 0.85f, 0.62f, 0.72f);
-	static const FLinearColor BoneText(0.96f, 0.92f, 0.84f, 1.0f);
-	static const FLinearColor MutedText(0.76f, 0.71f, 0.62f, 0.76f);
-	static const FLinearColor SheenWhite(1.0f, 0.96f, 0.88f, 0.16f);
+	static const FLinearColor GoldEdge(0.74f, 0.59f, 0.34f, 0.88f);
+	static const FLinearColor BronzeBevel(0.13f, 0.11f, 0.10f, 0.94f);
+	static const FLinearColor TroughBg(0.024f, 0.020f, 0.019f, 0.94f);
+	static const FLinearColor CardBg(0.028f, 0.025f, 0.023f, 0.84f);
+	static const FLinearColor CrimsonFill(0.56f, 0.075f, 0.085f, 1.0f);
+	static const FLinearColor GoldTrail(0.92f, 0.80f, 0.52f, 0.86f);
+	static const FLinearColor EmeraldFill(0.14f, 0.46f, 0.24f, 1.0f);
+	static const FLinearColor EmeraldTrail(0.52f, 0.80f, 0.58f, 0.70f);
+	static const FLinearColor BoneText(0.94f, 0.90f, 0.82f, 1.0f);
+	static const FLinearColor MutedText(0.74f, 0.69f, 0.60f, 0.68f);
+	static const FLinearColor SheenWhite(1.0f, 0.96f, 0.88f, 0.14f);
+
+	static TWeakObjectPtr<UFont> GSerifRegular;
+	static TWeakObjectPtr<UFont> GSerifBold;
 
 	static FSlateFontInfo MakeFont(int32 Size, bool bBold = true)
 	{
-		return FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size);
+		if (bBold && !GSerifBold.IsValid())
+		{
+			GSerifBold = LoadObject<UFont>(nullptr, TEXT("/Game/Ashbound/UI/Fonts/F_AshboundSerifBold.F_AshboundSerifBold"));
+		}
+		if (!bBold && !GSerifRegular.IsValid())
+		{
+			GSerifRegular = LoadObject<UFont>(nullptr, TEXT("/Game/Ashbound/UI/Fonts/F_AshboundSerif.F_AshboundSerif"));
+		}
+		UFont* Chosen = bBold ? GSerifBold.Get() : GSerifRegular.Get();
+		if (Chosen)
+		{
+			FSlateFontInfo Info(Chosen, Size);
+			Info.LetterSpacing = bBold ? 55 : 22;
+			return Info;
+		}
+		FSlateFontInfo Fallback = FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size);
+		Fallback.LetterSpacing = bBold ? 40 : 15;
+		return Fallback;
 	}
 }
 
@@ -263,9 +284,9 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	VitalsRow->AddChildToHorizontalBox(CrestGold)->SetVerticalAlignment(VAlign_Center);
 
 	UVerticalBox* BarsCol = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_BarsCol"));
-	UWidget* HPBarWidget = MakeFramedBar(TEXT("OrnateHP"), 340.0f, 18.0f, AshboundHUDStyle::CrimsonFill, AshboundHUDStyle::GoldTrail,
+	UWidget* HPBarWidget = MakeFramedBar(TEXT("OrnateHP"), 340.0f, 14.0f, AshboundHUDStyle::CrimsonFill, AshboundHUDStyle::GoldTrail,
 		OrnateHPSizeBox, OrnateHPTrailBar, OrnateHPBar);
-	UWidget* StamBarWidget = MakeFramedBar(TEXT("OrnateStam"), 265.0f, 12.0f, AshboundHUDStyle::EmeraldFill, AshboundHUDStyle::EmeraldTrail,
+	UWidget* StamBarWidget = MakeFramedBar(TEXT("OrnateStam"), 255.0f, 9.0f, AshboundHUDStyle::EmeraldFill, AshboundHUDStyle::EmeraldTrail,
 		OrnateStamSizeBox, OrnateStamTrailBar, OrnateStamBar);
 	BarsCol->AddChildToVerticalBox(HPBarWidget)->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 7.0f));
 	BarsCol->AddChildToVerticalBox(StamBarWidget);
@@ -287,7 +308,7 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	UVerticalBox* TargetCol = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_TargetRoot"));
 	UHorizontalBox* NameRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("ER_TargetNameRow"));
 	OrnateTargetPipsText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_TargetPips"));
-	OrnateTargetPipsText->SetText(FText::FromString(TEXT("\u25C6")));
+	OrnateTargetPipsText->SetText(FText::FromString(TEXT("\u2020")));
 	OrnateTargetPipsText->SetFont(AshboundHUDStyle::MakeFont(12, true));
 	OrnateTargetPipsText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.24f, 0.16f, 1.0f)));
 	NameRow->AddChildToHorizontalBox(OrnateTargetPipsText)->SetPadding(FMargin(0.0f, 0.0f, 10.0f, 0.0f));
@@ -478,15 +499,15 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	RightStack->AddChildToVerticalBox(AshFrame);
 
 	UBorder* HintBg = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_HintBg"));
-	HintBg->SetBrushColor(FLinearColor(0.025f, 0.022f, 0.020f, 0.62f));
-	HintBg->SetPadding(FMargin(10.0f, 3.0f));
+	HintBg->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+	HintBg->SetPadding(FMargin(6.0f, 2.0f));
 	UTextBlock* HintText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_Hint"));
 	const bool bWorldAtlas = GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()).Contains(TEXT("L_AshboundWorld"));
-	HintText->SetText(FText::FromString(bWorldAtlas ? TEXT("[H] Horse   [M] Map   [I] Gear   [E] Interact   [Esc] Menu") : TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
-	HintText->SetFont(AshboundHUDStyle::MakeFont(11, true));
-	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.88f, 0.83f, 0.72f, 0.94f)));
+	HintText->SetText(FText::FromString(bWorldAtlas ? TEXT("[H] Horse   [Shift] Gallop/Roll   [M] Map   [I] Gear   [E] Interact   [Esc] Menu") : TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
+	HintText->SetFont(AshboundHUDStyle::MakeFont(10, false));
+	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.86f, 0.80f, 0.70f, 0.48f)));
 	HintText->SetShadowOffset(FVector2D(1.0f, 1.0f));
-	HintText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.88f));
+	HintText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.72f));
 	HintText->SetJustification(ETextJustify::Right);
 	HintBg->SetContent(HintText);
 	if (UVerticalBoxSlot* HS = RightStack->AddChildToVerticalBox(HintBg))
@@ -578,35 +599,53 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 		GuideSlot->SetZOrder(4);
 	}
 
-	// 6. DEDICATED NON-DESTRUCTIVE WORLD NOTICE TOAST (top-right, below top-center boss bar!)
+	// 6. CENTERED CINEMATIC ELDEN RING AREA-TITLE / WORLD NOTICE BANNER (hairline brass dividers, no boxy toast!)
 	WorldNoticeHeading = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_WorldNoticeHeading"));
-	WorldNoticeHeading->SetFont(AshboundHUDStyle::MakeFont(12, true));
-	WorldNoticeHeading->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
-	WorldNoticeHeading->SetShadowOffset(FVector2D(1.0f, 1.0f));
-	WorldNoticeHeading->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
-	WorldNoticeHeading->SetAutoWrapText(true);
+	WorldNoticeHeading->SetFont(AshboundHUDStyle::MakeFont(26, true));
+	WorldNoticeHeading->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::BoneText));
+	WorldNoticeHeading->SetShadowOffset(FVector2D(0.0f, 2.0f));
+	WorldNoticeHeading->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.92f));
+	WorldNoticeHeading->SetJustification(ETextJustify::Center);
 	WorldNoticeBody = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_WorldNoticeBody"));
-	WorldNoticeBody->SetFont(AshboundHUDStyle::MakeFont(10, false));
-	WorldNoticeBody->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::BoneText));
-	WorldNoticeBody->SetAutoWrapText(true);
+	WorldNoticeBody->SetFont(AshboundHUDStyle::MakeFont(11, false));
+	WorldNoticeBody->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
+	WorldNoticeBody->SetShadowOffset(FVector2D(0.0f, 1.5f));
+	WorldNoticeBody->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.90f));
+	WorldNoticeBody->SetJustification(ETextJustify::Center);
+	auto MakeRule = [&](const TCHAR* RName) -> UWidget*
+	{
+		USizeBox* RSz = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), RName);
+		RSz->SetWidthOverride(420.0f);
+		RSz->SetHeightOverride(1.2f);
+		UBorder* RLine = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_L"), RName));
+		RLine->SetBrushColor(FLinearColor(0.74f, 0.59f, 0.34f, 0.78f));
+		RSz->SetContent(RLine);
+		return RSz;
+	};
 	UVerticalBox* NoticeCopy = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ER_WorldNoticeCopy"));
-	NoticeCopy->AddChildToVerticalBox(WorldNoticeHeading)->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 3.0f));
-	NoticeCopy->AddChildToVerticalBox(WorldNoticeBody);
-	UBorder* NoticeInner = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_WorldNoticeInner"));
-	NoticeInner->SetBrushColor(FLinearColor(0.030f, 0.026f, 0.022f, 0.92f));
-	NoticeInner->SetPadding(FMargin(13.0f, 9.0f));
-	NoticeInner->SetContent(NoticeCopy);
+	NoticeCopy->AddChildToVerticalBox(MakeRule(TEXT("ER_NoticeRuleTop")))->SetHorizontalAlignment(HAlign_Center);
+	if (UVerticalBoxSlot* HS = NoticeCopy->AddChildToVerticalBox(WorldNoticeHeading))
+	{
+		HS->SetHorizontalAlignment(HAlign_Center);
+		HS->SetPadding(FMargin(0.0f, 7.0f, 0.0f, 3.0f));
+	}
+	if (UVerticalBoxSlot* BS = NoticeCopy->AddChildToVerticalBox(WorldNoticeBody))
+	{
+		BS->SetHorizontalAlignment(HAlign_Center);
+		BS->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 7.0f));
+	}
+	NoticeCopy->AddChildToVerticalBox(MakeRule(TEXT("ER_NoticeRuleBot")))->SetHorizontalAlignment(HAlign_Center);
 	WorldNoticeRoot = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_WorldNoticeFrame"));
-	WorldNoticeRoot->SetBrushColor(AshboundHUDStyle::GoldEdge);
-	WorldNoticeRoot->SetPadding(FMargin(1.0f));
-	WorldNoticeRoot->SetContent(NoticeInner);
+	WorldNoticeRoot->SetBrushColor(FLinearColor(0.01f, 0.008f, 0.007f, 0.26f));
+	WorldNoticeRoot->SetPadding(FMargin(48.0f, 10.0f));
+	WorldNoticeRoot->SetContent(NoticeCopy);
+	WorldNoticeRoot->SetRenderOpacity(0.0f);
 	WorldNoticeRoot->SetVisibility(ESlateVisibility::Collapsed);
 	if (UCanvasPanelSlot* NoticeSlot = RootCanvas->AddChildToCanvas(WorldNoticeRoot))
 	{
-		NoticeSlot->SetAnchors(FAnchors(1.0f, 0.0f, 1.0f, 0.0f));
-		NoticeSlot->SetAlignment(FVector2D(1.0f, 0.0f));
-		NoticeSlot->SetPosition(FVector2D(-28.0f, 108.0f));
-		NoticeSlot->SetSize(FVector2D(390.0f, 76.0f));
+		NoticeSlot->SetAnchors(FAnchors(0.5f, 0.22f, 0.5f, 0.22f));
+		NoticeSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+		NoticeSlot->SetAutoSize(true);
 		NoticeSlot->SetZOrder(4);
 	}
 
@@ -704,11 +743,14 @@ void UAshboundHUDWidget::SetJourneyGuide(const FText& Heading, const FText& Body
 void UAshboundHUDWidget::SetWorldNotice(const FText& Heading, const FText& Body, bool bVisible)
 {
 	bWorldNoticeVisible = bVisible;
-	if (WorldNoticeHeading) { WorldNoticeHeading->SetText(Heading); }
-	if (WorldNoticeBody) { WorldNoticeBody->SetText(Body); }
-	if (WorldNoticeRoot)
+	if (bVisible)
 	{
-		WorldNoticeRoot->SetVisibility(bVisible && !bCinematicHidden ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		if (WorldNoticeHeading) { WorldNoticeHeading->SetText(FText::FromString(Heading.ToString().ToUpper())); }
+		if (WorldNoticeBody) { WorldNoticeBody->SetText(Body); }
+		if (WorldNoticeRoot && !bCinematicHidden)
+		{
+			WorldNoticeRoot->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
 	}
 }
 
@@ -977,6 +1019,24 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	{
 		VictoryBannerText->SetVisibility(ESlateVisibility::Collapsed);
 	}
+	// Smooth fade on centered area-title / world notice banner
+	if (WorldNoticeRoot)
+	{
+		const bool bShouldShow = bWorldNoticeVisible && !bCinematicHidden;
+		const float TargetOp = bShouldShow ? 1.0f : 0.0f;
+		const float CurOp = WorldNoticeRoot->GetRenderOpacity();
+		const float NewOp = FMath::FInterpTo(CurOp, TargetOp, InDeltaTime, bShouldShow ? 3.2f : 2.0f);
+		WorldNoticeRoot->SetRenderOpacity(NewOp);
+		if (bShouldShow || NewOp > 0.02f)
+		{
+			WorldNoticeRoot->SetVisibility(ESlateVisibility::HitTestInvisible);
+		}
+		else
+		{
+			WorldNoticeRoot->SetRenderOpacity(0.0f);
+			WorldNoticeRoot->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
 	if (!CachedPlayer.IsValid()) { return; }
 
 	// 1. TOP-LEFT PLAYER VITALS + LEVEL CREST
@@ -1077,9 +1137,9 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			FString Label;
 			switch (CurRelic)
 			{
-			case EAshboundRelic::RootSeed:   Label = TEXT("\u25C6 RELIC: ROOT SEED  (+20 HP)"); break;
-			case EAshboundRelic::EmberSeal:  Label = TEXT("\u25C6 RELIC: EMBER SEAL  (+18 STA)"); break;
-			case EAshboundRelic::HollowLens: Label = TEXT("\u25C6 RELIC: HOLLOW LENS  (+15% REGEN)"); break;
+			case EAshboundRelic::RootSeed:   Label = TEXT("\u2022 RELIC: ROOT SEED  (+20 HP)"); break;
+			case EAshboundRelic::EmberSeal:  Label = TEXT("\u2022 RELIC: EMBER SEAL  (+18 STA)"); break;
+			case EAshboundRelic::HollowLens: Label = TEXT("\u2022 RELIC: HOLLOW LENS  (+15% REGEN)"); break;
 			default: break;
 			}
 			RelicBadgeText->SetText(FText::FromString(Label));
@@ -1197,7 +1257,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 					Target = Boss;
 				}
 			}
-			float BestCreatureDistSq = FMath::Square(4200.0f);
+			float BestCreatureDistSq = FMath::Square(3200.0f);
 			for (TActorIterator<AAshboundCreatureBoss> It(World); It; ++It)
 			{
 				AAshboundCreatureBoss* CB = *It;
@@ -1272,7 +1332,7 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			for (int32 i = 0; i < Nodes; ++i)
 			{
 				if (!Pips.IsEmpty()) { Pips += TEXT(" "); }
-				Pips += TEXT("\u25C6");
+				Pips += TEXT("\u2020");
 			}
 			OrnateTargetPipsText->SetText(FText::FromString(Pips));
 		}
@@ -1407,8 +1467,8 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 			const bool bParryFlash = bSekiroDeflect && bPlayerAliveHUD && bParryCueActive && (!ParryCueAttacker.IsValid() || ParryCueAttacker.Get() == Locked) && (Now >= ParryCueStartWorldTime && Now <= ParryCueEndWorldTime);
 			// Keep the world reticle iconic (never duplicate "[CRITICAL]" text right behind center "CRITICAL [LMB]"!).
 			const FString ReticleStr = bBroken
-				? TEXT("\u25C9")
-				: (bParryFlash ? TEXT("\u25C8") : TEXT("\u25C6"));
+				? TEXT("\u00D7")
+				: (bParryFlash ? TEXT("\u2021") : TEXT("\u2022"));
 			const FLinearColor ReticleCol = bBroken
 				? FLinearColor(0.98f, 0.14f, 0.12f, 1.0f)
 				: (bParryFlash ? FLinearColor(1.0f, 0.85f, 0.15f, 1.0f) : FLinearColor(0.98f, 0.96f, 0.90f, 0.95f));

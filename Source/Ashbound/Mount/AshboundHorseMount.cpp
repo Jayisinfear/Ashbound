@@ -2,16 +2,20 @@
 #include "AshboundCharacter.h"
 #include "AI/AshboundCreatureBoss.h"
 #include "AI/AshboundEnemy.h"
+#include "Animation/AnimSingleNodeInstance.h"
+#include "Animation/BlendSpace1D.h"
 #include "Combat/CombatFeedbackDataAsset.h"
 #include "Combat/CombatStateComponent.h"
 #include "Combat/PostureComponent.h"
 #include "World/AshboundInteractables.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/DecalComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraFunctionLibrary.h"
@@ -54,8 +58,12 @@ AAshboundHorseMount::AAshboundHorseMount()
 
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Embers(TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Dust(TEXT("/Game/Ashbound/VFX/NS_DodgeDust.NS_DodgeDust"));
-	if (Embers.Succeeded()) { EmberVFX = Embers.Object; }
-	if (Dust.Succeeded())   { DustVFX = Dust.Object; }
+	static ConstructorHelpers::FObjectFinder<UBlendSpace1D> LocoBS(TEXT("/Game/Ashbound/Mounts/Warhorse/BS_Warhorse_Locomotion.BS_Warhorse_Locomotion"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> HoofDec(TEXT("/Game/Ashbound/Materials/M_HoofScuffDecal.M_HoofScuffDecal"));
+	if (Embers.Succeeded())  { EmberVFX = Embers.Object; }
+	if (Dust.Succeeded())    { DustVFX = Dust.Object; }
+	if (LocoBS.Succeeded())  { LocomotionBS = LocoBS.Object; }
+	if (HoofDec.Succeeded()) { HoofDecalMat = HoofDec.Object; }
 
 	bUseControllerRotationYaw = false;
 	UCharacterMovementComponent* Move = GetCharacterMovement();
@@ -403,6 +411,7 @@ void AAshboundHorseMount::TriggerMountedSlash(bool bRightSide)
 void AAshboundHorseMount::PlayGaitClip(UAnimSequence* Seq, bool bLoop, float Rate)
 {
 	if (!Seq || !GetMesh()) { return; }
+	bUsingBlendSpace = false;
 	if (CurrentClip == Seq && bLoop && GetMesh()->IsPlaying())
 	{
 		GetMesh()->SetPlayRate(Rate);
@@ -460,9 +469,33 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 		bSpringProtected = false;
 		OneShotTimer = 0.24f;
 		PlayGaitClip(AnimJumpLand, false, 1.25f);
-		if (DustVFX && GetWorld())
+		if (HoofDecalMat && GetWorld())
 		{
-			UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DustVFX, GetActorLocation() - FVector(0, 0, 75), FRotator::ZeroRotator, FVector(1.5f));
+			FHitResult GroundHit;
+			FCollisionQueryParams QP(SCENE_QUERY_STAT(HorseLandDecal), false, this);
+			const FVector Base = GetActorLocation();
+			if (GetWorld()->LineTraceSingleByChannel(GroundHit, Base + FVector(0, 0, 80.0f), Base - FVector(0, 0, 260.0f), ECC_WorldStatic, QP) && GroundHit.ImpactNormal.Z > 0.55f)
+			{
+				UGameplayStatics::SpawnDecalAtLocation(GetWorld(), HoofDecalMat, FVector(28.0f, 68.0f, 68.0f),
+					GroundHit.ImpactPoint + GroundHit.ImpactNormal * 1.0f, GroundHit.ImpactNormal.Rotation(), 7.0f);
+			}
+		}
+		if (Rider.IsValid())
+		{
+			if (UCombatStateComponent* CS = Rider->GetCombatStateComponent(); CS && CS->FeedbackData)
+			{
+				if (CS->FeedbackData->HeavyHitCameraShake)
+				{
+					if (APlayerController* PC = Cast<APlayerController>(Rider->GetController()))
+					{
+						PC->ClientStartCameraShake(CS->FeedbackData->HeavyHitCameraShake, 0.24f);
+					}
+				}
+				if (CS->FeedbackData->RollClothSFX)
+				{
+					UGameplayStatics::PlaySoundAtLocation(GetWorld(), CS->FeedbackData->RollClothSFX, GetActorLocation(), 0.22f * CS->SFXVolumeScale, FMath::FRandRange(0.75f, 0.90f), 0.0f, CS->FeedbackData->FootstepAttenuation.Get());
+				}
+			}
 		}
 	}
 	bWasAirborne = bAir;
@@ -481,7 +514,37 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 		return;
 	}
 
-	if (Speed < 30.0f)
+	// Smooth 1D BlendSpace crossfading across Idle/Walk/Trot/Canter/Gallop (falls back to discrete clips if BS or SingleNodeInstance missing).
+	SmoothedGaitSpeed = FMath::FInterpTo(SmoothedGaitSpeed, Speed, DeltaSeconds, 9.0f);
+	bool bBlendSpaceActive = false;
+	if (LocomotionBS && GetMesh())
+	{
+		if (!bUsingBlendSpace)
+		{
+			GetMesh()->PlayAnimation(LocomotionBS, true);
+			bUsingBlendSpace = true;
+			CurrentClip = nullptr;
+		}
+		if (UAnimSingleNodeInstance* Single = GetMesh()->GetSingleNodeInstance())
+		{
+			Single->SetBlendSpacePosition(FVector(FMath::Clamp(SmoothedGaitSpeed, 0.0f, 1220.0f), 0.0f, 0.0f));
+			Single->SetPlayRate(FMath::Clamp(0.92f + (SmoothedGaitSpeed / 2600.0f), 0.92f, 1.32f));
+			bBlendSpaceActive = true;
+		}
+		else
+		{
+			bUsingBlendSpace = false;
+		}
+	}
+	if (bBlendSpaceActive)
+	{
+		if (Speed < 30.0f)       { GaitBobOffset = FMath::FInterpTo(GaitBobOffset, 0.0f, DeltaSeconds, 8.0f); }
+		else if (Speed < 340.0f) { GaitPhase += DeltaSeconds * 6.5f;  GaitBobOffset = FMath::Sin(GaitPhase) * 2.2f; }
+		else if (Speed < 560.0f) { GaitPhase += DeltaSeconds * 9.5f;  GaitBobOffset = FMath::Sin(GaitPhase) * 3.8f; }
+		else if (Speed < 740.0f) { GaitPhase += DeltaSeconds * 11.5f; GaitBobOffset = FMath::Sin(GaitPhase) * 5.2f; }
+		else                     { GaitPhase += DeltaSeconds * 14.0f; GaitBobOffset = FMath::Sin(GaitPhase) * 6.4f; }
+	}
+	else if (Speed < 30.0f)
 	{
 		PlayGaitClip(AnimIdle, true, 1.0f);
 		GaitBobOffset = FMath::FInterpTo(GaitBobOffset, 0.0f, DeltaSeconds, 8.0f);
@@ -517,6 +580,18 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 		if (HoofTimer <= 0.0f)
 		{
 			HoofTimer = (Speed > 850.0f) ? 0.25f : (Speed > 560.0f ? 0.32f : 0.44f);
+			// Grounded hoof scuff decals on canter/gallop + subtle gallop micro-shake + armor foley!
+			if (Speed > 540.0f && HoofDecalMat && GetWorld())
+			{
+				const FVector RearHoof = GetActorLocation() - GetActorForwardVector() * 52.0f + GetActorRightVector() * FMath::FRandRange(-20.0f, 20.0f);
+				FHitResult GroundHit;
+				FCollisionQueryParams QP(SCENE_QUERY_STAT(HorseHoofDecal), false, this);
+				if (GetWorld()->LineTraceSingleByChannel(GroundHit, RearHoof + FVector(0, 0, 80.0f), RearHoof - FVector(0, 0, 240.0f), ECC_WorldStatic, QP) && GroundHit.ImpactNormal.Z > 0.55f)
+				{
+					UGameplayStatics::SpawnDecalAtLocation(GetWorld(), HoofDecalMat, FVector(24.0f, 38.0f, 38.0f),
+						GroundHit.ImpactPoint + GroundHit.ImpactNormal * 1.0f, GroundHit.ImpactNormal.Rotation(), 5.5f);
+				}
+			}
 			if (UCombatStateComponent* CS = Rider->GetCombatStateComponent(); CS && CS->FeedbackData)
 			{
 				USoundBase* SFX = CS->FeedbackData->FootstepDirtSFX ? CS->FeedbackData->FootstepDirtSFX.Get() : CS->FeedbackData->FootstepSFX.Get();
@@ -528,6 +603,20 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 						FMath::FRandRange(0.56f, 0.70f),
 						0.0f,
 						CS->FeedbackData->FootstepAttenuation.Get());
+				}
+				if (Speed > 780.0f)
+				{
+					if (CS->FeedbackData->RollClothSFX)
+					{
+						UGameplayStatics::PlaySoundAtLocation(GetWorld(), CS->FeedbackData->RollClothSFX, GetActorLocation(), 0.13f * CS->SFXVolumeScale, FMath::FRandRange(0.82f, 1.04f), 0.0f, CS->FeedbackData->FootstepAttenuation.Get());
+					}
+					if (CS->FeedbackData->HeavyHitCameraShake)
+					{
+						if (APlayerController* PC = Cast<APlayerController>(Rider->GetController()))
+						{
+							PC->ClientStartCameraShake(CS->FeedbackData->HeavyHitCameraShake, 0.075f);
+						}
+					}
 				}
 			}
 		}

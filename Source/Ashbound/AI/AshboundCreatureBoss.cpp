@@ -256,6 +256,7 @@ void AAshboundCreatureBoss::BeginPlay()
 void AAshboundCreatureBoss::ResetCombatActor_Implementation()
 {
 	if (bDefeatedRecorded && bIsBoss) { return; }
+	const bool bWasBossActive = bIsBoss && bEncounterActive;
 	if (bHomeCaptured) { SetActorTransform(HomeTransform, false, nullptr, ETeleportType::TeleportPhysics); }
 	if (PostureComp) { PostureComp->RestoreAll(); }
 	SetBreathActive(false);
@@ -265,6 +266,13 @@ void AAshboundCreatureBoss::ResetCombatActor_Implementation()
 	SetActorTickEnabled(true);
 	GetCharacterMovement()->SetMovementMode(MOVE_Walking);
 	EnterState(EAIState::Dormant);
+	if (bWasBossActive && GetWorld())
+	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+		{
+			AshPC->StopBossMusic();
+		}
+	}
 }
 
 bool AAshboundCreatureBoss::IsCreatureAlive() const
@@ -373,6 +381,13 @@ float AAshboundCreatureBoss::SampleTerrainZ(const FVector& XY) const
 void AAshboundCreatureBoss::ReceiveCreatureDamage(AActor* Attacker, float Damage, float PostureDamage, const FVector& HitLocation)
 {
 	if (!IsCreatureAlive() || !PostureComp) { return; }
+	if (!bEncounterActive && bIsBoss && GetWorld())
+	{
+		if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+		{
+			AshPC->StartBossMusic();
+		}
+	}
 	bEncounterActive = true;
 	PostureComp->ApplyHealthDamage(Damage);
 	if (PostureDamage > 0.0f) { PostureComp->ApplyPostureDamage(PostureDamage); }
@@ -420,6 +435,7 @@ void AAshboundCreatureBoss::HandleCreatureDied(AActor* DeadActor)
 			bDefeatedRecorded = true;
 			if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(PC->GetController()))
 			{
+				AshPC->StopBossMusic();
 				if (!GuardianId.IsNone()) { AshPC->MarkWorldGuardianDefeated(GuardianId); }
 				AshPC->ShowWorldNotice(
 					FText::FromString(FString::Printf(TEXT("%s SLAIN"), *DisplayName.ToString().ToUpper())),
@@ -448,12 +464,22 @@ void AAshboundCreatureBoss::Tick(float DeltaSeconds)
 		if (Dist <= AggroRange)
 		{
 			bEncounterActive = true;
+			if (bIsBoss && GetWorld())
+			{
+				if (AAshboundPlayerController* AshPC = Cast<AAshboundPlayerController>(GetWorld()->GetFirstPlayerController()))
+				{
+					AshPC->StartBossMusic();
+				}
+			}
 			EnterState((CreatureKind == EAshboundCreatureKind::AshwingDrake) ? EAIState::IntroRoar : EAIState::Pursuit);
 		}
 		return;
 	}
 
-	if (HomeDist > LeashRadius && State != EAIState::Landing && State != EAIState::AerialSwoop)
+	// Cleanly disengage boss bar, music, and aggro if the player rides out of the arena (even mid-swoop)!
+	const bool bPlayerEscaped = Dist > FMath::Max(AggroRange * 1.45f, 4400.0f);
+	const bool bOutsideLeash = HomeDist > LeashRadius && State != EAIState::Landing && State != EAIState::AerialSwoop;
+	if (bOutsideLeash || bPlayerEscaped)
 	{
 		ResetCombatActor_Implementation();
 		return;

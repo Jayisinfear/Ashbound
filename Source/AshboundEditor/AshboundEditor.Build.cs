@@ -37,7 +37,8 @@ public class AshboundEditor : ModuleRules
 			"IKRigDeveloper",
 			"IKRigEditor",
 			"EngineCameras",
-			"MotionWarping"
+			"MotionWarping",
+			"AudioEditor"
 		});
 	}
 }

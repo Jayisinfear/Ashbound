@@ -6,6 +6,8 @@
 
 class AAshboundCharacter;
 class UAnimSequence;
+class UBlendSpace1D;
+class UMaterialInterface;
 class UNiagaraSystem;
 
 /**
@@ -64,8 +66,12 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UAnimSequence> AnimJumpLand;
 	UPROPERTY(Transient) TObjectPtr<UAnimSequence> AnimRear;
 	UPROPERTY(Transient) TObjectPtr<UAnimSequence> CurrentClip;
+	UPROPERTY(Transient) TObjectPtr<UBlendSpace1D> LocomotionBS;
+	UPROPERTY(Transient) TObjectPtr<UMaterialInterface> HoofDecalMat;
 	UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> EmberVFX;
 	UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> DustVFX;
+	float SmoothedGaitSpeed = 0.0f;
+	bool bUsingBlendSpace = false;
 
 	FVector PendingMoveDir = FVector::ZeroVector;
 	bool bGallopHeld = false;

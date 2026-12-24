@@ -34,6 +34,7 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Components/VolumetricCloudComponent.h"
 #include "Factories/TextureFactory.h"
 #include "Factories/WorldFactory.h"
 #include "GameFramework/PlayerStart.h"
@@ -41,6 +42,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
@@ -299,12 +301,16 @@ namespace AshboundMSWorld
 
 		UTexture* SoilD = LoadTex(TEXT("/Game/Megascans/Surfaces/ForestGround/T_ForestGround_D"));
 		UTexture* SoilN = LoadTex(TEXT("/Game/Megascans/Surfaces/ForestGround/T_ForestGround_N"));
-		UTexture* RoadD = LoadTex(TEXT("/Game/Ashbound/Imported/Polyhaven/mossy_cobblestone/T_mossy_cobblestone_Diffuse_1k"));
-		UTexture* RoadN = LoadTex(TEXT("/Game/Ashbound/Imported/Polyhaven/mossy_cobblestone/T_mossy_cobblestone_nor_gl_1k"));
+		// Organic worn gravel + damp sandy earth paths (ZERO repeating square cobblestone slabs across hills/arenas!)
+		UTexture* RoadD = LoadTex(TEXT("/Game/MS/Surfaces/Gravel_Ground_vi0maebg/T_Gravel_Ground_vi0maebg_D"));
+		UTexture* RoadN = LoadTex(TEXT("/Game/MS/Surfaces/Gravel_Ground_vi0maebg/T_Gravel_Ground_vi0maebg_N"));
+		UTexture* MudD  = LoadTex(TEXT("/Game/MS/Surfaces/Dry_Sandy_Mud_wdunfjf/T_Dry_Sandy_Mud_wdunfjf_D"));
 		UTexture* GrassD = LoadTex(TEXT("/Game/MS/Surfaces/Burnt_Grass_smlmnnn/T_Burnt_Grass_smlmnnn_D"));
 		UTexture* GrassN = LoadTex(TEXT("/Game/MS/Surfaces/Burnt_Grass_smlmnnn/T_Burnt_Grass_smlmnnn_N"));
 		UTexture* CliffD = LoadTex(TEXT("/Game/MS/Surfaces/Layered_Rock_Cliff_ubulehofw/T_Layered_Rock_Cliff_ubulehofw_D"));
 		UTexture* CliffN = LoadTex(TEXT("/Game/MS/Surfaces/Layered_Rock_Cliff_ubulehofw/T_Layered_Rock_Cliff_ubulehofw_N"));
+		if (!RoadD) { RoadD = LoadTex(TEXT("/Game/MS/Surfaces/Soil_Ground_xdhhdhl/T_Soil_Ground_xdhhdhl_D")); }
+		if (!RoadN) { RoadN = LoadTex(TEXT("/Game/MS/Surfaces/Soil_Ground_xdhhdhl/T_Soil_Ground_xdhhdhl_N")); }
 
 		if (!SoilD) { SoilD = LoadTex(TEXT("/Game/MS/Surfaces/Rocky_Soil_Ground_vb2qdgwew/T_Rocky_Soil_Ground_vb2qdgwew_D")); }
 		if (!SoilN) { SoilN = LoadTex(TEXT("/Game/MS/Surfaces/Rocky_Soil_Ground_vb2qdgwew/T_Rocky_Soil_Ground_vb2qdgwew_N")); }
@@ -323,25 +329,49 @@ namespace AshboundMSWorld
 		WXY->R = 1; WXY->G = 1; WXY->B = 0; WXY->A = 0;
 		WXY->Input.Connect(0, WPos);
 
+		// World-aligned anti-tiling UVs + low-frequency macro breakup + wet puddle mask (eliminates square repetition!)
 		UMaterialExpressionConstant* TileDivC = NewObject<UMaterialExpressionConstant>(Mat);
-		TileDivC->R = 460.0f;
+		TileDivC->R = 520.0f;
 		UMaterialExpressionDivide* UVMain = NewObject<UMaterialExpressionDivide>(Mat);
 		UVMain->A.Connect(0, WXY);
 		UVMain->B.Connect(0, TileDivC);
 
 		UMaterialExpressionConstant* TileRoadC = NewObject<UMaterialExpressionConstant>(Mat);
-		TileRoadC->R = 540.0f;
+		TileRoadC->R = 460.0f;
 		UMaterialExpressionDivide* UVRoad = NewObject<UMaterialExpressionDivide>(Mat);
 		UVRoad->A.Connect(0, WXY);
 		UVRoad->B.Connect(0, TileRoadC);
 
+		UMaterialExpressionConstant* TileMacroC = NewObject<UMaterialExpressionConstant>(Mat);
+		TileMacroC->R = 2350.0f;
+		UMaterialExpressionDivide* UVMacro = NewObject<UMaterialExpressionDivide>(Mat);
+		UVMacro->A.Connect(0, WXY);
+		UVMacro->B.Connect(0, TileMacroC);
+
 		UMaterialExpressionConstant* TileCliffC = NewObject<UMaterialExpressionConstant>(Mat);
-		TileCliffC->R = 760.0f;
+		TileCliffC->R = 880.0f;
 		UMaterialExpressionDivide* UVCliff = NewObject<UMaterialExpressionDivide>(Mat);
 		UVCliff->A.Connect(0, WXY);
 		UVCliff->B.Connect(0, TileCliffC);
 
 		UMaterialExpressionVertexColor* VC = NewObject<UMaterialExpressionVertexColor>(Mat);
+
+		// Smooth trigonometric multi-octave macro breakup (0..1) + organic puddle basins (0..1)
+		auto* MacroNoise = NewObject<UMaterialExpressionCustom>(Mat);
+		MacroNoise->OutputType = CMOT_Float1;
+		MacroNoise->Code = TEXT("float2 p = WP * 0.00055; float n = sin(p.x*1.7 + sin(p.y*1.3)) * cos(p.y*1.9 + cos(p.x*1.1)); float n2 = sin(p.x*4.3 + p.y*2.7) * 0.5; return saturate(0.5 + 0.35 * n + 0.15 * n2);");
+		MacroNoise->Inputs.Empty();
+		FCustomInput MacroIn; MacroIn.InputName = TEXT("WP"); MacroNoise->Inputs.Add(MacroIn);
+		MacroNoise->Inputs[0].Input.Connect(0, WXY);
+
+		auto* PuddleMask = NewObject<UMaterialExpressionCustom>(Mat);
+		PuddleMask->OutputType = CMOT_Float1;
+		PuddleMask->Code = TEXT("float2 p = WP * 0.00085; float2 w = float2(sin(p.y*2.3 + p.x*1.1), cos(p.x*2.1 - p.y*1.4)) * 0.65; float2 q = p + w; float h = sin(q.x*1.7 + sin(q.y*1.5)) * cos(q.y*1.9 - sin(q.x*1.3)) + 0.38*sin(q.x*4.7 - q.y*3.9) + 0.18*cos(q.x*9.1 + q.y*7.3); float m = smoothstep(0.68, 0.96, h); return saturate(m * 0.85 * (1.0 - SlopeA));");
+		PuddleMask->Inputs.Empty();
+		FCustomInput PWP; PWP.InputName = TEXT("WP"); PuddleMask->Inputs.Add(PWP);
+		FCustomInput PSl; PSl.InputName = TEXT("SlopeA"); PuddleMask->Inputs.Add(PSl);
+		PuddleMask->Inputs[0].Input.Connect(0, WXY);
+		PuddleMask->Inputs[1].Input.Connect(4, VC);
 
 		Mat->GetExpressionCollection().AddExpression(WPos);
 		Mat->GetExpressionCollection().AddExpression(WXY);
@@ -349,9 +379,13 @@ namespace AshboundMSWorld
 		Mat->GetExpressionCollection().AddExpression(UVMain);
 		Mat->GetExpressionCollection().AddExpression(TileRoadC);
 		Mat->GetExpressionCollection().AddExpression(UVRoad);
+		Mat->GetExpressionCollection().AddExpression(TileMacroC);
+		Mat->GetExpressionCollection().AddExpression(UVMacro);
 		Mat->GetExpressionCollection().AddExpression(TileCliffC);
 		Mat->GetExpressionCollection().AddExpression(UVCliff);
 		Mat->GetExpressionCollection().AddExpression(VC);
+		Mat->GetExpressionCollection().AddExpression(MacroNoise);
+		Mat->GetExpressionCollection().AddExpression(PuddleMask);
 
 		auto MakeTex = [&](UTexture* T, UMaterialExpression* UV, bool bNormal) -> UMaterialExpressionTextureSample*
 		{
@@ -380,35 +414,39 @@ namespace AshboundMSWorld
 			return L;
 		};
 
-		// Sample diffuse layers (paired with normal availability)
+		// Sample diffuse layers + dual-scale anti-tiling breakup!
 		UMaterialExpressionTextureSample* DSoil = MakeTex(SoilD, UVMain, false);
+		UMaterialExpressionTextureSample* DSoilMacro = MakeTex(MudD ? MudD : SoilD, UVMacro, false);
+		UMaterialExpressionLinearInterpolate* SoilBlended = Lerp3(DSoil, 0, DSoilMacro, 0, MacroNoise, 0);
 		UMaterialExpressionTextureSample* DRoad = bHasRoad ? MakeTex(RoadD, UVRoad, false) : nullptr;
 		UMaterialExpressionTextureSample* DGrass = bHasGrass ? MakeTex(GrassD, UVMain, false) : nullptr;
 		UMaterialExpressionTextureSample* DCliff = bHasCliff ? MakeTex(CliffD, UVCliff, false) : nullptr;
 
-		// Tint moss/grass darker moody olive & ash deeper charcoal so the world looks Souls-like!
+		// Tint ash deeper volcanic charcoal & dry mud warm umber for painterly Souls cohesion
 		UMaterialExpressionConstant3Vector* AshTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-		AshTint->Constant = FLinearColor(0.28f, 0.24f, 0.23f);
+		AshTint->Constant = FLinearColor(0.32f, 0.28f, 0.26f);
 		UMaterialExpressionMultiply* AshD = NewObject<UMaterialExpressionMultiply>(Mat);
-		AshD->A.Connect(0, DSoil);
+		AshD->A.Connect(0, SoilBlended);
 		AshD->B.Connect(0, AshTint);
 		Mat->GetExpressionCollection().AddExpression(AshTint);
 		Mat->GetExpressionCollection().AddExpression(AshD);
 
-		// Subtle organic road cobblestone blend (70% damp earth/soil + 30% mossy stones — NOT a giant brick parking lot!)
-		UMaterialExpressionConstant* RoadMix = NewObject<UMaterialExpressionConstant>(Mat);
-		RoadMix->R = 0.48f;
-		UMaterialExpressionMultiply* RoadMask = NewObject<UMaterialExpressionMultiply>(Mat);
-		RoadMask->A.Connect(1, VC);
-		RoadMask->B.Connect(0, RoadMix);
+		// Organic worn gravel & earth trail blend modulated by macro noise (zero boxy brick stripes!)
+		auto* RoadMix = NewObject<UMaterialExpressionCustom>(Mat);
+		RoadMix->OutputType = CMOT_Float1;
+		RoadMix->Code = TEXT("return saturate(R * (0.45 + 0.55 * N));");
+		RoadMix->Inputs.Empty();
+		FCustomInput RM1; RM1.InputName = TEXT("R"); RoadMix->Inputs.Add(RM1);
+		FCustomInput RM2; RM2.InputName = TEXT("N"); RoadMix->Inputs.Add(RM2);
+		RoadMix->Inputs[0].Input.Connect(1, VC);
+		RoadMix->Inputs[1].Input.Connect(0, MacroNoise);
 		Mat->GetExpressionCollection().AddExpression(RoadMix);
-		Mat->GetExpressionCollection().AddExpression(RoadMask);
 
-		UMaterialExpression* Col = DSoil;
+		UMaterialExpression* Col = SoilBlended;
 		if (bHasGrass)
 		{
 			UMaterialExpressionConstant3Vector* MossTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-			MossTint->Constant = FLinearColor(0.55f, 0.72f, 0.48f);
+			MossTint->Constant = FLinearColor(0.58f, 0.68f, 0.44f);
 			UMaterialExpressionMultiply* MossD = NewObject<UMaterialExpressionMultiply>(Mat);
 			MossD->A.Connect(0, DGrass);
 			MossD->B.Connect(0, MossTint);
@@ -417,17 +455,25 @@ namespace AshboundMSWorld
 			Col = Lerp3(Col, 0, MossD, 0, VC, 2);
 		}
 		Col = Lerp3(Col, 0, AshD, 0, VC, 3);
-		if (bHasRoad)  { Col = Lerp3(Col, 0, DRoad, 0, RoadMask, 0); }
+		if (bHasRoad)  { Col = Lerp3(Col, 0, DRoad, 0, RoadMix, 0); }
 		if (bHasCliff) { Col = Lerp3(Col, 0, DCliff, 0, VC, 4); }
 
-		// Rich dark damp Souls-like macro tint (brightened slightly so steep shadowed cliffs read as dark volcanic slate, never black void!)
+		// Damp rain-soaked darkening: multiplies textured ground so gravel/mud grain stays crisp (zero flat ovals!)
+		UMaterialExpressionConstant3Vector* WetTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+		WetTint->Constant = FLinearColor(0.46f, 0.43f, 0.40f);
 		UMaterialExpressionConstant3Vector* MoodTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-		MoodTint->Constant = FLinearColor(0.54f, 0.56f, 0.52f);
-		UMaterialExpressionMultiply* FinalCol = NewObject<UMaterialExpressionMultiply>(Mat);
-		FinalCol->A.Connect(0, Col);
-		FinalCol->B.Connect(0, MoodTint);
+		MoodTint->Constant = FLinearColor(0.56f, 0.56f, 0.53f);
+		UMaterialExpressionMultiply* DryCol = NewObject<UMaterialExpressionMultiply>(Mat);
+		DryCol->A.Connect(0, Col);
+		DryCol->B.Connect(0, MoodTint);
+		UMaterialExpressionMultiply* WetCol = NewObject<UMaterialExpressionMultiply>(Mat);
+		WetCol->A.Connect(0, DryCol);
+		WetCol->B.Connect(0, WetTint);
+		UMaterialExpressionLinearInterpolate* FinalCol = Lerp3(DryCol, 0, WetCol, 0, PuddleMask, 0);
+		Mat->GetExpressionCollection().AddExpression(WetTint);
 		Mat->GetExpressionCollection().AddExpression(MoodTint);
-		Mat->GetExpressionCollection().AddExpression(FinalCol);
+		Mat->GetExpressionCollection().AddExpression(DryCol);
+		Mat->GetExpressionCollection().AddExpression(WetCol);
 
 		Mat->GetEditorOnlyData()->BaseColor.Connect(0, FinalCol);
 
@@ -435,26 +481,30 @@ namespace AshboundMSWorld
 		UMaterialExpressionTextureSample* NSoil = MakeTex(SoilN, UVMain, true);
 		UMaterialExpression* Norm = NSoil;
 		if (bHasGrass) { Norm = Lerp3(Norm, 0, MakeTex(GrassN, UVMain, true), 0, VC, 2); }
-		if (bHasRoad)  { Norm = Lerp3(Norm, 0, MakeTex(RoadN, UVRoad, true), 0, VC, 1); }
+		if (bHasRoad)  { Norm = Lerp3(Norm, 0, MakeTex(RoadN, UVRoad, true), 0, RoadMix, 0); }
 		if (bHasCliff) { Norm = Lerp3(Norm, 0, MakeTex(CliffN, UVCliff, true), 0, VC, 4); }
 		UMaterialExpressionNormalize* NormOut = NewObject<UMaterialExpressionNormalize>(Mat);
 		NormOut->VectorInput.Connect(0, Norm);
 		Mat->GetExpressionCollection().AddExpression(NormOut);
 		Mat->GetEditorOnlyData()->Normal.Connect(0, NormOut);
 
-		// Grounded dry matte roughness + subtle specular (zero mirror leg reflections or lantern glare blobs!)
-		UMaterialExpressionConstant* RoughGround = NewObject<UMaterialExpressionConstant>(Mat);
-		RoughGround->R = 0.96f;
-		UMaterialExpressionConstant* RoughRoad = NewObject<UMaterialExpressionConstant>(Mat);
-		RoughRoad->R = 0.94f;
-		UMaterialExpressionConstant* LowSpec = NewObject<UMaterialExpressionConstant>(Mat);
-		LowSpec->R = 0.14f;
-		Mat->GetExpressionCollection().AddExpression(RoughGround);
-		Mat->GetExpressionCollection().AddExpression(RoughRoad);
-		Mat->GetExpressionCollection().AddExpression(LowSpec);
-		UMaterialExpressionLinearInterpolate* FinalRough = Lerp3(RoughGround, 0, RoughRoad, 0, VC, 1);
+		// Rich natural roughness: varied matte earth (0.82-0.96) + glossy wet mud puddles (0.16)
+		auto* DryRough = NewObject<UMaterialExpressionCustom>(Mat);
+		DryRough->OutputType = CMOT_Float1;
+		DryRough->Code = TEXT("return lerp(0.84, 0.96, N);");
+		DryRough->Inputs.Empty();
+		FCustomInput DRIn; DRIn.InputName = TEXT("N"); DryRough->Inputs.Add(DRIn);
+		DryRough->Inputs[0].Input.Connect(0, MacroNoise);
+		UMaterialExpressionConstant* WetRough = NewObject<UMaterialExpressionConstant>(Mat);
+		WetRough->R = 0.42f;
+		UMaterialExpressionConstant* SpecC = NewObject<UMaterialExpressionConstant>(Mat);
+		SpecC->R = 0.22f;
+		Mat->GetExpressionCollection().AddExpression(DryRough);
+		Mat->GetExpressionCollection().AddExpression(WetRough);
+		Mat->GetExpressionCollection().AddExpression(SpecC);
+		UMaterialExpressionLinearInterpolate* FinalRough = Lerp3(DryRough, 0, WetRough, 0, PuddleMask, 0);
 		Mat->GetEditorOnlyData()->Roughness.Connect(0, FinalRough);
-		Mat->GetEditorOnlyData()->Specular.Connect(0, LowSpec);
+		Mat->GetEditorOnlyData()->Specular.Connect(0, SpecC);
 
 		Mat->PreEditChange(nullptr);
 		Mat->PostEditChange();
@@ -755,12 +805,12 @@ namespace AshboundMSWorld
 				PL->SetMobility(EComponentMobility::Static);
 				PL->SetLightColor(Color);
 				PL->SetIntensityUnits(ELightUnits::Candelas);
-				// Soft warm Souls-like glow (never blinding white doorway slabs!)
-				PL->SetIntensity(FMath::Min(Intensity * 0.024f, 68.0f));
+				// Soft warm Souls-like glow (never blinding white doorway slabs or pinpoint puddles!)
+				PL->SetIntensity(FMath::Min(Intensity * 0.016f, 26.0f));
 				PL->SetAttenuationRadius(Radius);
 				PL->SetCastShadows(false);
-				PL->SetSoftSourceRadius(42.0f);
-				PL->SetSpecularScale(0.08f);
+				PL->SetSoftSourceRadius(70.0f);
+				PL->SetSpecularScale(0.04f);
 			}
 		}
 
@@ -826,23 +876,47 @@ namespace AshboundMSWorld
 		}
 	}
 
+	static void AddStructureSkirt(FSceneryBuilder& S, double CX, double CY, double Radius, int32 Count)
+	{
+		static const TCHAR* SkirtStones[] = {
+			TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_00"),
+			TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_02"),
+			TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_00"),
+			TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_02"),
+			TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_01_N1"),
+			TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_02_N1"),
+			TEXT("/Game/Megascans/3D_Plants/GroundCoverA/SM_GroundCover_02"),
+		};
+		for (int32 I = 0; I < Count; ++I)
+		{
+			const double Ang = (I / static_cast<double>(FMath::Max(1, Count))) * 2.0 * PI + FMath::Sin(CX * 0.01 + I * 1.7) * 0.25;
+			const double R = Radius * (0.88 + 0.28 * FMath::Abs(FMath::Cos(I * 2.3 + CY * 0.01)));
+			const double PX = CX + FMath::Cos(Ang) * R;
+			const double PY = CY + FMath::Sin(Ang) * R;
+			const int32 Pick = (I + static_cast<int32>(FMath::Abs(CX * 0.01))) % UE_ARRAY_COUNT(SkirtStones);
+			const float Sc = (Pick < 2) ? 0.95f : (Pick < 4 ? 1.35f : 1.55f);
+			S.AddOnTerrain(SkirtStones[Pick], PX, PY, static_cast<float>(FMath::RadiansToDegrees(Ang) + I * 47.0), FVector(Sc), false, false, 6000, 14000, 8.0, true);
+		}
+	}
+
 	static void BuildMedievalCottage(FSceneryBuilder& S, double CX, double CY, float YawDeg)
 	{
 		// Real complete multi-story medieval house (slate roof, timber frame, chimneys, porch & solid box collision!)
 		const TCHAR* HouseSM = TEXT("/Game/Ashbound/Props/Buildings/SM_AvonmereHouse");
-		S.AddOnTerrain(HouseSM, CX, CY, YawDeg, FVector(0.92f), true, true, 0, 0, 12.0, false);
+		S.AddOnTerrain(HouseSM, CX, CY, YawDeg, FVector(0.92f), true, true, 0, 0, 14.0, false);
+		AddStructureSkirt(S, CX, CY, 440.0, 14);
 
 		const double BaseZ = SampleHeight(CX, CY);
 		const FQuat Q = FRotator(0.0f, YawDeg, 0.0f).Quaternion();
 		const FVector LP = FVector(CX, CY, BaseZ) + Q.RotateVector(FVector(240, -680, 0));
-		S.AddOnTerrain(ResolveDecorativeLantern(S), LP.X, LP.Y, YawDeg, FVector(1.30f), true, true, 0, 20000, 10.0);
-		S.AddLanternLight(LP.X, LP.Y, 175.0, FLinearColor(1.0f, 0.56f, 0.20f), 1150.0f, 780.0f);
+		S.AddOnTerrain(ResolveDecorativeLantern(S), LP.X, LP.Y, YawDeg, FVector(1.45f), true, true, 0, 20000, 8.0);
+		S.AddLanternLight(LP.X, LP.Y, 155.0, FLinearColor(1.0f, 0.56f, 0.22f), 680.0f, 640.0f);
 	}
 
 	static void BuildLanternPost(FSceneryBuilder& S, double X, double Y, FLinearColor LightCol, float Intensity, float Radius)
 	{
-		S.AddOnTerrain(ResolveDecorativeLantern(S), X, Y, static_cast<float>(FMath::Sin(X * 0.01) * 180.0), FVector(1.35f), true, true, 0, 22000, 8.0);
-		S.AddLanternLight(X, Y, 210.0, LightCol, FMath::Clamp(Intensity, 900.0f, 1800.0f), Radius);
+		S.AddOnTerrain(ResolveDecorativeLantern(S), X, Y, static_cast<float>(FMath::Sin(X * 0.01) * 180.0), FVector(1.55f), true, true, 0, 22000, 6.0);
+		S.AddLanternLight(X, Y, 175.0, LightCol, FMath::Clamp(Intensity * 0.56f, 480.0f, 920.0f), FMath::Min(Radius, 820.0f));
 	}
 }
 
@@ -921,6 +995,11 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 
 	// 1. Spawn sculpted PBR terrain mesh
 	AStaticMeshActor* TerrainActor = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!TerrainActor)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[MSWorld] Failed to spawn terrain actor"));
+		return 1;
+	}
 	TerrainActor->SetActorLabel(TEXT("SM_AshboundTerrain"));
 	UStaticMeshComponent* TC = TerrainActor->GetStaticMeshComponent();
 	TC->SetMobility(EComponentMobility::Static);
@@ -1409,16 +1488,20 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		}
 	}
 
-	// 8. OUTER CLIFFS sealing ALL 4 horizon edges (pushed out for expanded 44k valley!)
-	for (int32 I = 0; I < 84; ++I)
+	// 8. OPEN LAYERED MOUNTAIN VISTA (breaks up boxy fishbowl canyon ring w/ jagged peaks & distant saddle gaps!)
+	for (int32 I = 0; I < 72; ++I)
 	{
-		const float Ang = (I / 84.0f) * 2.0f * PI;
-		const double R = Rng.FRandRange(38500.0, 42500.0);
+		// Leave scenic low horizon saddles so volumetric dusk clouds & layered golden light spill across the sky!
+		if (I % 9 == 4 || I % 11 == 2) { continue; }
+		const float Ang = (I / 72.0f) * 2.0f * PI;
+		const double R = Rng.FRandRange(39200.0, 43400.0);
 		const double CX = FMath::Cos(Ang) * R;
 		const double CY = FMath::Sin(Ang) * R;
-		const TCHAR* C = Cliffs[I % UE_ARRAY_COUNT(Cliffs)];
-		const float Scale = Rng.FRandRange(5.2f, 8.2f);
-		S.AddOnTerrain(C, CX, CY, FMath::RadiansToDegrees(Ang) + Rng.FRandRange(70.0f, 110.0f), FVector(Scale, Scale * Rng.FRandRange(0.9f, 1.25f), Scale * Rng.FRandRange(1.0f, 1.35f)), true, true, 0, 0, Scale * 240.0, false);
+		// Favor jagged Nordic coastal peaks over flat blocky quarry slabs!
+		const TCHAR* C = (I % 3 != 0) ? Cliffs[I % 2] : Cliffs[2 + (I % 3)];
+		const float Scale = Rng.FRandRange(4.0f, 7.6f);
+		const float HeightMul = (I % 4 == 0) ? Rng.FRandRange(0.58f, 0.85f) : Rng.FRandRange(0.82f, 1.38f);
+		S.AddOnTerrain(C, CX, CY, FMath::RadiansToDegrees(Ang) + Rng.FRandRange(65.0f, 115.0f), FVector(Scale, Scale * Rng.FRandRange(0.85f, 1.30f), Scale * HeightMul), true, true, 0, 0, Scale * 250.0, false);
 	}
 	// Removed legacy pre-44k Foundry rock skirt loop: those cliffs sat directly across the Foundry->Ironhold road and clipped Ironhold Watch!
 	// Mid-ground organic Nordic rock formations & mossy embankments across 44k valley
@@ -1473,15 +1556,15 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const TCHAR* Bush = Bushes[Rng.RandHelper(UE_ARRAY_COUNT(Bushes))];
 		S.AddOnTerrain(Bush, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.95f, 1.95f)), false, false, 7000, 14000, 10.0, true);
 	}
-	for (int32 I = 0; I < 6500; ++I)
+	for (int32 I = 0; I < 10500; ++I)
 	{
 		const double X = Rng.FRandRange(-32000.0, 32000.0);
 		const double Y = Rng.FRandRange(-32000.0, 32000.0);
 		const FVector2D P(X, Y);
-		if (MinRoadDistance(P) < 300.0) { continue; }
+		if (MinRoadDistance(P) < 260.0) { continue; }
 		const bool bGroveSide = (X < 4000.0 && Y > -2000.0);
-		const TCHAR* Fol = (bGroveSide || Rng.FRand() < 0.42f) ? Ferns[Rng.RandHelper(UE_ARRAY_COUNT(Ferns))] : Grass[Rng.RandHelper(UE_ARRAY_COUNT(Grass))];
-		S.AddOnTerrain(Fol, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(1.1f, 2.35f)), false, false, 5200, 11000, 6.0, true);
+		const TCHAR* Fol = (bGroveSide && Rng.FRand() < 0.55f) ? Ferns[Rng.RandHelper(UE_ARRAY_COUNT(Ferns))] : Grass[Rng.RandHelper(UE_ARRAY_COUNT(Grass))];
+		S.AddOnTerrain(Fol, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(1.25f, 2.75f)), false, false, 6500, 14000, 6.0, true);
 	}
 
 	// 9a. NEW EXPANDED STRUCTURES (Ironhold Watchtower, Wolfhold Barracks + Stable Yard, Shattered Causeway, Ashen Ridge, Silkwood Hollow!)
@@ -1498,15 +1581,17 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	const TCHAR* SacksSM      = TEXT("/Game/Ashbound/Props/Medieval/SM_GrainSacks");
 	const TCHAR* HaySM        = TEXT("/Game/Ashbound/Props/Medieval/SM_HayBale");
 
-	// Ironhold Watch: Imposing 13m Granite Watchtower fortress + brazier + perimeter lanterns!
+	// Ironhold Watch: Imposing 13m Granite Watchtower fortress + grounded rubble/fern skirt!
 	S.AddOnTerrain(WatchtowerSM, Iron.X + 420.0, Iron.Y - 380.0, 135.0f, FVector(1.42f), true, true, 0, 0, 16.0, false);
+	AddStructureSkirt(S, Iron.X + 420.0, Iron.Y - 380.0, 520.0, 14);
 	S.AddOnTerrain(CastleWall, Iron.X - 1100.0, Iron.Y - 950.0, 40.0f, FVector(2.0f, 1.8f, 1.9f), true, true, 0, 0, 65.0);
 	S.AddOnTerrain(CastleWall, Iron.X + 1250.0, Iron.Y + 620.0, -50.0f, FVector(2.0f, 1.8f, 1.9f), true, true, 0, 0, 65.0);
 	BuildLanternPost(S, Iron.X - 420.0, Iron.Y + 520.0, FoundryFire, 1600.0f, 1350.0f);
 	BuildLanternPost(S, Iron.X + 680.0, Iron.Y + 420.0, FoundryFire, 1600.0f, 1350.0f);
 
-	// Wolfhold Outpost: Massive 18m Wolfhold Barracks + fenced horse stable yard!
+	// Wolfhold Outpost: Massive 18m Wolfhold Barracks + fenced horse stable yard + grass skirt!
 	S.AddOnTerrain(BarracksSM, Wolf.X + 650.0, Wolf.Y + 350.0, -165.0f, FVector(1.06f), true, true, 0, 0, 14.0, false);
+	AddStructureSkirt(S, Wolf.X + 650.0, Wolf.Y + 350.0, 760.0, 18);
 	S.AddOnTerrain(WoodTrough, Wolf.X - 960.0, Wolf.Y - 480.0, 15.0f, FVector(1.35f), true, true, 0, 18000, 4.0);
 	S.AddOnTerrain(BranchFence, Wolf.X - 1220.0, Wolf.Y - 880.0, 10.0f, FVector(1.1f), true, true, 0, 18000, 8.0);
 	S.AddOnTerrain(BranchFence, Wolf.X - 1020.0, Wolf.Y - 920.0, 10.0f, FVector(1.1f), true, true, 0, 18000, 8.0);
@@ -1546,6 +1631,11 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	BuildLanternPost(S, Cway.X - 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 1300.0f);
 	BuildLanternPost(S, Cway.X + 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 1300.0f);
 
+	// Ground the Ash Refuge blacksmith forge + stone arches with organic grass/fern/stone skirts BEFORE flushing!
+	AddStructureSkirt(S, ForgeX, ForgeY, 210.0, 10);
+	AddStructureSkirt(S, Cway.X, Cway.Y - 950.0, 320.0, 12);
+	AddStructureSkirt(S, Cway.X, Cway.Y + 750.0, 320.0, 12);
+
 	S.Flush();
 
 	// 9b. LIVE NIAGARA VFX (furnace/campfire flames, altar embers, drifting ambient ash — RTX 4050 friendly!)
@@ -1563,20 +1653,34 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	SpawnVFX(World, VfxAmbientAsh, FVector(Ct.X, Ct.Y, SampleHeight(Ct.X, Ct.Y) + 200.0), FRotator::ZeroRotator, FVector(1.3f), TEXT("VFX_AmbientAsh_Citadel"));
 	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d FlameVents, 3 Ember pillars, and 4 AmbientAsh emitters"), FlameVentLocations.Num());
 
-	// 10. COHESIVE ELDEN RING STORMVEIL DUSK LIGHTING (moody low sun, soft dusk fog, crisp contrast!)
-	ADirectionalLight* SunActor = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 5000), FRotator(-13.5f, -52.0f, 0.0f));
+	// 10. GOLDEN STORMVEIL DUSK ATMOSPHERE (Volumetric Clouds + Layered Height-Mist Bands + Unified Color Grading!)
+	ADirectionalLight* SunActor = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 5000), FRotator(-11.5f, -58.0f, 0.0f));
 	if (SunActor)
 	{
 		if (UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(SunActor->GetLightComponent()))
 		{
 			Sun->SetMobility(EComponentMobility::Movable);
 			Sun->SetAtmosphereSunLight(true);
-			Sun->SetIntensity(1.62f);
-			Sun->SetLightColor(FColor(232, 195, 174));
+			Sun->SetIntensity(2.65f);
+			Sun->SetLightColor(FColor(255, 198, 140));
 			Sun->SetCastShadows(true);
 		}
 	}
 	World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
+	AVolumetricCloud* CloudActor = World->SpawnActor<AVolumetricCloud>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (CloudActor && CloudActor->GetRootComponent())
+	{
+		if (UVolumetricCloudComponent* VCC = Cast<UVolumetricCloudComponent>(CloudActor->FindComponentByClass<UVolumetricCloudComponent>()))
+		{
+			if (UMaterialInterface* CloudMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst")))
+			{
+				VCC->SetMaterial(CloudMat);
+			}
+			VCC->SetLayerBottomAltitude(2.6f);
+			VCC->SetLayerHeight(6.2f);
+			VCC->SetTracingStartMaxDistance(350.0f);
+		}
+	}
 	ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 2000), FRotator::ZeroRotator);
 	if (Sky)
 	{
@@ -1585,8 +1689,8 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 			SC->SetMobility(EComponentMobility::Movable);
 			SC->SourceType = ESkyLightSourceType::SLS_CapturedScene;
 			SC->bRealTimeCapture = true;
-			SC->SetIntensity(0.78f);
-			SC->SetLightColor(FColor(148, 168, 210));
+			SC->SetIntensity(0.95f);
+			SC->SetLightColor(FColor(142, 170, 218));
 		}
 	}
 	AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 0), FRotator::ZeroRotator);
@@ -1594,10 +1698,14 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	{
 		if (UExponentialHeightFogComponent* FC = Fog->GetComponent())
 		{
-			FC->SetFogDensity(0.0095f);
-			FC->SetFogHeightFalloff(0.24f);
-			FC->SetStartDistance(420.0f);
-			FC->FogInscatteringLuminance = FLinearColor(0.065f, 0.080f, 0.12f);
+			FC->SetFogDensity(0.0068f);
+			FC->SetFogHeightFalloff(0.16f);
+			FC->SetStartDistance(680.0f);
+			FC->FogInscatteringLuminance = FLinearColor(0.095f, 0.090f, 0.135f);
+			// Second elevated mist layer creates soft drifting height-mist bands between ridges!
+			FC->SecondFogData.FogDensity = 0.0038f;
+			FC->SecondFogData.FogHeightFalloff = 0.045f;
+			FC->SecondFogData.FogHeightOffset = 720.0f;
 			FC->SetVolumetricFog(false);
 		}
 	}
@@ -1606,10 +1714,12 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	{
 		PPV->bUnbound = true;
 		FPostProcessSettings& PP = PPV->Settings;
-		PP.bOverride_AutoExposureBias = true; PP.AutoExposureBias = -0.68f;
-		PP.bOverride_BloomIntensity = true; PP.BloomIntensity = 0.34f;
-		PP.bOverride_VignetteIntensity = true; PP.VignetteIntensity = 0.44f;
-		PP.bOverride_ColorSaturation = true; PP.ColorSaturation = FVector4(0.80f, 0.82f, 0.86f, 1.0f);
+		PP.bOverride_AutoExposureBias = true; PP.AutoExposureBias = -0.58f;
+		PP.bOverride_BloomIntensity = true; PP.BloomIntensity = 0.30f;
+		PP.bOverride_VignetteIntensity = true; PP.VignetteIntensity = 0.38f;
+		PP.bOverride_ColorSaturation = true; PP.ColorSaturation = FVector4(0.82f, 0.84f, 0.88f, 1.0f);
+		PP.bOverride_ColorContrast = true; PP.ColorContrast = FVector4(1.06f, 1.05f, 1.04f, 1.0f);
+		PP.bOverride_ColorGain = true; PP.ColorGain = FVector4(1.02f, 1.00f, 0.98f, 1.0f);
 	}
 
 	// 11. PLAYER START, SCULPTOR'S IDOLS (FAST TRAVEL), LANDMARKS & SUBTLE EMBER WISPS

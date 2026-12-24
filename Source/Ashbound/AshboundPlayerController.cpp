@@ -1046,7 +1046,9 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		if (NewAuditActionStage != 9)
 		{
 			if (PCChar && PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
+			if (PCChar) { PCChar->ClearLockOn(); }
 			const FVector G = TraceGround(24000.0, -22000.0);
+			if (PCChar) { PCChar->SetActorLocation(G + FVector(-1400.0f, 1200.0f, 120.0f), false, nullptr, ETeleportType::TeleportPhysics); }
 			SetAuditCam(G + FVector(-900.0f, 1150.0f, 380.0f), G + FVector(420.0f, -380.0f, 380.0f), 66.0f);
 			NewAuditActionStage = 9;
 		}
@@ -1058,7 +1060,9 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		if (NewAuditActionStage != 10)
 		{
 			if (PCChar && PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
+			if (PCChar) { PCChar->ClearLockOn(); }
 			const FVector G = TraceGround(1000.0, 25500.0);
+			if (PCChar) { PCChar->SetActorLocation(G + FVector(-1000.0f, -1800.0f, 120.0f), false, nullptr, ETeleportType::TeleportPhysics); }
 			SetAuditCam(G + FVector(-520.0f, -1550.0f, 340.0f), G + FVector(0.0f, 0.0f, 180.0f), 66.0f);
 			NewAuditActionStage = 10;
 		}
@@ -1075,7 +1079,9 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 	{
 		if (NewAuditActionStage != 12)
 		{
+			if (PCChar) { PCChar->ClearLockOn(); }
 			const FVector G = TraceGround(-12000.0, -11000.0);
+			if (PCChar) { PCChar->SetActorLocation(G + FVector(0.0f, 0.0f, 120.0f), false, nullptr, ETeleportType::TeleportPhysics); }
 			SetAuditCam(G + FVector(380.0f, 680.0f, 320.0f), G + FVector(-1450.0f, -1450.0f, 260.0f), 68.0f);
 			NewAuditActionStage = 12;
 		}

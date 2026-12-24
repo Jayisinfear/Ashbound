@@ -2,14 +2,18 @@
 
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/BlendSpace1D.h"
 #include "Animation/Skeleton.h"
 #include "AnimGraphNode_ComponentToLocalSpace.h"
 #include "AnimGraphNode_ModifyBone.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
 #include "AutomatedAssetImportData.h"
+#include "Combat/CombatFeedbackDataAsset.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
+#include "Engine/Font.h"
+#include "Engine/FontFace.h"
 #include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -18,19 +22,27 @@
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
+#include "Factories/BlendSpaceFactory1D.h"
 #include "Factories/FbxAnimSequenceImportData.h"
 #include "Factories/FbxFactory.h"
 #include "Factories/FbxImportUI.h"
 #include "Factories/FbxSkeletalMeshImportData.h"
 #include "Factories/FbxStaticMeshImportData.h"
+#include "Factories/SoundFactory.h"
 #include "Factories/TextureFactory.h"
+#include "Factories/TrueTypeFontFactory.h"
 #include "IAssetTools.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Sound/SoundWave.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -806,6 +818,258 @@ namespace AshboundImportNew
 		}
 		return SavePkg(Mesh) ? 0 : 1;
 	}
+
+	static USoundWave* ImportWavAsset(const FString& SrcFile, const FString& DestPkg, const FString& AssetName, bool bLooping)
+	{
+		TArray<uint8> Bytes;
+		if (!FFileHelper::LoadFileToArray(Bytes, *SrcFile))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV5] Missing WAV: %s"), *SrcFile);
+			return nullptr;
+		}
+		UPackage* Pkg = CreatePackage(*DestPkg);
+		if (FPackageName::DoesPackageExist(DestPkg)) { Pkg->FullyLoad(); }
+		USoundFactory* Factory = NewObject<USoundFactory>();
+		Factory->SuppressImportDialogs();
+		const uint8* Ptr = Bytes.GetData();
+		USoundWave* SW = Cast<USoundWave>(Factory->FactoryCreateBinary(
+			USoundWave::StaticClass(), Pkg, *AssetName, RF_Public | RF_Standalone, nullptr, TEXT("wav"), Ptr, Ptr + Bytes.Num(), GWarn));
+		if (SW)
+		{
+			SW->bLooping = bLooping;
+			FAssetRegistryModule::AssetCreated(SW);
+			if (!SavePkg(SW)) { return nullptr; }
+			UE_LOG(LogTemp, Display, TEXT("[UpgradeV5] SoundWave OK: %s (Loop=%d Dur=%.2fs)"), *DestPkg, bLooping ? 1 : 0, SW->Duration);
+		}
+		return SW;
+	}
+
+	static UFont* ImportSerifFont(const FString& TtfPath, const FString& FacePkg, const FString& FaceName, const FString& FontPkg, const FString& FontName)
+	{
+		TArray<uint8> Bytes;
+		if (!FFileHelper::LoadFileToArray(Bytes, *TtfPath))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV5] Missing TTF: %s"), *TtfPath);
+			return nullptr;
+		}
+		// Import UFontFace binary payload directly so packaged/runtime Slate loads cleanly!
+		UPackage* FPkg = CreatePackage(*FacePkg);
+		if (FPackageName::DoesPackageExist(FacePkg)) { FPkg->FullyLoad(); }
+		UFontFace* Face = FindObject<UFontFace>(FPkg, *FaceName);
+		if (!Face)
+		{
+			Face = NewObject<UFontFace>(FPkg, *FaceName, RF_Public | RF_Standalone);
+		}
+		Face->SourceFilename = TtfPath;
+		Face->LoadingPolicy = EFontLoadingPolicy::Inline;
+		Face->FontFaceData = FFontFaceData::MakeFontFaceData(MoveTemp(Bytes));
+		FAssetRegistryModule::AssetCreated(Face);
+		if (!SavePkg(Face)) { return nullptr; }
+
+		UPackage* UPkg = CreatePackage(*FontPkg);
+		if (FPackageName::DoesPackageExist(FontPkg)) { UPkg->FullyLoad(); }
+		UFont* FontObj = FindObject<UFont>(UPkg, *FontName);
+		if (!FontObj)
+		{
+			FontObj = NewObject<UFont>(UPkg, *FontName, RF_Public | RF_Standalone);
+		}
+		FontObj->FontCacheType = EFontCacheType::Runtime;
+		FontObj->GetMutableInternalCompositeFont().DefaultTypeface.Fonts.Reset();
+		FTypefaceEntry Entry;
+		Entry.Name = TEXT("Default");
+		Entry.Font = FFontData(Face);
+		FontObj->GetMutableInternalCompositeFont().DefaultTypeface.Fonts.Add(Entry);
+		FAssetRegistryModule::AssetCreated(FontObj);
+		if (!SavePkg(FontObj)) { return nullptr; }
+		UE_LOG(LogTemp, Display, TEXT("[UpgradeV5] Font OK: %s (Face=%s)"), *FontPkg, *FacePkg);
+		return FontObj;
+	}
+
+	static int32 UpgradeV5Assets()
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UpgradeV5] === Starting AAA Polish Asset Pipeline ==="));
+		bool bAllOk = true;
+
+		// 1. Ambient soundscape + reactive boss music
+		const FString AudSrc = TEXT("C:/Dev/Ashbound_Sources/audio_v5");
+		const FString AudDst = TEXT("/Game/Ashbound/Audio/Ambient");
+		USoundWave* Wind   = ImportWavAsset(AudSrc / TEXT("SFX_Amb_WindLoop.wav"),    AudDst / TEXT("SFX_Amb_WindLoop"),    TEXT("SFX_Amb_WindLoop"),    true);
+		USoundWave* Crows  = ImportWavAsset(AudSrc / TEXT("SFX_Amb_CrowCall.wav"),    AudDst / TEXT("SFX_Amb_CrowCall"),    TEXT("SFX_Amb_CrowCall"),    false);
+		USoundWave* MusBas = ImportWavAsset(AudSrc / TEXT("MUS_Boss_BaseLoop.wav"),   AudDst / TEXT("MUS_Boss_BaseLoop"),   TEXT("MUS_Boss_BaseLoop"),   true);
+		USoundWave* MusPrc = ImportWavAsset(AudSrc / TEXT("MUS_Boss_PercLoop.wav"),   AudDst / TEXT("MUS_Boss_PercLoop"),   TEXT("MUS_Boss_PercLoop"),   true);
+		USoundWave* Stngr  = ImportWavAsset(AudSrc / TEXT("SFX_Boss_GateStinger.wav"),AudDst / TEXT("SFX_Boss_GateStinger"),TEXT("SFX_Boss_GateStinger"),false);
+		bAllOk &= (Wind && Crows && MusBas && MusPrc && Stngr);
+
+		for (const TCHAR* DAPath : {
+			TEXT("/Game/Ashbound/Data/DA_CombatFeedback"),
+			TEXT("/Game/Ashbound/Data/DA_GreystoneFeedback"),
+			TEXT("/Game/Ashbound/Data/DA_KwangFeedback"),
+			TEXT("/Game/Ashbound/Data/DA_SevarogFeedback") })
+		{
+			UCombatFeedbackDataAsset* DA = LoadObject<UCombatFeedbackDataAsset>(nullptr, DAPath);
+			if (!DA)
+			{
+				UE_LOG(LogTemp, Error, TEXT("[UpgradeV5] Missing feedback asset: %s"), DAPath);
+				bAllOk = false;
+				continue;
+			}
+			if (Wind)   { DA->AmbWindLoopSFX = Wind; }
+			if (Crows)  { DA->AmbCrowsSFX = Crows; }
+			if (MusBas) { DA->BossMusicLoopSFX = MusBas; }
+			if (MusPrc) { DA->BossMusicPercSFX = MusPrc; }
+			if (Stngr)  { DA->BossGateStingerSFX = Stngr; }
+			DA->MarkPackageDirty();
+			bAllOk &= SavePkg(DA);
+			UE_LOG(LogTemp, Display, TEXT("[UpgradeV5] Wired ambient + boss music -> %s"), DAPath);
+		}
+
+		// 2. Regal dark-fantasy Constantia serif font assets
+		UFont* SerifReg  = ImportSerifFont(TEXT("C:/Dev/Ashbound_Sources/ui/AshboundSerif.ttf"),
+			TEXT("/Game/Ashbound/UI/Fonts/FF_AshboundSerif"), TEXT("FF_AshboundSerif"),
+			TEXT("/Game/Ashbound/UI/Fonts/F_AshboundSerif"),  TEXT("F_AshboundSerif"));
+		UFont* SerifBold = ImportSerifFont(TEXT("C:/Dev/Ashbound_Sources/ui/AshboundSerifBold.ttf"),
+			TEXT("/Game/Ashbound/UI/Fonts/FF_AshboundSerifBold"), TEXT("FF_AshboundSerifBold"),
+			TEXT("/Game/Ashbound/UI/Fonts/F_AshboundSerifBold"),  TEXT("F_AshboundSerifBold"));
+		bAllOk &= (SerifReg && SerifBold);
+
+		// 3. Satin-matte oiled bay coat + weathered steel roughness on M_Warhorse (kills shiny plastic sheen!)
+		{
+			UTexture2D* Base = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_BaseColor"));
+			UTexture2D* Nrm  = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_Normal"));
+			UTexture2D* Pack = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_MetalRough"));
+			if (Base) { Base->SRGB = true; Base->CompressionSettings = TC_Default; }
+			if (Nrm)  { Nrm->SRGB = false; Nrm->CompressionSettings = TC_Normalmap; }
+			if (Pack) { Pack->SRGB = false; Pack->CompressionSettings = TC_Masks; }
+			UMaterial* HMat = CreatePBRMaterial(TEXT("/Game/Ashbound/Mounts/Warhorse/M_Warhorse"), TEXT("M_Warhorse"), Base, Nrm, Pack, false,
+				FLinearColor(0.76f, 0.72f, 0.68f, 1.0f), 1.48f);
+			if (HMat)
+			{
+				UMaterialExpressionConstant* SpecC = NewObject<UMaterialExpressionConstant>(HMat);
+				SpecC->R = 0.28f;
+				HMat->GetExpressionCollection().AddExpression(SpecC);
+				HMat->GetEditorOnlyData()->Specular.Connect(0, SpecC);
+				bool bNeedsRecompile = false;
+				HMat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_SkeletalMesh);
+				HMat->PreEditChange(nullptr);
+				HMat->PostEditChange();
+				bAllOk &= SavePkg(HMat);
+				if (USkeletalMesh* Skel = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/SK_Warhorse")))
+				{
+					for (FSkeletalMaterial& SM : Skel->GetMaterials()) { SM.MaterialInterface = HMat; }
+					bAllOk &= SavePkg(Skel);
+				}
+				UE_LOG(LogTemp, Display, TEXT("[UpgradeV5] Rebuilt satin-matte M_Warhorse (RoughScale=1.48, Spec=0.28)"));
+			}
+			else { bAllOk = false; }
+		}
+
+		// 4. True 1D BlendSpace for silky-smooth Warhorse gait crossfading (Idle -> Walk -> Trot -> Canter -> Gallop!)
+		{
+			USkeleton* HorseSkel = LoadObject<USkeleton>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/SK_Warhorse_Skeleton"));
+			if (HorseSkel)
+			{
+				const FString BSPkg = TEXT("/Game/Ashbound/Mounts/Warhorse/BS_Warhorse_Locomotion");
+				UPackage* Pkg = CreatePackage(*BSPkg);
+				if (FPackageName::DoesPackageExist(BSPkg)) { Pkg->FullyLoad(); }
+				UBlendSpace1D* BS = FindObject<UBlendSpace1D>(Pkg, TEXT("BS_Warhorse_Locomotion"));
+				if (!BS)
+				{
+					UBlendSpaceFactory1D* Factory = NewObject<UBlendSpaceFactory1D>();
+					Factory->TargetSkeleton = HorseSkel;
+					BS = Cast<UBlendSpace1D>(Factory->FactoryCreateNew(UBlendSpace1D::StaticClass(), Pkg, TEXT("BS_Warhorse_Locomotion"), RF_Public | RF_Standalone, nullptr, GWarn));
+				}
+				if (BS)
+				{
+					FBlendParameter& Param = const_cast<FBlendParameter&>(BS->GetBlendParameter(0));
+					Param.DisplayName = TEXT("Speed");
+					Param.Min = 0.0f;
+					Param.Max = 1220.0f;
+					Param.GridNum = 5;
+					for (int32 I = BS->GetNumberOfBlendSamples() - 1; I >= 0; --I)
+					{
+						BS->DeleteSample(I);
+					}
+					int32 AddedSamples = 0;
+					auto AddS = [&](const TCHAR* Path, float Speed)
+					{
+						UAnimSequence* Seq = LoadObject<UAnimSequence>(nullptr, Path);
+						if (!Seq)
+						{
+							UE_LOG(LogTemp, Error, TEXT("[UpgradeV5] Missing gait animation: %s"), Path);
+							return;
+						}
+						if (Seq->GetSkeleton() != HorseSkel)
+						{
+							UE_LOG(LogTemp, Error, TEXT("[UpgradeV5] Gait animation skeleton mismatch: %s"), Path);
+							return;
+						}
+						BS->AddSample(Seq, FVector(Speed, 0.0f, 0.0f));
+						++AddedSamples;
+					};
+					AddS(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Idle"),   0.0f);
+					AddS(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Walk"),   220.0f);
+					AddS(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Trot"),   480.0f);
+					AddS(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Canter"), 740.0f);
+					AddS(TEXT("/Game/Ashbound/Mounts/Warhorse/AS_Horse_Gallop"), 1120.0f);
+					if (AddedSamples != 5)
+					{
+						UE_LOG(LogTemp, Error, TEXT("[UpgradeV5] BS_Warhorse_Locomotion incomplete: %d/5 samples"), AddedSamples);
+						bAllOk = false;
+					}
+					else
+					{
+						BS->ValidateSampleData();
+						BS->ResampleData();
+						BS->MarkPackageDirty();
+						FAssetRegistryModule::AssetCreated(BS);
+						bAllOk &= SavePkg(BS);
+						UE_LOG(LogTemp, Display, TEXT("[UpgradeV5] Built BS_Warhorse_Locomotion (5 gait samples, 0..1220)"));
+					}
+				}
+			}
+			else { bAllOk = false; }
+		}
+
+		// 5. Subtle damp dark-earth hoof scuff decal material (zero white confetti!)
+		{
+			const FString DecPkg = TEXT("/Game/Ashbound/Materials/M_HoofScuffDecal");
+			UPackage* Pkg = CreatePackage(*DecPkg);
+			if (FPackageName::DoesPackageExist(DecPkg)) { Pkg->FullyLoad(); }
+			UMaterial* Dec = FindObject<UMaterial>(Pkg, TEXT("M_HoofScuffDecal"));
+			if (!Dec) { Dec = NewObject<UMaterial>(Pkg, TEXT("M_HoofScuffDecal"), RF_Public | RF_Standalone); }
+			Dec->GetExpressionCollection().Empty();
+			Dec->MaterialDomain = MD_DeferredDecal;
+			Dec->BlendMode = BLEND_Translucent;
+
+			auto* UV = NewObject<UMaterialExpressionTextureCoordinate>(Dec);
+			auto* Mask = NewObject<UMaterialExpressionCustom>(Dec);
+			Mask->OutputType = CMOT_Float1;
+			Mask->Code = TEXT("float2 p = (UV - 0.5) * float2(1.15, 0.90); float d = length(p); float ring = exp(-pow((d - 0.24) / 0.14, 2.0)); return saturate(ring * (1.0 - smoothstep(0.28, 0.46, d)) * 0.55);");
+			Mask->Inputs.Empty();
+			FCustomInput InUV; InUV.InputName = TEXT("UV"); Mask->Inputs.Add(InUV);
+			Mask->Inputs[0].Input.Connect(0, UV);
+
+			auto* DirtCol = NewObject<UMaterialExpressionConstant3Vector>(Dec);
+			DirtCol->Constant = FLinearColor(0.05f, 0.036f, 0.024f, 1.0f);
+			auto* RoughC = NewObject<UMaterialExpressionConstant>(Dec);
+			RoughC->R = 0.88f;
+
+			Dec->GetExpressionCollection().AddExpression(UV);
+			Dec->GetExpressionCollection().AddExpression(Mask);
+			Dec->GetExpressionCollection().AddExpression(DirtCol);
+			Dec->GetExpressionCollection().AddExpression(RoughC);
+			Dec->GetEditorOnlyData()->BaseColor.Connect(0, DirtCol);
+			Dec->GetEditorOnlyData()->Roughness.Connect(0, RoughC);
+			Dec->GetEditorOnlyData()->Opacity.Connect(0, Mask);
+			Dec->PreEditChange(nullptr);
+			Dec->PostEditChange();
+			FAssetRegistryModule::AssetCreated(Dec);
+			bAllOk &= SavePkg(Dec);
+			UE_LOG(LogTemp, Display, TEXT("[UpgradeV5] Built M_HoofScuffDecal"));
+		}
+
+		return bAllOk ? 0 : 1;
+	}
 }
 
 UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
@@ -819,6 +1083,10 @@ UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
 int32 UAshboundImportNewAssetsCommandlet::Main(const FString& Params)
 {
 	using namespace AshboundImportNew;
+	if (Params.Contains(TEXT("UpgradeV5")))
+	{
+		return UpgradeV5Assets();
+	}
 	if (Params.Contains(TEXT("ImportAvonmere")))
 	{
 		return ImportAvonmereHouse();
