@@ -4,8 +4,13 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace1D.h"
 #include "Animation/Skeleton.h"
+#include "AnimGraphNode_BlendListByBool.h"
 #include "AnimGraphNode_ComponentToLocalSpace.h"
+#include "AnimGraphNode_LayeredBoneBlend.h"
 #include "AnimGraphNode_ModifyBone.h"
+#include "AnimGraphNode_SaveCachedPose.h"
+#include "AnimGraphNode_Slot.h"
+#include "AnimGraphNode_UseCachedPose.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
 #include "AutomatedAssetImportData.h"
@@ -38,10 +43,15 @@
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionLocalPosition.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionTime.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Sound/SoundWave.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -1070,6 +1080,349 @@ namespace AshboundImportNew
 
 		return bAllOk ? 0 : 1;
 	}
+
+	static bool UpgradeGrassWind()
+	{
+		const FString MatPath = TEXT("/Game/Materials/Custom/M_MS_CustomFoliage.M_MS_CustomFoliage");
+		UMaterial* Mat = LoadObject<UMaterial>(nullptr, *MatPath);
+		if (!Mat)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] Missing M_MS_CustomFoliage"));
+			return false;
+		}
+		UMaterialEditorOnlyData* Ed = Mat->GetEditorOnlyData();
+		if (!Ed) { return false; }
+
+		// Safety: refuse to overwrite unrelated WPO logic (only replace empty or our own ASHBOUND_WIND_V1 graph).
+		if (Ed->WorldPositionOffset.Expression && !Ed->WorldPositionOffset.Expression->Desc.Contains(TEXT("ASHBOUND_WIND_V1")))
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] M_MS_CustomFoliage WPO already connected to non-Ashbound node %s"), *Ed->WorldPositionOffset.Expression->GetName());
+			return false;
+		}
+
+		// Idempotency: remove previous ASHBOUND_WIND_V1 expressions cleanly before rebuilding.
+		TArray<UMaterialExpression*> ToRemove;
+		for (UMaterialExpression* Expr : Mat->GetExpressionCollection().Expressions)
+		{
+			if (Expr && Expr->Desc.Contains(TEXT("ASHBOUND_WIND_V1")))
+			{
+				ToRemove.Add(Expr);
+			}
+		}
+		Ed->WorldPositionOffset.Expression = nullptr;
+		for (UMaterialExpression* Expr : ToRemove)
+		{
+			Mat->GetExpressionCollection().RemoveExpression(Expr);
+		}
+
+		auto Tag = [](UMaterialExpression* E) { E->Desc = TEXT("ASHBOUND_WIND_V1"); return E; };
+		auto* WP = NewObject<UMaterialExpressionWorldPosition>(Mat);
+		Tag(WP);
+		auto* LP = NewObject<UMaterialExpressionLocalPosition>(Mat);
+		LP->IncludedOffsets = EPositionIncludedOffsets::ExcludeOffsets;
+		LP->LocalOrigin = ELocalPositionOrigin::Instance;
+		Tag(LP);
+		auto* TimeN = NewObject<UMaterialExpressionTime>(Mat);
+		Tag(TimeN);
+		auto* StrParam = NewObject<UMaterialExpressionScalarParameter>(Mat);
+		StrParam->ParameterName = TEXT("WindStrength");
+		StrParam->DefaultValue = 0.0f; // Keeps Burnt_Grass ground planes completely static!
+		Tag(StrParam);
+
+		auto* Wind = NewObject<UMaterialExpressionCustom>(Mat);
+		Wind->OutputType = CMOT_Float3;
+		Wind->Code = TEXT(
+			"float h = saturate(LP.z / 30.0); "
+			"float mask = h * h; "
+			"float t = T * 1.65; "
+			"float phase = dot(WP.xy, float2(0.0032, 0.0024)); "
+			"float gust = 0.55 + 0.45 * sin(T * 0.48 + dot(WP.xy, float2(0.00055, -0.00038))); "
+			"float swayX = sin(t + phase) * 3.8 + sin(t * 2.3 + phase * 1.9) * 1.2; "
+			"float swayY = cos(t * 0.85 + phase * 1.3) * 2.1; "
+			"return float3(swayX, swayY, -abs(swayX) * 0.14) * mask * gust * Strength;");
+		Wind->Inputs.Empty();
+		FCustomInput InWP;  InWP.InputName = TEXT("WP"); Wind->Inputs.Add(InWP);
+		FCustomInput InLP;  InLP.InputName = TEXT("LP"); Wind->Inputs.Add(InLP);
+		FCustomInput InT;   InT.InputName = TEXT("T");   Wind->Inputs.Add(InT);
+		FCustomInput InStr; InStr.InputName = TEXT("Strength"); Wind->Inputs.Add(InStr);
+		Wind->Inputs[0].Input.Connect(0, WP);
+		Wind->Inputs[1].Input.Connect(0, LP);
+		Wind->Inputs[2].Input.Connect(0, TimeN);
+		Wind->Inputs[3].Input.Connect(0, StrParam);
+		Tag(Wind);
+
+		Mat->GetExpressionCollection().AddExpression(WP);
+		Mat->GetExpressionCollection().AddExpression(LP);
+		Mat->GetExpressionCollection().AddExpression(TimeN);
+		Mat->GetExpressionCollection().AddExpression(StrParam);
+		Mat->GetExpressionCollection().AddExpression(Wind);
+		Ed->WorldPositionOffset.Connect(0, Wind);
+		Mat->PreEditChange(nullptr);
+		Mat->PostEditChange();
+		bool bOk = SavePkg(Mat);
+		UE_LOG(LogTemp, Display, TEXT("[UpgradeV6] Wired WindStrength WPO onto M_MS_CustomFoliage (default=0.0, saved=%d)"), bOk ? 1 : 0);
+
+		const TPair<const TCHAR*, float> GrassMIs[] = {
+			{ TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/MI_Dry_Grass_tbbqejqr.MI_Dry_Grass_tbbqejqr"), 1.0f },
+			{ TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/MI_Dry_Grass_tbbqejqr_Billboard.MI_Dry_Grass_tbbqejqr_Billboard"), 0.65f },
+		};
+		for (const auto& Entry : GrassMIs)
+		{
+			UMaterialInstanceConstant* MIC = LoadObject<UMaterialInstanceConstant>(nullptr, Entry.Key);
+			if (!MIC)
+			{
+				UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] Missing grass MI: %s"), Entry.Key);
+				bOk = false;
+				continue;
+			}
+			MIC->SetScalarParameterValueEditorOnly(FMaterialParameterInfo(TEXT("WindStrength")), Entry.Value);
+			MIC->PreEditChange(nullptr);
+			MIC->PostEditChange();
+			bOk &= SavePkg(MIC);
+			UE_LOG(LogTemp, Display, TEXT("[UpgradeV6] Enabled WindStrength=%.2f on %s"), Entry.Value, Entry.Key);
+		}
+		return bOk;
+	}
+
+	static bool WireUpperBodyMountedSlashInABP()
+	{
+		UAnimBlueprint* ABP = LoadObject<UAnimBlueprint>(nullptr, TEXT("/Game/Ashbound/Animations/Greystone/ABP_Greystone"));
+		if (!ABP)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] Missing ABP_Greystone"));
+			return false;
+		}
+		UEdGraph* AnimGraph = nullptr;
+		for (UEdGraph* G : ABP->FunctionGraphs)
+		{
+			if (G && G->GetFName() == TEXT("AnimGraph")) { AnimGraph = G; break; }
+		}
+		if (!AnimGraph)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] Missing AnimGraph in ABP_Greystone"));
+			return false;
+		}
+		const UEdGraphSchema* Schema = AnimGraph->GetSchema();
+		if (!Schema) { return false; }
+
+		// Idempotency: restore original LocoOut -> Slot -> Downstream links if re-running!
+		TArray<UEdGraphNode*> OldNodes;
+		for (UEdGraphNode* N : AnimGraph->Nodes)
+		{
+			if (N && N->NodeComment.Contains(TEXT("ASHBOUND_MOUNTED_SLASH_V1")))
+			{
+				OldNodes.Add(N);
+			}
+		}
+		if (OldNodes.Num() > 0)
+		{
+			UEdGraphPin* OldLocoOut = nullptr;
+			UEdGraphPin* OldDownstreamIn = nullptr;
+			UAnimGraphNode_Slot* ExistingSlot = nullptr;
+			for (UEdGraphNode* N : OldNodes)
+			{
+				if (UAnimGraphNode_SaveCachedPose* SCP = Cast<UAnimGraphNode_SaveCachedPose>(N))
+				{
+					if (SCP->CacheName == TEXT("AshboundLocoBase"))
+					{
+						for (UEdGraphPin* P : SCP->Pins)
+						{
+							if (P && P->Direction == EGPD_Input && P->LinkedTo.Num() > 0)
+							{
+								OldLocoOut = P->LinkedTo[0];
+							}
+						}
+					}
+				}
+				else if (UAnimGraphNode_BlendListByBool* BB = Cast<UAnimGraphNode_BlendListByBool>(N))
+				{
+					for (UEdGraphPin* P : BB->Pins)
+					{
+						if (P && P->Direction == EGPD_Output && P->LinkedTo.Num() > 0)
+						{
+							OldDownstreamIn = P->LinkedTo[0];
+						}
+					}
+				}
+			}
+			for (UEdGraphNode* N : AnimGraph->Nodes)
+			{
+				if (UAnimGraphNode_Slot* S = Cast<UAnimGraphNode_Slot>(N); S && S->Node.SlotName == TEXT("DefaultSlot"))
+				{
+					ExistingSlot = S;
+					break;
+				}
+			}
+			for (UEdGraphNode* N : OldNodes)
+			{
+				N->BreakAllNodeLinks();
+				AnimGraph->RemoveNode(N);
+			}
+			if (ExistingSlot && OldLocoOut && OldDownstreamIn)
+			{
+				for (UEdGraphPin* P : ExistingSlot->Pins)
+				{
+					if (P && P->Direction == EGPD_Input) { P->BreakAllPinLinks(); Schema->TryCreateConnection(OldLocoOut, P); }
+					if (P && P->Direction == EGPD_Output) { P->BreakAllPinLinks(); Schema->TryCreateConnection(P, OldDownstreamIn); }
+				}
+			}
+			UE_LOG(LogTemp, Display, TEXT("[UpgradeV6] Removed %d previous ASHBOUND_MOUNTED_SLASH_V1 nodes"), OldNodes.Num());
+		}
+
+		UAnimGraphNode_Slot* DefaultSlot = nullptr;
+		for (UEdGraphNode* N : AnimGraph->Nodes)
+		{
+			if (UAnimGraphNode_Slot* S = Cast<UAnimGraphNode_Slot>(N))
+			{
+				UE_LOG(LogTemp, Display, TEXT("[UpgradeV6] Found Slot node: %s (SlotName=%s)"), *S->GetName(), *S->Node.SlotName.ToString());
+				if (S->Node.SlotName == TEXT("DefaultSlot")) { DefaultSlot = S; }
+			}
+		}
+		if (!DefaultSlot)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] Missing DefaultSlot node in ABP_Greystone"));
+			return false;
+		}
+		UEdGraphPin* SlotIn = nullptr;
+		UEdGraphPin* SlotOut = nullptr;
+		for (UEdGraphPin* P : DefaultSlot->Pins)
+		{
+			if (!P) { continue; }
+			if (P->Direction == EGPD_Input && P->PinName == TEXT("Source")) { SlotIn = P; }
+			else if (P->Direction == EGPD_Output && P->PinName == TEXT("Pose")) { SlotOut = P; }
+		}
+		if (!SlotIn || !SlotOut || SlotIn->LinkedTo.Num() != 1 || SlotOut->LinkedTo.Num() != 1)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] Unexpected DefaultSlot links (In=%d Out=%d)"),
+				SlotIn ? SlotIn->LinkedTo.Num() : -1, SlotOut ? SlotOut->LinkedTo.Num() : -1);
+			return false;
+		}
+
+		UEdGraphPin* LocoOut = SlotIn->LinkedTo[0];
+		UEdGraphPin* DownstreamIn = SlotOut->LinkedTo[0];
+		SlotIn->BreakAllPinLinks();
+		SlotOut->BreakAllPinLinks();
+
+		// Validate pins before breaking links, and collect created nodes for clean rollback on error.
+		TArray<UEdGraphNode*> CreatedNodes;
+		const int32 BaseX = DefaultSlot->NodePosX;
+		const int32 BaseY = DefaultSlot->NodePosY;
+		auto MakeSave = [&](const TCHAR* Name, int32 X, int32 Y) -> UAnimGraphNode_SaveCachedPose*
+		{
+			FGraphNodeCreator<UAnimGraphNode_SaveCachedPose> C(*AnimGraph);
+			auto* N = C.CreateNode();
+			N->NodePosX = X; N->NodePosY = Y;
+			N->NodeComment = TEXT("ASHBOUND_MOUNTED_SLASH_V1");
+			N->CacheName = Name;
+			C.Finalize();
+			CreatedNodes.Add(N);
+			return N;
+		};
+		auto MakeUse = [&](UAnimGraphNode_SaveCachedPose* Src, int32 X, int32 Y) -> UAnimGraphNode_UseCachedPose*
+		{
+			FGraphNodeCreator<UAnimGraphNode_UseCachedPose> C(*AnimGraph);
+			auto* N = C.CreateNode();
+			N->NodePosX = X; N->NodePosY = Y;
+			N->NodeComment = TEXT("ASHBOUND_MOUNTED_SLASH_V1");
+			N->SaveCachedPoseNode = Src;
+			N->Node.CachePoseName = FName(*Src->CacheName);
+			C.Finalize();
+			CreatedNodes.Add(N);
+			return N;
+		};
+		auto FirstPin = [](UEdGraphNode* Node, EEdGraphPinDirection Dir) -> UEdGraphPin*
+		{
+			for (UEdGraphPin* P : Node->Pins) { if (P && P->Direction == Dir) { return P; } }
+			return nullptr;
+		};
+		auto FindPinNamed = [](UEdGraphNode* Node, const TCHAR* Name) -> UEdGraphPin*
+		{
+			for (UEdGraphPin* P : Node->Pins) { if (P && P->PinName == Name) { return P; } }
+			return nullptr;
+		};
+
+		// Evaluate DefaultSlot exactly once via SaveCachedPose so notifies never double-fire!
+		auto* SaveLoco = MakeSave(TEXT("AshboundLocoBase"), BaseX - 360, BaseY - 140);
+		auto* UseLocoForSlot = MakeUse(SaveLoco, BaseX - 180, BaseY);
+		auto* SaveSlot = MakeSave(TEXT("AshboundSlotPose"), BaseX + 220, BaseY);
+		auto* UseLocoBase = MakeUse(SaveLoco, BaseX + 220, BaseY + 180);
+		auto* UseSlotUpper = MakeUse(SaveSlot, BaseX + 220, BaseY + 260);
+		auto* UseSlotGround = MakeUse(SaveSlot, BaseX + 520, BaseY + 80);
+
+		FGraphNodeCreator<UAnimGraphNode_LayeredBoneBlend> LC(*AnimGraph);
+		auto* Layered = LC.CreateNode();
+		Layered->NodePosX = BaseX + 500; Layered->NodePosY = BaseY + 220;
+		Layered->NodeComment = TEXT("ASHBOUND_MOUNTED_SLASH_V1");
+		Layered->Node.LayerSetup.Reset();
+		FInputBlendPose UpperLayer;
+		FBranchFilter SpineFilter;
+		SpineFilter.BoneName = TEXT("spine_01");
+		SpineFilter.BlendDepth = 0;
+		UpperLayer.BranchFilters.Add(SpineFilter);
+		Layered->Node.LayerSetup.Add(UpperLayer);
+		Layered->Node.BlendWeights.Reset();
+		Layered->Node.BlendWeights.Add(1.0f);
+		Layered->Node.bMeshSpaceRotationBlend = true;
+		LC.Finalize();
+		CreatedNodes.Add(Layered);
+
+		FGraphNodeCreator<UAnimGraphNode_BlendListByBool> BC(*AnimGraph);
+		auto* BlendBool = BC.CreateNode();
+		BlendBool->NodePosX = BaseX + 820; BlendBool->NodePosY = BaseY + 120;
+		BlendBool->NodeComment = TEXT("ASHBOUND_MOUNTED_SLASH_V1");
+		BC.Finalize();
+		CreatedNodes.Add(BlendBool);
+
+		FGraphNodeCreator<UK2Node_VariableGet> VC(*AnimGraph);
+		auto* GetMounted = VC.CreateNode();
+		GetMounted->NodePosX = BaseX + 640; GetMounted->NodePosY = BaseY + 420;
+		GetMounted->NodeComment = TEXT("ASHBOUND_MOUNTED_SLASH_V1");
+		GetMounted->VariableReference.SetSelfMember(TEXT("bIsMounted"));
+		VC.Finalize();
+		CreatedNodes.Add(GetMounted);
+
+		bool bOk = true;
+		bOk &= Schema->TryCreateConnection(LocoOut, FirstPin(SaveLoco, EGPD_Input));
+		bOk &= Schema->TryCreateConnection(FirstPin(UseLocoForSlot, EGPD_Output), SlotIn);
+		bOk &= Schema->TryCreateConnection(SlotOut, FirstPin(SaveSlot, EGPD_Input));
+		bOk &= Schema->TryCreateConnection(FirstPin(UseLocoBase, EGPD_Output), FindPinNamed(Layered, TEXT("BasePose")));
+		bOk &= Schema->TryCreateConnection(FirstPin(UseSlotUpper, EGPD_Output), FindPinNamed(Layered, TEXT("BlendPoses_0")));
+		bOk &= Schema->TryCreateConnection(FirstPin(Layered, EGPD_Output), FindPinNamed(BlendBool, TEXT("BlendPose_0"))); // True = mounted upper-body!
+		bOk &= Schema->TryCreateConnection(FirstPin(UseSlotGround, EGPD_Output), FindPinNamed(BlendBool, TEXT("BlendPose_1"))); // False = full-body grounded!
+		bOk &= Schema->TryCreateConnection(FirstPin(GetMounted, EGPD_Output), FindPinNamed(BlendBool, TEXT("bActiveValue")));
+		bOk &= Schema->TryCreateConnection(FirstPin(BlendBool, EGPD_Output), DownstreamIn);
+
+		if (!bOk)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[UpgradeV6] One or more AnimGraph connections failed in ABP_Greystone — rolling back!"));
+			for (UEdGraphPin* P : Layered->Pins) { UE_LOG(LogTemp, Error, TEXT("  Layered pin: %s (%d)"), *P->PinName.ToString(), (int32)P->Direction); }
+			for (UEdGraphPin* P : BlendBool->Pins) { UE_LOG(LogTemp, Error, TEXT("  BlendBool pin: %s (%d)"), *P->PinName.ToString(), (int32)P->Direction); }
+			for (UEdGraphNode* Node : CreatedNodes)
+			{
+				if (Node) { Node->BreakAllNodeLinks(); AnimGraph->RemoveNode(Node); }
+			}
+			SlotIn->BreakAllPinLinks();
+			SlotOut->BreakAllPinLinks();
+			Schema->TryCreateConnection(LocoOut, SlotIn);
+			Schema->TryCreateConnection(SlotOut, DownstreamIn);
+			return false;
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(ABP);
+		FKismetEditorUtilities::CompileBlueprint(ABP);
+		const bool bSaved = (ABP->Status != BS_Error) && SavePkg(ABP);
+		UE_LOG(LogTemp, Display, TEXT("[UpgradeV6] Wired upper-body mounted slash (LayeredBoneBlend @ spine_01) in ABP_Greystone! Status=%d Saved=%d"),
+			(int32)ABP->Status, bSaved ? 1 : 0);
+		return bSaved;
+	}
+
+	static int32 UpgradeV6Assets()
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UpgradeV6] === Starting Grass Wind Sway + Upper-Body Mounted Slash ==="));
+		const bool bWindOk = UpgradeGrassWind();
+		const bool bABPOk = WireUpperBodyMountedSlashInABP();
+		return (bWindOk && bABPOk) ? 0 : 1;
+	}
 }
 
 UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
@@ -1083,6 +1436,10 @@ UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
 int32 UAshboundImportNewAssetsCommandlet::Main(const FString& Params)
 {
 	using namespace AshboundImportNew;
+	if (Params.Contains(TEXT("UpgradeV6")))
+	{
+		return UpgradeV6Assets();
+	}
 	if (Params.Contains(TEXT("UpgradeV5")))
 	{
 		return UpgradeV5Assets();

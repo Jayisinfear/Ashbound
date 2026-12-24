@@ -2,6 +2,7 @@
 #include "AshboundPlayerController.h"
 #include "World/AshboundExploration.h"
 #include "World/SculptorsIdol.h"
+#include "Engine/Font.h"
 #include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "Styling/CoreStyle.h"
@@ -43,6 +44,22 @@ namespace AshboundMapStyle
 
 	static FSlateFontInfo Font(int32 Size, bool bBold = false)
 	{
+		static TWeakObjectPtr<UFont> CachedReg;
+		static TWeakObjectPtr<UFont> CachedBold;
+		TWeakObjectPtr<UFont>& Slot = bBold ? CachedBold : CachedReg;
+		if (!Slot.IsValid())
+		{
+			const TCHAR* Path = bBold
+				? TEXT("/Game/Ashbound/UI/Fonts/F_AshboundSerifBold.F_AshboundSerifBold")
+				: TEXT("/Game/Ashbound/UI/Fonts/F_AshboundSerif.F_AshboundSerif");
+			Slot = LoadObject<UFont>(nullptr, Path);
+		}
+		if (Slot.IsValid())
+		{
+			FSlateFontInfo Info(Slot.Get(), Size);
+			Info.LetterSpacing = bBold ? 38 : 16;
+			return Info;
+		}
 		return FCoreStyle::GetDefaultFontStyle(bBold ? "Bold" : "Regular", Size);
 	}
 
@@ -647,10 +664,10 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 		else if (bGrace || bHub)
 		{
 			RowLabel = bDiscovered
-				? (TEXT("\u25C6 ") + RowLabel)
-				: (TEXT("\u25C7 ") + RowLabel + TEXT("  (Locked)"));
+				? (TEXT("\u2022 ") + RowLabel)
+				: (TEXT("\u00B7 ") + RowLabel + TEXT("  (Locked)"));
 		}
-		else if (bBoss) { RowLabel = TEXT("\u2694 ") + RowLabel; }
+		else if (bBoss) { RowLabel = TEXT("\u2020 ") + RowLabel; }
 
 		Locations->AddSlot().Padding(0, 2)
 		[

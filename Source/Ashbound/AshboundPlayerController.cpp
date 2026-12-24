@@ -1141,9 +1141,44 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 		}
 		if (Elapsed > 1.1) { Advance(); }
 	}
+	else if (NewAuditStage == 15) // Verify mounted slash keeps legs locked in stirrups (upper-body only!)
+	{
+		if (NewAuditActionStage != 15 && NewAuditActionStage != 155)
+		{
+			if (PCChar)
+			{
+				if (PCChar->GetPostureComponent()) { PCChar->GetPostureComponent()->RestoreAll(); }
+				if (UCombatStateComponent* CS = PCChar->GetCombatStateComponent()) { CS->NotifyResurrected(); }
+				const FVector G = TraceGround(-12000.0, -11000.0);
+				PCChar->SetActorLocationAndRotation(G + FVector(0, 0, 98.0f), FRotator(0.0f, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+				if (!PCChar->GetActiveMount()) { PCChar->ToggleHorseMount(); }
+				SetAuditCam(G + FVector(120.0f, 340.0f, 175.0f), G + FVector(0.0f, 0.0f, 145.0f), 62.0f);
+			}
+			NewAuditActionStage = 15;
+		}
+		if (Elapsed > 0.45 && NewAuditActionStage == 15)
+		{
+			if (PCChar && PCChar->GetActiveMount())
+			{
+				PCChar->GetActiveMount()->TriggerMountedSlash(true);
+				NewAuditActionStage = 155;
+			}
+			else
+			{
+				UE_LOG(LogAshbound, Error, TEXT("[NewAudit] MountedSlash failed: player is not mounted"));
+				NewAuditActionStage = 156;
+			}
+		}
+		if (Elapsed > 0.72 && NewAuditActionStage == 155)
+		{
+			TakeShot(TEXT("37_mounted_slash_upperbody.png"));
+			NewAuditActionStage = 156;
+		}
+		if (Elapsed > 1.2) { Advance(); }
+	}
 	else
 	{
-		UE_LOG(LogAshbound, Display, TEXT("[NewAudit] COMPLETE — 11 live screenshots saved to %s"), *OutDir);
+		UE_LOG(LogAshbound, Display, TEXT("[NewAudit] COMPLETE — 12 live screenshots saved to %s"), *OutDir);
 		bNewFeatureAudit = false;
 		FPlatformMisc::RequestExit(false);
 	}
