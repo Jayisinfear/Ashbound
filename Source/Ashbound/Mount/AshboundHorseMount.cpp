@@ -227,11 +227,12 @@ bool AAshboundHorseMount::DismountRider(bool bDismissHorse, bool bForce)
 			{
 				const FVector Base = GetActorLocation() + Off;
 				FHitResult Hit;
-				FVector Candidate = Base + FVector(0.0f, 0.0f, 96.0f);
-				if (GetWorld()->LineTraceSingleByChannel(Hit, Base + FVector(0, 0, 260), Base - FVector(0, 0, 520), ECC_WorldStatic, QP) && Hit.ImpactNormal.Z > 0.55f)
+				const bool bHitGround = GetWorld()->LineTraceSingleByChannel(Hit, Base + FVector(0, 0, 260), Base - FVector(0, 0, 520), ECC_WorldStatic, QP) && Hit.ImpactNormal.Z > 0.55f;
+				if (!bHitGround)
 				{
-					Candidate = Hit.ImpactPoint + FVector(0.0f, 0.0f, 100.0f);
+					continue;
 				}
+				FVector Candidate = Hit.ImpactPoint + FVector(0.0f, 0.0f, 100.0f);
 				if (GetWorld()->FindTeleportSpot(R, Candidate, FRotator(0.0f, GetActorRotation().Yaw, 0.0f)))
 				{
 					SafeLoc = Candidate;
@@ -702,7 +703,12 @@ void AAshboundHorseMount::Tick(float DeltaSeconds)
 
 	UpdateSlopeAndBank(DeltaSeconds);
 	UpdateGaitAndHoofsteps(DeltaSeconds);
-	CheckGallopTrample();
+	TrampleTimer -= DeltaSeconds;
+	if (TrampleTimer <= 0.0f)
+	{
+		TrampleTimer = 0.12f;
+		CheckGallopTrample();
+	}
 
 	// Keep rider firmly facing along horse heading!
 	if (AAshboundCharacter* R = Rider.Get())

@@ -147,6 +147,8 @@ void UAshboundHUDWidget::ResetTransientPointers()
 	MiniBarRoots.Empty();
 	MiniBarHP.Empty();
 	MiniBarPosture.Empty();
+	MiniBarLoSAccumulator = 0.0f;
+	MiniBarLoSCache.Empty();
 	QuickSlotsRoot = nullptr;
 	ActiveWeaponIconImg = nullptr;
 	ActiveWeaponNameText = nullptr;
@@ -377,7 +379,34 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 		TSlot->SetZOrder(2);
 	}
 
-	// 3. BOTTOM-LEFT: GENEROUS 84x84 ELDEN RING QUICK-SLOTS (ZERO OVERLAP!)
+	// 3. BOTTOM-LEFT: GENEROUS 92x92 ELDEN RING QUICK-SLOTS (ZERO OVERLAP!)
+	UTexture2D* SharedSlotGradTex = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/UI/T_SlotGradient.T_SlotGradient"));
+	auto AddCornerTicks = [&](UOverlay* Stack, const TCHAR* Prefix)
+	{
+		const FLinearColor TickCol(0.92f, 0.77f, 0.45f, 0.85f);
+		auto MakeTick = [&](const TCHAR* Suffix, float W, float H, EHorizontalAlignment HA, EVerticalAlignment VA)
+		{
+			USizeBox* TSz = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), *FString::Printf(TEXT("%s_%sSz"), Prefix, Suffix));
+			TSz->SetWidthOverride(W);
+			TSz->SetHeightOverride(H);
+			UBorder* TB = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_%s"), Prefix, Suffix));
+			TB->SetBrushColor(TickCol);
+			TSz->SetContent(TB);
+			if (UOverlaySlot* OS = Stack->AddChildToOverlay(TSz))
+			{
+				OS->SetHorizontalAlignment(HA);
+				OS->SetVerticalAlignment(VA);
+			}
+		};
+		MakeTick(TEXT("TLH"), 7.0f, 1.5f, HAlign_Left,  VAlign_Top);
+		MakeTick(TEXT("TLV"), 1.5f, 7.0f, HAlign_Left,  VAlign_Top);
+		MakeTick(TEXT("TRH"), 7.0f, 1.5f, HAlign_Right, VAlign_Top);
+		MakeTick(TEXT("TRV"), 1.5f, 7.0f, HAlign_Right, VAlign_Top);
+		MakeTick(TEXT("BLH"), 7.0f, 1.5f, HAlign_Left,  VAlign_Bottom);
+		MakeTick(TEXT("BLV"), 1.5f, 7.0f, HAlign_Left,  VAlign_Bottom);
+		MakeTick(TEXT("BRH"), 7.0f, 1.5f, HAlign_Right, VAlign_Bottom);
+		MakeTick(TEXT("BRV"), 1.5f, 7.0f, HAlign_Right, VAlign_Bottom);
+	};
 	auto MakeSlotCard = [&](const TCHAR* Name, float Size, UWidget* Inner, const FLinearColor& BgCol, const FLinearColor& AccentCol) -> UBorder*
 	{
 		UBorder* Outer = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_Frame"), Name));
@@ -387,11 +416,10 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 		Bevel->SetBrushColor(AshboundHUDStyle::BronzeBevel);
 		Bevel->SetPadding(FMargin(2.0f));
 		UBorder* Card = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_Bg"), Name));
-		UTexture2D* SlotGradTex = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/UI/T_SlotGradient.T_SlotGradient"));
-		if (SlotGradTex)
+		if (SharedSlotGradTex)
 		{
 			FSlateBrush GB;
-			GB.SetResourceObject(SlotGradTex);
+			GB.SetResourceObject(SharedSlotGradTex);
 			GB.DrawAs = ESlateBrushDrawType::Image;
 			GB.TintColor = FSlateColor(FLinearColor(BgCol.R * 3.8f + 0.14f, BgCol.G * 3.8f + 0.14f, BgCol.B * 3.8f + 0.14f, BgCol.A));
 			Card->SetBrush(GB);
@@ -409,6 +437,7 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 				IS->SetVerticalAlignment(VAlign_Center);
 			}
 		}
+		AddCornerTicks(CardStack, Name);
 		UBorder* Stripe = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_Stripe"), Name));
 		Stripe->SetBrushColor(AccentCol);
 		USizeBox* StripeSz = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), *FString::Printf(TEXT("%s_StripeSz"), Name));
@@ -525,7 +554,10 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	AshBg->SetContent(AshCounterText);
 	AshBev->SetContent(AshBg);
 	AshFrame->SetContent(AshBev);
-	RightStack->AddChildToVerticalBox(AshFrame);
+	if (UVerticalBoxSlot* AshSlot = RightStack->AddChildToVerticalBox(AshFrame))
+	{
+		AshSlot->SetHorizontalAlignment(HAlign_Right);
+	}
 
 	UBorder* HintBg = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_HintBg"));
 	HintBg->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
@@ -559,6 +591,8 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	MiniBarRoots.Empty();
 	MiniBarHP.Empty();
 	MiniBarPosture.Empty();
+	MiniBarLoSAccumulator = 0.0f;
+	MiniBarLoSCache.Empty();
 	for (int32 i = 0; i < 4; ++i)
 	{
 		UVerticalBox* MiniV = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), *FString::Printf(TEXT("ER_MiniRoot_%d"), i));
@@ -637,9 +671,9 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	WorldNoticeHeading->SetJustification(ETextJustify::Center);
 	WorldNoticeBody = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ER_WorldNoticeBody"));
 	WorldNoticeBody->SetFont(AshboundHUDStyle::MakeFont(11, false));
-	WorldNoticeBody->SetColorAndOpacity(FSlateColor(AshboundHUDStyle::GoldEdge));
+	WorldNoticeBody->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.80f, 0.48f, 1.0f)));
 	WorldNoticeBody->SetShadowOffset(FVector2D(0.0f, 1.5f));
-	WorldNoticeBody->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.90f));
+	WorldNoticeBody->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.96f));
 	WorldNoticeBody->SetJustification(ETextJustify::Center);
 	auto MakeRule = [&](const TCHAR* RName) -> UWidget*
 	{
@@ -1443,7 +1477,17 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 	const auto IsInSafeViewport = [&](const FVector2D& Pos) { return VPW > 0 && VPH > 0 && Pos.X >= VPW * 0.14f && Pos.X <= VPW * 0.86f && Pos.Y >= VPH * 0.12f && Pos.Y <= VPH * 0.85f; };
 	const float DPIScale = FMath::Max(0.25f, UWidgetLayoutLibrary::GetViewportScale(this));
 
-	// Render mini HP/stance bars above up to 4 damaged non-locked living enemies!
+	// Render mini HP/stance bars above up to 4 damaged non-locked living enemies (LoS traces throttled to 10 Hz).
+	MiniBarLoSAccumulator += InDeltaTime;
+	const bool bRefreshMiniBarLoS = MiniBarLoSAccumulator >= 0.10f;
+	if (bRefreshMiniBarLoS)
+	{
+		MiniBarLoSAccumulator = 0.0f;
+		for (auto It = MiniBarLoSCache.CreateIterator(); It; ++It)
+		{
+			if (!It.Key().IsValid()) { It.RemoveCurrent(); }
+		}
+	}
 	int32 MiniIdx = 0;
 	if (PC && bPlayerAliveHUD && MiniBarRoots.Num() > 0)
 	{
@@ -1461,12 +1505,21 @@ void UAshboundHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 				if (HPFrac >= 0.995f && EP->GetPosture() < 1.0f) continue;
 				const FVector HeadWorld = E->GetActorLocation() + FVector(0.0f, 0.0f, 128.0f);
 				bool bOccluded = false;
-				if (GetWorld() && PC->PlayerCameraManager)
+				bool* CachedOcc = MiniBarLoSCache.Find(E);
+				if (bRefreshMiniBarLoS || !CachedOcc)
 				{
-					FHitResult VisHit;
-					FCollisionQueryParams VisParams(SCENE_QUERY_STAT(AshboundMiniBarLoS), false, CachedPlayer.Get());
-					VisParams.AddIgnoredActor(E);
-					bOccluded = GetWorld()->LineTraceSingleByChannel(VisHit, PC->PlayerCameraManager->GetCameraLocation(), HeadWorld, ECC_Visibility, VisParams);
+					if (GetWorld() && PC->PlayerCameraManager)
+					{
+						FHitResult VisHit;
+						FCollisionQueryParams VisParams(SCENE_QUERY_STAT(AshboundMiniBarLoS), false, CachedPlayer.Get());
+						VisParams.AddIgnoredActor(E);
+						bOccluded = GetWorld()->LineTraceSingleByChannel(VisHit, PC->PlayerCameraManager->GetCameraLocation(), HeadWorld, ECC_Visibility, VisParams);
+					}
+					MiniBarLoSCache.Add(E, bOccluded);
+				}
+				else
+				{
+					bOccluded = *CachedOcc;
 				}
 				FVector2D SPos = FVector2D::ZeroVector;
 				if (!bOccluded && PC->ProjectWorldLocationToScreen(HeadWorld, SPos, true) && IsInViewport(SPos))

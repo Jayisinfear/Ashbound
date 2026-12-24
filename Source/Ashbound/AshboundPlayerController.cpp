@@ -903,7 +903,8 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 	AAshboundCharacter* PCChar = Cast<AAshboundCharacter>(GetPawn());
 	if (NewAuditStage == 0)
 	{
-		if (Elapsed > 2.2)
+		// Wait long enough for initial shader/texture/MDF streaming so frame 1 captures finished warhorse & UI icons.
+		if (Elapsed > 6.5)
 		{
 			CloseMenu();
 			if (PCChar) { PCChar->ToggleHorseMount(); }
@@ -1017,7 +1018,7 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 					PCChar->SetActorLocation(SL + Spider->GetActorForwardVector() * 1150.0f, false, nullptr, ETeleportType::TeleportPhysics);
 					Spider->ReceiveCreatureDamage(PCChar, 1.0f, 0.0f, SL);
 				}
-				SetAuditCam(SL + Spider->GetActorForwardVector() * 1050.0f + Spider->GetActorRightVector() * 520.0f + FVector(0, 0, 290.0f), SL + FVector(0, 0, 85.0f), 64.0f);
+				SetAuditCam(SL + Spider->GetActorForwardVector() * 1240.0f + Spider->GetActorRightVector() * 580.0f + FVector(0, 0, 320.0f), SL + FVector(0, 0, 85.0f), 66.0f);
 			}
 			NewAuditActionStage = 7;
 		}
@@ -1035,7 +1036,7 @@ void AAshboundPlayerController::TickNewFeatureAudit(float DeltaSeconds)
 				PCChar->SetActorLocation(SafeP + FVector(0, 0, 120.0f), false, nullptr, ETeleportType::TeleportPhysics);
 			}
 			const FVector G = TraceGround(23500.0, 12500.0);
-			SetAuditCam(G + FVector(-2050.0f, -950.0f, 440.0f), G + FVector(300.0f, 150.0f, 200.0f), 66.0f);
+			SetAuditCam(G + FVector(-1480.0f, -260.0f, 210.0f), G + FVector(120.0f, 140.0f, 105.0f), 68.0f);
 			NewAuditActionStage = 8;
 		}
 		if (Elapsed > 1.2) { TakeShot(TEXT("30_wolfhold_barracks_wolves.png")); }

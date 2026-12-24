@@ -57,9 +57,12 @@ AAshboundInteractiveBell::AAshboundInteractiveBell()
 	BellGlow = CreateDefaultSubobject<UPointLightComponent>(TEXT("BellGlow"));
 	BellGlow->SetupAttachment(InteractSphere);
 	BellGlow->SetRelativeLocation(FVector(0.0f, 0.0f, 140.0f));
-	BellGlow->SetLightColor(FLinearColor(0.95f, 0.78f, 0.36f));
-	BellGlow->SetIntensity(800.0f);
-	BellGlow->SetAttenuationRadius(750.0f);
+	BellGlow->SetLightColor(FLinearColor(0.98f, 0.72f, 0.30f));
+	BellGlow->SetIntensityUnits(ELightUnits::Candelas);
+	BellGlow->SetIntensity(1.8f);
+	BellGlow->SetAttenuationRadius(680.0f);
+	BellGlow->SetSoftSourceRadius(55.0f);
+	BellGlow->SetSpecularScale(0.0f);
 	BellGlow->SetCastShadows(false);
 
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Embers(TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
@@ -80,7 +83,7 @@ void AAshboundInteractiveBell::BeginPlay()
 				bHasBeenRung = !BellId.IsNone() && PC->HasRungBell(BellId);
 				if (BellGlow)
 				{
-					BellGlow->SetIntensity(bHasBeenRung ? 2200.0f : 800.0f);
+					BellGlow->SetIntensity(bHasBeenRung ? 3.2f : 1.8f);
 				}
 			}
 			bPersistenceStateReady = true;
@@ -100,7 +103,7 @@ void AAshboundInteractiveBell::Tick(float DeltaSeconds)
 		BellMesh->SetRelativeRotation(BaseBellRot + FRotator(Sway, 0.0f, Sway * 0.25f));
 		if (BellGlow)
 		{
-			BellGlow->SetIntensity(FMath::Lerp(bHasBeenRung ? 2200.0f : 800.0f, 6500.0f, Alpha));
+			BellGlow->SetIntensity(FMath::Lerp(bHasBeenRung ? 3.2f : 1.8f, 7.5f, Alpha));
 		}
 	}
 }
@@ -185,9 +188,12 @@ AAshboundSignalBrazier::AAshboundSignalBrazier()
 	FlameLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("FlameLight"));
 	FlameLight->SetupAttachment(InteractSphere);
 	FlameLight->SetRelativeLocation(FVector(0.0f, 0.0f, 155.0f));
-	FlameLight->SetLightColor(FLinearColor(1.0f, 0.44f, 0.12f));
+	FlameLight->SetLightColor(FLinearColor(1.0f, 0.42f, 0.10f));
+	FlameLight->SetIntensityUnits(ELightUnits::Candelas);
 	FlameLight->SetIntensity(0.0f);
-	FlameLight->SetAttenuationRadius(1550.0f);
+	FlameLight->SetAttenuationRadius(1100.0f);
+	FlameLight->SetSoftSourceRadius(55.0f);
+	FlameLight->SetSpecularScale(0.0f);
 	FlameLight->SetCastShadows(false);
 }
 
@@ -223,7 +229,7 @@ void AAshboundSignalBrazier::ApplyLitVisuals(bool bLit)
 	}
 	if (FlameLight)
 	{
-		FlameLight->SetIntensity(bLit ? 2600.0f : 0.0f);
+		FlameLight->SetIntensity(bLit ? 3.4f : 0.0f);
 	}
 }
 
@@ -234,7 +240,7 @@ void AAshboundSignalBrazier::Tick(float DeltaSeconds)
 	{
 		FlickerClock += DeltaSeconds;
 		const float F = 0.90f + 0.10f * FMath::Sin(FlickerClock * 6.5f) + 0.05f * FMath::Cos(FlickerClock * 11.3f);
-		FlameLight->SetIntensity(2600.0f * F);
+		FlameLight->SetIntensity(3.4f * F);
 	}
 }
 
@@ -361,16 +367,21 @@ AAshboundSpiritSpring::AAshboundSpiritSpring()
 	WindVFX->SetupAttachment(TriggerSphere);
 	WindVFX->SetRelativeLocation(FVector(0.0f, 0.0f, 20.0f));
 	WindVFX->SetRelativeScale3D(FVector(2.8f, 2.8f, 7.5f));
-	WindVFX->bAutoActivate = true;
-	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Amb(TEXT("/Game/Ashbound/VFX/NS_AmbientAsh.NS_AmbientAsh"));
-	if (Amb.Succeeded()) { WindVFX->SetAsset(Amb.Object); }
+	if (WindVFX)
+	{
+		WindVFX->bAutoActivate = false;
+		WindVFX->SetAsset(nullptr);
+	}
 
 	SpringLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("SpringLight"));
 	SpringLight->SetupAttachment(TriggerSphere);
 	SpringLight->SetRelativeLocation(FVector(0.0f, 0.0f, 140.0f));
-	SpringLight->SetLightColor(FLinearColor(0.24f, 0.94f, 0.78f));
-	SpringLight->SetIntensity(2200.0f);
-	SpringLight->SetAttenuationRadius(880.0f);
+	SpringLight->SetLightColor(FLinearColor(0.24f, 0.92f, 0.78f));
+	SpringLight->SetIntensityUnits(ELightUnits::Candelas);
+	SpringLight->SetIntensity(2.6f);
+	SpringLight->SetAttenuationRadius(720.0f);
+	SpringLight->SetSoftSourceRadius(55.0f);
+	SpringLight->SetSpecularScale(0.0f);
 	SpringLight->SetCastShadows(false);
 
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> Burst(TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers"));
@@ -420,7 +431,7 @@ void AAshboundSpiritSpring::Tick(float DeltaSeconds)
 	PulseClock += DeltaSeconds;
 	if (SpringLight)
 	{
-		SpringLight->SetIntensity(1850.0f + 650.0f * FMath::Sin(PulseClock * 3.4f));
+		SpringLight->SetIntensity(2.4f + 0.65f * FMath::Sin(PulseClock * 3.4f));
 	}
 	if (RingMesh && RingMesh->IsVisible())
 	{

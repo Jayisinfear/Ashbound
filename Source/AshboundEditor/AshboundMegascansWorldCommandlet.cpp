@@ -814,15 +814,16 @@ namespace AshboundMSWorld
 			if (!L) { return; }
 			if (UPointLightComponent* PL = L->PointLightComponent)
 			{
-				PL->SetMobility(EComponentMobility::Static);
-				PL->SetLightColor(Color);
-				PL->SetIntensityUnits(ELightUnits::Candelas);
-				// Soft warm Souls-like glow (never blinding white doorway slabs or pinpoint puddles!)
-				PL->SetIntensity(FMath::Min(Intensity * 0.014f, 18.0f));
-				PL->SetAttenuationRadius(Radius);
-				PL->SetCastShadows(false);
-				PL->SetSoftSourceRadius(70.0f);
-				PL->SetSpecularScale(0.0f);
+				// Configure properties on a Movable light so UE5.9 honors color, units, candelas, radius & zero specular!
+				PL->SetMobility(EComponentMobility::Movable);
+				PL->LightColor = Color.ToFColor(true);
+				PL->IntensityUnits = ELightUnits::Candelas;
+				PL->Intensity = FMath::Clamp(Intensity * 0.0022f, 1.4f, 3.8f);
+				PL->AttenuationRadius = FMath::Min(Radius, 820.0f);
+				PL->CastShadows = false;
+				PL->SoftSourceRadius = 42.0f;
+				PL->SpecularScale = 0.0f;
+				PL->MarkRenderStateDirty();
 			}
 		}
 
@@ -860,30 +861,26 @@ namespace AshboundMSWorld
 
 	static const TCHAR* ResolveDecorativeLantern(FSceneryBuilder& S)
 	{
-		static const TCHAR* Primary = TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_02");
-		static const TCHAR* Fallback = TEXT("/Game/CustomAssets/Lantern_00/SM_Lantern_00_N1");
-		return S.LoadMesh(Primary) ? Primary : Fallback;
+		// Use SM_Lantern_00_N1 (real 84 cm standing Gothic post lantern!) so lanterns sit grounded with zero floating poles!
+		static const TCHAR* Standing = TEXT("/Game/CustomAssets/Lantern_00/SM_Lantern_00_N1");
+		static const TCHAR* Fallback = TEXT("/Game/Meshes/Lantern/SM_ManMade_Lantern_02");
+		return S.LoadMesh(Standing) ? Standing : Fallback;
 	}
 
 	static void AddArchWayWithTop(FSceneryBuilder& S, double X, double Y, float YawDeg, float Scale, double SinkCm = 40.0)
 	{
 		const TCHAR* ArchBase = TEXT("/Game/CustomAssets/Arch/SM_ArchWay_01_N1");
 		const TCHAR* ArchTop = TEXT("/Game/CustomAssets/Arch/SM_ArchTop_01_N1");
-		const TCHAR* ArchVines = TEXT("/Game/CustomAssets/Arch/SM_Vines_01_N1");
 		S.AddOnTerrain(ArchBase, X, Y, YawDeg, FVector(Scale), true, true, 0, 0, SinkCm);
 		if (UStaticMesh* BaseMesh = S.LoadMesh(ArchBase))
 		{
 			const FBox B = BaseMesh->GetBoundingBox();
-			const double TopZOffset = B.IsValid ? (B.Max.Z - B.Min.Z) * Scale - SinkCm : 360.0 * Scale;
+			const double TopZOffset = B.IsValid ? (B.Max.Z - B.Min.Z) * Scale - SinkCm : 1994.0 * Scale;
 			const FRotator Rot(0.0f, YawDeg, 0.0f);
 			const double BaseZ = SampleHeight(X, Y);
 			if (S.LoadMesh(ArchTop))
 			{
-				S.Add(ArchTop, FTransform(Rot, FVector(X, Y, BaseZ + TopZOffset), FVector(Scale)), true, true, 0, 0, 12.0);
-			}
-			if (S.LoadMesh(ArchVines))
-			{
-				S.Add(ArchVines, FTransform(Rot, FVector(X, Y, BaseZ + TopZOffset * 0.52), FVector(Scale)), false, false, 6000, 18000, 0.0);
+				S.Add(ArchTop, FTransform(Rot, FVector(X, Y, BaseZ + TopZOffset), FVector(Scale)), true, true, 0, 0, 18.0);
 			}
 		}
 	}
@@ -927,8 +924,40 @@ namespace AshboundMSWorld
 
 	static void BuildLanternPost(FSceneryBuilder& S, double X, double Y, FLinearColor LightCol, float Intensity, float Radius)
 	{
-		S.AddOnTerrain(ResolveDecorativeLantern(S), X, Y, static_cast<float>(FMath::Sin(X * 0.01) * 180.0), FVector(1.55f), true, true, 0, 22000, 6.0);
-		S.AddLanternLight(X, Y, 175.0, LightCol, FMath::Clamp(Intensity * 0.56f, 480.0f, 920.0f), FMath::Min(Radius, 820.0f));
+		const float Yaw = static_cast<float>(FMath::Sin(X * 0.01) * 180.0);
+		S.AddOnTerrain(ResolveDecorativeLantern(S), X, Y, Yaw, FVector(1.55f), true, true, 0, 22000, 8.0);
+		S.AddLanternLight(X, Y, 118.0, LightCol, Intensity, FMath::Min(Radius, 780.0f));
+		S.AddOnTerrain(TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_00"), X + 24.0, Y - 20.0, Yaw + 40.0f, FVector(0.55f), false, false, 4000, 10000, 7.0, true);
+	}
+
+	static void AddSpringDressing(FSceneryBuilder& S, double CX, double CY)
+	{
+		static const TCHAR* RimRocks[] = {
+			TEXT("/Game/Megascans/3D_Assets/MossyRock/SM_MossyRock"),
+			TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_01"),
+			TEXT("/Game/Megascans/3D_Assets/MossyStonesPack/SM_MossyStonesPack_03"),
+			TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_05"),
+			TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_06"),
+			TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_02"),
+			TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_03"),
+			TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_04"),
+			TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_04_N1"),
+			TEXT("/Game/Megascans/3D_Plants/MattedPratia/SM_MattedPratia_04"),
+		};
+		for (int32 I = 0; I < 16; ++I)
+		{
+			const double Ang = (I / 16.0) * 2.0 * PI;
+			const double R = 360.0 + (I % 3) * 58.0; // Inner R < 340 cm stays clear for launching!
+			const double PX = CX + FMath::Cos(Ang) * R;
+			const double PY = CY + FMath::Sin(Ang) * R;
+			const int32 Pick = I % UE_ARRAY_COUNT(RimRocks);
+			const float Sc = (Pick == 0) ? 0.72f : (Pick < 3 ? 1.15f : 1.55f);
+			S.AddOnTerrain(RimRocks[Pick], PX, PY, static_cast<float>(FMath::RadiansToDegrees(Ang) + I * 31.0), FVector(Sc), Pick == 0, Pick == 0, 5200, 14000, Pick == 0 ? 22.0 : 8.0, true);
+		}
+		// Two ancient sentinel swords planted upright beside the wind-column shrine rim!
+		const TCHAR* SwordSM = TEXT("/Game/Megascans/3D_Assets/Sword/SM_Sword");
+		S.Add(SwordSM, FTransform(FRotator(0.0f, 35.0f, 78.0f), FVector(CX + 385.0, CY + 120.0, SampleHeight(CX + 385.0, CY + 120.0) + 8.0), FVector(1.35f)), false, true, 0, 16000, 0.0);
+		S.Add(SwordSM, FTransform(FRotator(0.0f, 215.0f, -74.0f), FVector(CX - 395.0, CY - 140.0, SampleHeight(CX - 395.0, CY - 140.0) + 8.0), FVector(1.30f)), false, true, 0, 16000, 0.0);
 	}
 }
 
@@ -1110,11 +1139,65 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_01"),
 		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_02"),
 		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_04"),
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_05"),
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_06"),
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_07"),
+		TEXT("/Game/Megascans/3D_Assets/IcelandicMossClusters/SM_IcelandicMossClusters_08"),
+	};
+
+	// Expanded storytelling props from verified Content/ Megascans library
+	const TCHAR* BoneLeg = TEXT("/Game/MS/3D/Animal_Leg_Bone_vebhfbraa/SM_Animal_Leg_Bone_vebhfbraa_01_N1");
+	const TCHAR* SwordProp = TEXT("/Game/Megascans/3D_Assets/Sword/SM_Sword");
+	const TCHAR* AxeProp = TEXT("/Game/Megascans/3D_Assets/Axe/SM_Axe");
+	const TCHAR* OldHammer = TEXT("/Game/Megascans/3D_Assets/OldHammer/SM_OldHammer");
+	const TCHAR* OldShovel = TEXT("/Game/Megascans/3D_Assets/OldShovel/SM_OldShovel");
+	const TCHAR* OldChest = TEXT("/Game/Megascans/3D_Assets/OldWoodenChest/SM_OldWoodenChest");
+	const TCHAR* WheelA = TEXT("/Game/Megascans/3D_Assets/WoodenWheelA/SM_WoodenWheelA");
+	const TCHAR* WheelB = TEXT("/Game/Megascans/3D_Assets/WoodenWheelB/SM_WoodenWheelB");
+	const TCHAR* Pulley = TEXT("/Game/Megascans/3D_Assets/OldRustyPulley/SM_OldRustyPulley");
+	const TCHAR* WoodContainer = TEXT("/Game/Megascans/3D_Assets/WoodenContainer/SM_WoodenContainer");
+	const TCHAR* ClayVase2 = TEXT("/Game/MS/3D/Clay_Vase_uddlffshw/SM_Clay_Vase_uddlffshw_01_N1");
+	const TCHAR* Bowl3 = TEXT("/Game/Megascans/3D_Assets/WoodenBowls/SM_WoodenBowls_03");
+	const TCHAR* Bowl4 = TEXT("/Game/Megascans/3D_Assets/WoodenBowls/SM_WoodenBowls_04");
+	const TCHAR* WoodBoards3 = TEXT("/Game/CustomAssets/Corridor/SM_WoodenBoards_03_N1");
+	const TCHAR* FloorSlabStone = TEXT("/Game/MS/3D/Medieval_ChurchRuin_Floor_Slab_Stone_xjvkfbega/SM_Medieval_Floor_Slab_Stone_xjvkfbega_01_N1");
+	const TCHAR* StoneStairRough = TEXT("/Game/MS/3D/Medieval_Churchruin_Stair_Stone_Rough_02_xjvkdfp/SM_Medieval_Stair_Songle_Stone_Rough_02_xjvkdfp_01_N1");
+	const TCHAR* BrickBase1 = TEXT("/Game/MS/3D/Modular_Brick_Ruins_Base_Kit_xjotbfniy/SM_Modular_Brick_Ruins_Base_Kit_M_xjotbfniy_01_N1");
+	const TCHAR* BrickBase3 = TEXT("/Game/MS/3D/Modular_Brick_Ruins_Base_Kit_xjotbfniy/SM_Modular_Brick_Ruins_Base_Kit_M_xjotbfniy_03_N1");
+	const TCHAR* BrickWin1 = TEXT("/Game/MS/3D/Modular_Brick_Ruins_Window_Kit_xjotbgviy/SM_Modular_Brick_Ruins_Window_Kit_xjotbgviy_01_N1");
+	const TCHAR* BrickWin2 = TEXT("/Game/MS/3D/Modular_Brick_Ruins_Window_Kit_xjotbgviy/SM_Modular_Brick_Ruins_Window_Kit_xjotbgviy_02_N1");
+	const TCHAR* CellGate = TEXT("/Game/CustomAssets/Corridor/SM_LargeCell_Gate_Def_01_N1");
+	const TCHAR* BridgeCenter = TEXT("/Game/CustomAssets/Bridge/SM_BridgeColumn_CenterPiece_01_N1");
+	const TCHAR* BridgeTop = TEXT("/Game/CustomAssets/Bridge/SM_BridgeColumn_TopSection_01_N1");
+	const TCHAR* StoneWallMS = TEXT("/Game/Megascans/3D_Assets/StoneWall/SM_StoneWall");
+	const TCHAR* Chain1 = TEXT("/Game/Meshes/Chain/SM_Chain_01");
+	const TCHAR* Chain3 = TEXT("/Game/Meshes/Chain/SM_Chain_03");
+	const TCHAR* HangChain4 = TEXT("/Game/MS/3D/Rusty_Hanging_Chain_wcwsfgudw/SM_Rusty_Hanging_Chain_wcwsfitdw_04_N1");
+	const TCHAR* HangChain5 = TEXT("/Game/MS/3D/Rusty_Hanging_Chain_wcwsfgudw/SM_Rusty_Hanging_Chain_wcwsfjbdw_05_N1");
+	const TCHAR* RockPlates = TEXT("/Game/MS/3D/Icelandic_Rock_Plates_skxfS/SM_Icelandic_Rock_Plates_skxfS_N1");
+	const TCHAR* GraniteAsm = TEXT("/Game/Megascans/3D_Assets/GraniteRockAssembly/SM_GraniteRockAssembly");
+	const TCHAR* RockyPath = TEXT("/Game/MS/3D/Rocky_Forest_Path_vefhef2ga/SM_Rocky_Forest_Path_vefhef2ga_00_N1");
+	const TCHAR* DeadBranches[] = {
+		TEXT("/Game/Megascans/3D_Plants/DeadBranches/SM_DeadBranches_00"),
+		TEXT("/Game/Megascans/3D_Plants/DeadBranches/SM_DeadBranches_01"),
+		TEXT("/Game/Megascans/3D_Plants/DeadBranches/SM_DeadBranches_02"),
+		TEXT("/Game/Megascans/3D_Plants/DeadBranches/SM_DeadBranches_03"),
+		TEXT("/Game/Megascans/3D_Plants/DeadBranches/SM_DeadBranches_04"),
+		TEXT("/Game/Megascans/3D_Plants/DeadBranches/SM_DeadBranches_05"),
+		TEXT("/Game/Megascans/3D_Assets/WoodBranchA/SM_WoodBranchA"),
+		TEXT("/Game/Megascans/3D_Assets/WoodBranchB/SM_WoodBranchB"),
+	};
+
+	auto PlantBlade = [&](const TCHAR* MeshPath, double PX, double PY, float Yaw, float Tilt = 76.0f, float Sc = 1.25f)
+	{
+		// SM_Sword/SM_Axe long axis is Y (103cm) -> roll around X so blade stands planted upright in earth!
+		S.Add(MeshPath, FTransform(FRotator(0.0f, Yaw, Tilt), FVector(PX, PY, SampleHeight(PX, PY) + 12.0), FVector(Sc)), false, true, 0, 16000, 0.0);
 	};
 
 	const TCHAR* VfxFlameVent = TEXT("/Game/Ashbound/VFX/NS_FlameVent.NS_FlameVent");
 	const TCHAR* VfxAshEmbers = TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers");
-	const TCHAR* VfxAmbientAsh = TEXT("/Game/Ashbound/VFX/NS_AmbientAsh.NS_AmbientAsh");
+	// Use softened NS_AshEmbers instead of NS_AmbientAsh (DefaultSpriteMaterial emitted opaque white diagonal ovals!).
+	const TCHAR* VfxAmbientAsh = TEXT("/Game/Ashbound/VFX/NS_AshEmbers.NS_AshEmbers");
 	TArray<FVector> FlameVentLocations;
 
 	const TCHAR* Cliffs[] = {
@@ -1151,23 +1234,39 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		TEXT("/Game/Megascans/3D_Assets/BrokenTreeStump/SM_BrokenTreeStump"),
 		TEXT("/Game/Megascans/3D_Assets/FirTreeStump/SM_FirTreeStump"),
 		TEXT("/Game/Megascans/3D_Assets/LichenStump/SM_LichenStump"),
+		TEXT("/Game/Megascans/3D_Assets/OldStump/SM_OldStump"),
 		TEXT("/Game/Megascans/3D_Assets/ForestRootsA/SM_ForestRootsA"),
 	};
 	const TCHAR* Grass[] = {
 		TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_01_N1"),
 		TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_02_N1"),
 		TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_03_N1"),
+		TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_04_N1"),
+		TEXT("/Game/MS/3D/Dry_Grass_tbbqejqr/SM_Dry_Grass_tbbqejqr_05_N1"),
 		TEXT("/Game/Megascans/3D_Plants/DryPlantSetA/SM_DryPlantSet_V1"),
 		TEXT("/Game/Megascans/3D_Plants/DryPlantSetA/SM_DryPlantSet_V2"),
 		TEXT("/Game/Megascans/3D_Plants/DryPlantSetA/SM_DryPlantSet_V3"),
+		TEXT("/Game/Megascans/3D_Plants/DryPlantSetA/SM_DryPlantSet_V6"),
+		TEXT("/Game/Megascans/3D_Plants/DryPlantSetA/SM_DryPlantSet_V7"),
+		TEXT("/Game/Megascans/3D_Plants/DryPlantSetA/SM_DryPlantSet_V9"),
+		TEXT("/Game/Megascans/3D_Plants/DeadHerbWeed/SM_DeadHerbWeed"),
 	};
 	const TCHAR* Ferns[] = {
 		TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_00"),
 		TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_01"),
 		TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_02"),
+		TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_03"),
+		TEXT("/Game/Megascans/3D_Plants/FernB/SM_FernB_04"),
 		TEXT("/Game/Megascans/3D_Plants/GroundCoverA/SM_GroundCover_02"),
 		TEXT("/Game/Megascans/3D_Plants/GroundCoverA/SM_GroundCover_03"),
+		TEXT("/Game/Megascans/3D_Plants/GroundCoverA/SM_GroundCover_04"),
+		TEXT("/Game/Megascans/3D_Plants/GroundCoverA/SM_GroundCover_06"),
+		TEXT("/Game/Megascans/3D_Plants/GroundCoverA/SM_GroundCover_08"),
 		TEXT("/Game/Megascans/3D_Plants/MattedPratia/SM_MattedPratia_00"),
+		TEXT("/Game/Megascans/3D_Plants/MattedPratia/SM_MattedPratia_01"),
+		TEXT("/Game/Megascans/3D_Plants/MattedPratia/SM_MattedPratia_02"),
+		TEXT("/Game/Megascans/3D_Plants/MattedPratia/SM_MattedPratia_04"),
+		TEXT("/Game/Megascans/3D_Plants/MattedPratia/SM_MattedPratia_06"),
 	};
 	const TCHAR* Bushes[] = {
 		TEXT("/Game/Megascans/3D_Plants/DeadBroomBush/SM_DeadBroomBush_V1"),
@@ -1178,8 +1277,13 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	const TCHAR* Ivy[] = {
 		TEXT("/Game/Megascans/3D_Plants/EnglishIvy/SM_EnglishIvy_00"),
 		TEXT("/Game/Megascans/3D_Plants/EnglishIvy/SM_EnglishIvy_02"),
+		TEXT("/Game/Megascans/3D_Plants/EnglishIvy/SM_EnglishIvy_03"),
+		TEXT("/Game/Megascans/3D_Plants/EnglishIvy/SM_EnglishIvy_04"),
+		TEXT("/Game/Megascans/3D_Plants/EnglishIvy/SM_EnglishIvy_06"),
 		TEXT("/Game/Megascans/3D_Plants/CreeperIvy/SM_CreeperIvy_00"),
 		TEXT("/Game/Megascans/3D_Plants/CreeperIvy/SM_CreeperIvy_02"),
+		TEXT("/Game/Megascans/3D_Plants/CreeperIvy/SM_CreeperIvy_03"),
+		TEXT("/Game/Megascans/3D_Plants/CreeperIvy/SM_CreeperIvy_06"),
 	};
 
 	// Deep warm amber/ember lighting across every region (zero cool lavender/mint white pools!)
@@ -1246,10 +1350,44 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	S.AddOnTerrain(Candles2, Ref.X + 520.0, Ref.Y + 480.0, 25.0f, FVector(1.3f), false, false, 0, 14000, 2.0);
 	S.AddOnTerrain(Candles3, Ref.X + 360.0, Ref.Y + 380.0, -15.0f, FVector(1.25f), false, false, 0, 14000, 2.0);
 
-	// Hero framing Gothic Arch right along the exit road facing NE toward Hollow Citadel!
-	S.AddOnTerrain(ArchGothic, Ref.X + 1850, Ref.Y + 1850, -45.0f, FVector(2.2f), true, true, 0, 0, 30.0);
-	BuildLanternPost(S, Ref.X + 1500, Ref.Y + 2100, WarmLantern, 1500.0f, 1150.0f);
-	BuildLanternPost(S, Ref.X + 2150, Ref.Y + 1550, WarmLantern, 1500.0f, 1150.0f);
+	// Hero weathered stone gateway at Ash Refuge exit road (replaces flat boxy ArchGothic slab!)
+	AddArchWayWithTop(S, Ref.X + 1850, Ref.Y + 1850, -45.0f, 1.45f, 38.0);
+	S.AddOnTerrain(ExternalCol1, Ref.X + 1500, Ref.Y + 2190, -45.0f, FVector(1.35f, 1.35f, 1.55f), true, true, 0, 0, 26.0);
+	S.AddOnTerrain(ExternalCol2, Ref.X + 2190, Ref.Y + 1500, -45.0f, FVector(1.35f, 1.35f, 1.55f), true, true, 0, 0, 26.0);
+	S.AddOnTerrain(FloorSlabStone, Ref.X + 1780, Ref.Y + 1780, -45.0f, FVector(1.5f, 1.4f, 0.7f), false, false, 0, 18000, 18.0, true);
+	S.AddOnTerrain(FloorSlabStone, Ref.X + 1510, Ref.Y + 1510, -42.0f, FVector(1.35f, 1.3f, 0.7f), false, false, 0, 18000, 18.0, true);
+	BuildLanternPost(S, Ref.X + 1500, Ref.Y + 2100, WarmLantern, 1500.0f, 920.0f);
+	BuildLanternPost(S, Ref.X + 2150, Ref.Y + 1550, WarmLantern, 1500.0f, 920.0f);
+
+	// Rich Ash Refuge village storytelling items (wagon wheels, chests, containers, tools, cobbles, bowls, bone/graveyard tools)
+	S.AddOnTerrain(Pulley, Ref.X + 265, Ref.Y - 145, 25.0f, FVector(1.05f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(WheelA, Ref.X - 680, Ref.Y - 460, 22.0f, FVector(1.05f), true, true, 0, 16000, 6.0);
+	S.AddOnTerrain(WheelB, Ref.X + 1140, Ref.Y - 580, -64.0f, FVector(1.05f), true, true, 0, 16000, 6.0);
+	S.AddOnTerrain(WoodContainer, Ref.X - 820, Ref.Y - 490, 35.0f, FVector(1.08f), true, true, 0, 16000, 8.0);
+	S.AddOnTerrain(OldChest, Ref.X + 1090, Ref.Y - 820, -28.0f, FVector(1.12f), true, true, 0, 16000, 5.0);
+	S.AddOnTerrain(ClayVase2, Ref.X + 795, Ref.Y - 300, 18.0f, FVector(1.2f), false, true, 0, 14000, 4.0);
+	S.AddOnTerrain(Bowl3, Ref.X + 720, Ref.Y - 245, 42.0f, FVector(1.1f), false, false, 0, 12000, -RefugeTableH);
+	S.AddOnTerrain(Bowl4, Ref.X + 765, Ref.Y - 290, -35.0f, FVector(1.1f), false, false, 0, 12000, -RefugeTableH);
+	S.AddOnTerrain(WoodBoards3, Ref.X - 1180, Ref.Y + 260, 18.0f, FVector(1.15f), false, true, 0, 16000, 5.0);
+	S.AddOnTerrain(OldHammer, ForgeX + 205.0, ForgeY + 118.0, 22.0f, FVector(1.15f), false, false, 0, 12000, -RefugeAnvilH);
+	S.AddOnTerrain(OldShovel, Ref.X - 1540.0, Ref.Y - 480.0, 68.0f, FVector(1.15f), false, true, 0, 14000, 3.0);
+	S.AddOnTerrain(StoneWallMS, Ref.X - 960.0, Ref.Y + 980.0, 45.0f, FVector(1.45f), true, true, 0, 22000, 18.0);
+	S.AddOnTerrain(RockyPath, Ref.X + 940.0, Ref.Y + 920.0, -45.0f, FVector(1.5f, 1.5f, 0.8f), false, false, 0, 18000, 16.0, true);
+	for (int32 I = 0; I < 6; ++I)
+	{
+		const double PX = Ref.X + 120.0 + I * 220.0;
+		const double PY = Ref.Y + 100.0 + I * 210.0;
+		S.AddOnTerrain(FloorSlabStone, PX, PY, -45.0f + Rng.FRandRange(-10, 10), FVector(1.25f, 1.15f, 0.65f), false, false, 0, 18000, 16.0, true);
+	}
+	for (int32 I = 0; I < 14; ++I)
+	{
+		const double Ang = (I / 14.0) * 2.0 * PI;
+		const double R = 520.0 + (I % 3) * 340.0;
+		const double DX = Ref.X + FMath::Cos(Ang) * R;
+		const double DY = Ref.Y + FMath::Sin(Ang) * R;
+		S.AddOnTerrain(DeadBranches[I % UE_ARRAY_COUNT(DeadBranches)], DX, DY, Rng.FRandRange(0, 360), FVector(Rng.FRandRange(0.85f, 1.35f)), false, false, 4500, 11000, 4.0, true);
+		S.AddOnTerrain(Grass[I % UE_ARRAY_COUNT(Grass)], DX + 80.0, DY - 60.0, Rng.FRandRange(0, 360), FVector(Rng.FRandRange(1.2f, 2.1f)), false, false, 5000, 12000, 7.0, true);
+	}
 
 	// Perimeter low mossy village stone walls, wooden branch fences & expanded graveyard
 	for (int32 I = 0; I < 14; ++I)
@@ -1573,19 +1711,26 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const TCHAR* Bush = Bushes[Rng.RandHelper(UE_ARRAY_COUNT(Bushes))];
 		S.AddOnTerrain(Bush, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.95f, 1.95f)), false, false, 7000, 14000, 10.0, true);
 	}
-	for (int32 I = 0; I < 16500; ++I)
+	for (int32 I = 0; I < 26000; ++I)
 	{
-		const double X = Rng.FRandRange(-32000.0, 32000.0);
-		const double Y = Rng.FRandRange(-32000.0, 32000.0);
+		const double X = Rng.FRandRange(-32500.0, 32500.0);
+		const double Y = Rng.FRandRange(-32500.0, 32500.0);
 		const FVector2D P(X, Y);
-		if (MinRoadDistance(P) < 175.0) { continue; }
+		if (MinRoadDistance(P) < 165.0) { continue; }
 		const double GroveD = FMath::Min(FVector2D::Distance(P, Sites[2].Pos), FVector2D::Distance(P, Sites[6].Pos));
 		const double FoundryD = FMath::Min(FVector2D::Distance(P, Sites[3].Pos), FVector2D::Distance(P, Sites[5].Pos));
-		const double MossWeight = 1.0 - SmoothStep(5000.0, 16000.0, GroveD);
-		const double AshWeight = 1.0 - SmoothStep(4500.0, 15000.0, FoundryD);
-		const double FernChance = FMath::Lerp(0.10, 0.58, MossWeight) * (1.0 - 0.80 * AshWeight);
+		const double RegionBias = FMath::Clamp((FoundryD - GroveD) / 14000.0, -1.0, 1.0);
+		const double FernChance = (RegionBias >= 0.0) ? FMath::Lerp(0.18, 0.62, RegionBias) : FMath::Lerp(0.18, 0.03, -RegionBias);
 		const TCHAR* Fol = (Rng.FRand() < FernChance) ? Ferns[Rng.RandHelper(UE_ARRAY_COUNT(Ferns))] : Grass[Rng.RandHelper(UE_ARRAY_COUNT(Grass))];
-		S.AddOnTerrain(Fol, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(1.15f, 2.55f)), false, false, 5200, 12000, 7.0, true);
+		S.AddOnTerrain(Fol, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(1.20f, 2.65f)), false, false, 5200, 12000, 7.0, true);
+	}
+	for (int32 I = 0; I < 1400; ++I)
+	{
+		const double X = Rng.FRandRange(-31500.0, 31500.0);
+		const double Y = Rng.FRandRange(-31500.0, 31500.0);
+		const FVector2D P(X, Y);
+		if (MinDistToSite(P) < 120.0f || MinRoadDistance(P) < 220.0) { continue; }
+		S.AddOnTerrain(DeadBranches[Rng.RandHelper(UE_ARRAY_COUNT(DeadBranches))], X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.9f, 1.65f)), false, false, 4500, 10500, 4.0, true);
 	}
 	for (int32 I = 0; I < 1800; ++I)
 	{
@@ -1612,67 +1757,140 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	const TCHAR* SacksSM      = TEXT("/Game/Ashbound/Props/Medieval/SM_GrainSacks");
 	const TCHAR* HaySM        = TEXT("/Game/Ashbound/Props/Medieval/SM_HayBale");
 
-	// Ironhold Watch: Imposing 13m Granite Watchtower fortress + grounded rubble/fern skirt!
+	// Ironhold Watch: Imposing 13m Granite Watchtower fortress + heavily dressed siege courtyard!
 	S.AddOnTerrain(WatchtowerSM, Iron.X + 420.0, Iron.Y - 380.0, 135.0f, FVector(1.42f), true, true, 0, 0, 16.0, false);
-	AddStructureSkirt(S, Iron.X + 420.0, Iron.Y - 380.0, 520.0, 14);
+	AddStructureSkirt(S, Iron.X + 420.0, Iron.Y - 380.0, 520.0, 18);
 	S.AddOnTerrain(CastleWall, Iron.X - 1100.0, Iron.Y - 950.0, 40.0f, FVector(2.0f, 1.8f, 1.9f), true, true, 0, 0, 65.0);
 	S.AddOnTerrain(CastleWall, Iron.X + 1250.0, Iron.Y + 620.0, -50.0f, FVector(2.0f, 1.8f, 1.9f), true, true, 0, 0, 65.0);
-	BuildLanternPost(S, Iron.X - 420.0, Iron.Y + 520.0, FoundryFire, 1600.0f, 1350.0f);
-	BuildLanternPost(S, Iron.X + 680.0, Iron.Y + 420.0, FoundryFire, 1600.0f, 1350.0f);
+	S.AddOnTerrain(BrickBase1, Iron.X - 680.0, Iron.Y - 1220.0, 22.0f, FVector(1.25f), true, true, 0, 24000, 24.0);
+	S.AddOnTerrain(BrickWin1, Iron.X + 1120.0, Iron.Y - 920.0, -55.0f, FVector(1.25f), true, true, 0, 24000, 24.0);
+	S.AddOnTerrain(StoneWallMS, Iron.X + 180.0, Iron.Y + 720.0, 14.0f, FVector(1.55f), true, true, 0, 22000, 18.0);
+	S.AddOnTerrain(CellGate, Iron.X - 880.0, Iron.Y + 65.0, 128.0f, FVector(0.95f), true, true, 0, 22000, 18.0);
+	S.AddOnTerrain(WheelA, Iron.X + 260.0, Iron.Y + 180.0, 32.0f, FVector(1.15f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(WheelB, Iron.X - 190.0, Iron.Y + 260.0, -45.0f, FVector(1.12f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(WoodContainer, Iron.X + 760.0, Iron.Y + 190.0, 22.0f, FVector(1.18f), true, true, 0, 18000, 8.0);
+	S.AddOnTerrain(OldChest, Iron.X + 860.0, Iron.Y - 120.0, -35.0f, FVector(1.18f), true, true, 0, 18000, 5.0);
+	S.AddOnTerrain(RubblePile2, Iron.X + 940.0, Iron.Y + 420.0, 65.0f, FVector(1.35f), true, true, 0, 22000, 16.0);
+	S.AddOnTerrain(BoneLeg, Iron.X + 85.0, Iron.Y + 210.0, 32.0f, FVector(1.6f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(Skull, Iron.X + 125.0, Iron.Y + 190.0, 85.0f, FVector(1.8f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(Chain1, Iron.X + 540.0, Iron.Y + 260.0, 24.0f, FVector(1.25f), false, true, 0, 16000, 4.0);
+	PlantBlade(SwordProp, Iron.X - 40.0, Iron.Y + 320.0, 25.0f, 75.0f, 1.35f);
+	PlantBlade(AxeProp, Iron.X + 680.0, Iron.Y + 350.0, -40.0f, 72.0f, 1.35f);
+	for (int32 I = 0; I < 16; ++I)
+	{
+		const double A = (I / 16.0) * 2.0 * PI;
+		const double RR = 420.0 + (I % 3) * 260.0;
+		const double PX = Iron.X + FMath::Cos(A) * RR;
+		const double PY = Iron.Y + FMath::Sin(A) * RR;
+		S.AddOnTerrain((I % 3 == 0) ? FloorSlabStone : ((I & 1) ? Grass[I % UE_ARRAY_COUNT(Grass)] : DeadBranches[I % UE_ARRAY_COUNT(DeadBranches)]),
+			PX, PY, Rng.FRandRange(0, 360), FVector(I % 3 == 0 ? 1.25f : 1.75f), false, false, 5200, 14000, 10.0, true);
+	}
+	BuildLanternPost(S, Iron.X - 420.0, Iron.Y + 520.0, FoundryFire, 1600.0f, 920.0f);
+	BuildLanternPost(S, Iron.X + 680.0, Iron.Y + 420.0, FoundryFire, 1600.0f, 920.0f);
 
-	// Wolfhold Outpost: Massive 18m Wolfhold Barracks + fenced horse stable yard + grass skirt!
+	// Wolfhold Outpost: Massive 18m Wolfhold Barracks + rich pack-ravaged yard + grass skirt!
 	S.AddOnTerrain(BarracksSM, Wolf.X + 650.0, Wolf.Y + 350.0, -165.0f, FVector(1.06f), true, true, 0, 0, 14.0, false);
-	AddStructureSkirt(S, Wolf.X + 650.0, Wolf.Y + 350.0, 760.0, 18);
+	AddStructureSkirt(S, Wolf.X + 650.0, Wolf.Y + 350.0, 760.0, 22);
 	S.AddOnTerrain(WoodTrough, Wolf.X - 960.0, Wolf.Y - 480.0, 15.0f, FVector(1.35f), true, true, 0, 18000, 4.0);
 	S.AddOnTerrain(BranchFence, Wolf.X - 1220.0, Wolf.Y - 880.0, 10.0f, FVector(1.1f), true, true, 0, 18000, 8.0);
 	S.AddOnTerrain(BranchFence, Wolf.X - 1020.0, Wolf.Y - 920.0, 10.0f, FVector(1.1f), true, true, 0, 18000, 8.0);
-	BuildLanternPost(S, Wolf.X - 720.0, Wolf.Y + 260.0, WarmLantern, 1650.0f, 1350.0f);
-	BuildLanternPost(S, Wolf.X - 520.0, Wolf.Y - 680.0, WarmLantern, 1650.0f, 1350.0f);
+	S.AddOnTerrain(WheelA, Wolf.X - 640.0, Wolf.Y - 520.0, 48.0f, FVector(1.15f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(WheelB, Wolf.X - 240.0, Wolf.Y - 620.0, -18.0f, FVector(1.15f), true, true, 0, 18000, 6.0);
+	S.AddOnTerrain(WoodContainer, Wolf.X - 380.0, Wolf.Y + 420.0, 25.0f, FVector(1.18f), true, true, 0, 18000, 8.0);
+	S.AddOnTerrain(OldChest, Wolf.X - 490.0, Wolf.Y + 510.0, -40.0f, FVector(1.15f), true, true, 0, 18000, 5.0);
+	S.AddOnTerrain(WoodBoards3, Wolf.X - 820.0, Wolf.Y - 260.0, 32.0f, FVector(1.25f), false, true, 0, 18000, 5.0);
+	S.AddOnTerrain(OldShovel, Wolf.X - 880.0, Wolf.Y - 410.0, 65.0f, FVector(1.2f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(StoneWallMS, Wolf.X - 320.0, Wolf.Y - 980.0, 14.0f, FVector(1.55f), true, true, 0, 22000, 18.0);
+	S.AddOnTerrain(BrickBase3, Wolf.X - 150.0, Wolf.Y + 1280.0, -72.0f, FVector(1.25f), true, true, 0, 24000, 22.0);
+	S.AddOnTerrain(BoneLeg, Wolf.X - 710.0, Wolf.Y + 110.0, 44.0f, FVector(1.8f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(BoneLeg, Wolf.X - 660.0, Wolf.Y + 160.0, -28.0f, FVector(1.6f), false, true, 0, 14000, 2.0);
+	S.AddOnTerrain(Skull, Wolf.X - 680.0, Wolf.Y + 135.0, 18.0f, FVector(1.9f), false, true, 0, 14000, 2.0);
+	PlantBlade(SwordProp, Wolf.X - 540.0, Wolf.Y - 210.0, -22.0f, 74.0f, 1.35f);
+	PlantBlade(AxeProp, Wolf.X - 780.0, Wolf.Y + 340.0, 48.0f, 72.0f, 1.35f);
+	for (int32 I = 0; I < 18; ++I)
+	{
+		const double A = (I / 18.0) * 2.0 * PI;
+		const double RR = 520.0 + (I % 3) * 380.0;
+		S.AddOnTerrain((I % 4 == 0) ? DeadBranches[I % UE_ARRAY_COUNT(DeadBranches)] : Grass[I % UE_ARRAY_COUNT(Grass)],
+			Wolf.X + FMath::Cos(A) * RR, Wolf.Y + FMath::Sin(A) * RR, Rng.FRandRange(0, 360), FVector(Rng.FRandRange(1.4f, 2.4f)), false, false, 5200, 14000, 7.0, true);
+	}
+	BuildLanternPost(S, Wolf.X - 720.0, Wolf.Y + 260.0, WarmLantern, 1650.0f, 920.0f);
+	BuildLanternPost(S, Wolf.X - 520.0, Wolf.Y - 680.0, WarmLantern, 1650.0f, 920.0f);
 
-	// Ashen Ridge: Ringed volcanic dragon aerie with jagged pillars & scorched coffins (wide open flight bowl!)
+	// Ashen Ridge: Ringed volcanic dragon aerie with jagged pillars, knight remains, planted blades & scorched coffins (wide open flight bowl!)
 	for (int32 I = 0; I < 8; ++I)
 	{
 		const float Ang = (I / 8.0f) * 2.0f * PI;
 		if (FMath::Abs(FMath::RadiansToDegrees(Ang) - 25.0f) < 40.0f) { continue; }
-		S.AddOnTerrain((I & 1) ? ExternalCol1 : RuinWall, Ridge.X + FMath::Cos(Ang) * 2700.0, Ridge.Y + FMath::Sin(Ang) * 2700.0, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(2.2f, 2.0f, 2.8f), true, true, 0, 0, 38.0);
+		const double RX = Ridge.X + FMath::Cos(Ang) * 2700.0;
+		const double RY = Ridge.Y + FMath::Sin(Ang) * 2700.0;
+		const bool bDragonSightline = FMath::Abs(FMath::RadiansToDegrees(Ang) - 200.0f) < 35.0f;
+		if (!bDragonSightline)
+		{
+			S.AddOnTerrain((I & 1) ? CastleWall : RuinWall, RX, RY, FMath::RadiansToDegrees(Ang) + 90.0f, FVector(1.85f, 1.8f, 1.35f), true, true, 0, 0, 52.0);
+		}
+		S.AddOnTerrain((I & 1) ? GraniteAsm : RockPlates, Ridge.X + FMath::Cos(Ang + 0.22) * 2420.0, Ridge.Y + FMath::Sin(Ang + 0.22) * 2420.0, Rng.FRandRange(0, 360), FVector(1.45f), true, true, 0, 26000, 26.0);
+		PlantBlade((I & 1) ? SwordProp : AxeProp, Ridge.X + FMath::Cos(Ang - 0.14) * 2080.0, Ridge.Y + FMath::Sin(Ang - 0.14) * 2080.0, FMath::RadiansToDegrees(Ang), 76.0f, 1.45f);
 		if (I % 2 == 0)
 		{
-			BuildLanternPost(S, Ridge.X + FMath::Cos(Ang) * 2150.0, Ridge.Y + FMath::Sin(Ang) * 2150.0, FoundryFire, 1800.0f, 1450.0f);
+			BuildLanternPost(S, Ridge.X + FMath::Cos(Ang) * 2150.0, Ridge.Y + FMath::Sin(Ang) * 2150.0, FoundryFire, 1800.0f, 920.0f);
+			S.AddOnTerrain(BoneLeg, Ridge.X + FMath::Cos(Ang + 0.08) * 1980.0, Ridge.Y + FMath::Sin(Ang + 0.08) * 1980.0, Rng.FRandRange(0, 360), FVector(1.85f), false, true, 0, 16000, 2.0);
+			S.AddOnTerrain(Skull, Ridge.X + FMath::Cos(Ang + 0.10) * 1940.0, Ridge.Y + FMath::Sin(Ang + 0.10) * 1940.0, Rng.FRandRange(0, 360), FVector(2.0f), false, true, 0, 16000, 2.0);
 		}
 	}
+	S.AddOnTerrain(GraniteAsm, Ridge.X - 2100.0, Ridge.Y - 1250.0, 32.0f, FVector(1.35f), true, true, 0, 26000, 32.0);
+	S.AddOnTerrain(RubblePile3, Ridge.X + 1850.0, Ridge.Y + 1320.0, -32.0f, FVector(1.45f), true, true, 0, 24000, 18.0);
 	S.AddOnTerrain(StoneCoffin, Ridge.X - 1600.0, Ridge.Y + 1200.0, 28.0f, FVector(1.5f), true, true, 0, 0, 12.0);
 
-	// Silkwood Hollow: Gnarled spider-queen basin w/ fallen logs, mossy boulders & jade lanterns!
+	// Silkwood Hollow: Gnarled spider-queen basin w/ fallen logs, prey bones, moss carpets & jade lanterns!
 	for (int32 I = 0; I < 9; ++I)
 	{
 		const float Ang = (I / 9.0f) * 2.0f * PI;
 		if (FMath::Abs(FMath::RadiansToDegrees(Ang) - 315.0f) < 35.0f) { continue; }
 		S.AddOnTerrain(Deadwood[I % UE_ARRAY_COUNT(Deadwood)], Silk.X + FMath::Cos(Ang) * 2250.0, Silk.Y + FMath::Sin(Ang) * 2250.0, FMath::RadiansToDegrees(Ang) + 45.0f, FVector(1.65f), true, true, 0, 26000, 28.0);
+		S.AddOnTerrain(MossClusters[I % UE_ARRAY_COUNT(MossClusters)], Silk.X + FMath::Cos(Ang + 0.16) * 1950.0, Silk.Y + FMath::Sin(Ang + 0.16) * 1950.0, Rng.FRandRange(0, 360), FVector(1.75f), false, false, 5000, 14000, 5.0);
+		S.AddOnTerrain(BoneLeg, Silk.X + FMath::Cos(Ang - 0.12) * 1680.0, Silk.Y + FMath::Sin(Ang - 0.12) * 1680.0, Rng.FRandRange(0, 360), FVector(1.7f), false, true, 0, 14000, 2.0);
 		if (I % 3 == 0)
 		{
-			BuildLanternPost(S, Silk.X + FMath::Cos(Ang) * 1850.0, Silk.Y + FMath::Sin(Ang) * 1850.0, GroveMist, 1500.0f, 1250.0f);
+			BuildLanternPost(S, Silk.X + FMath::Cos(Ang) * 1850.0, Silk.Y + FMath::Sin(Ang) * 1850.0, GroveMist, 1500.0f, 920.0f);
+			S.AddOnTerrain(Chain3, Silk.X + FMath::Cos(Ang + 0.08) * 1720.0, Silk.Y + FMath::Sin(Ang + 0.08) * 1720.0, Rng.FRandRange(0, 360), FVector(1.3f), false, true, 0, 16000, 4.0);
 		}
 	}
 
-	// Shattered Causeway: Towering ruined bridge arches (natural height, zero skyscraper T-poles!)
+	// Shattered Causeway: Towering ruined bridge arches dressed with ivy, broken capitals, chains & cobbles!
 	S.AddOnTerrain(ArchFlat, Cway.X, Cway.Y - 950.0, 0.0f, FVector(1.45f), true, true, 0, 0, 45.0);
 	S.AddOnTerrain(ArchGothic, Cway.X, Cway.Y + 750.0, 90.0f, FVector(1.95f), true, true, 0, 0, 42.0);
 	S.AddOnTerrain(BridgeCol, Cway.X - 750.0, Cway.Y - 350.0, 0.0f, FVector(0.62f), true, true, 0, 0, 45.0);
 	S.AddOnTerrain(BridgeCol, Cway.X + 750.0, Cway.Y - 350.0, 0.0f, FVector(0.62f), true, true, 0, 0, 45.0);
-	BuildLanternPost(S, Cway.X - 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 1300.0f);
-	BuildLanternPost(S, Cway.X + 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 1300.0f);
+	S.AddOnTerrain(BridgeCenter, Cway.X - 580.0, Cway.Y - 820.0, 22.0f, FVector(0.55f), true, true, 0, 22000, 22.0);
+	S.AddOnTerrain(BridgeTop, Cway.X + 610.0, Cway.Y - 780.0, -34.0f, FVector(0.55f), true, true, 0, 22000, 20.0);
+	S.AddOnTerrain(BrickWin2, Cway.X - 980.0, Cway.Y + 320.0, 82.0f, FVector(1.25f), true, true, 0, 24000, 22.0);
+	S.AddOnTerrain(StoneStairRough, Cway.X - 180.0, Cway.Y - 580.0, 0.0f, FVector(1.35f), true, true, 0, 22000, 12.0);
+	S.AddOnTerrain(FloorSlabStone, Cway.X + 120.0, Cway.Y - 220.0, 18.0f, FVector(1.5f, 1.4f, 0.7f), false, false, 0, 20000, 16.0, true);
+	S.AddOnTerrain(FloorSlabStone, Cway.X - 140.0, Cway.Y + 180.0, -14.0f, FVector(1.5f, 1.4f, 0.7f), false, false, 0, 20000, 16.0, true);
+	S.AddOnTerrain(RubblePile1, Cway.X - 880.0, Cway.Y - 120.0, 42.0f, FVector(1.3f), true, true, 0, 22000, 16.0);
+	S.AddOnTerrain(Ivy[0], Cway.X - 710.0, Cway.Y - 350.0, 12.0f, FVector(2.1f), false, false, 6000, 16000, 0.0);
+	S.AddOnTerrain(Ivy[3], Cway.X + 710.0, Cway.Y - 350.0, 165.0f, FVector(2.1f), false, false, 6000, 16000, 0.0);
+	S.Add(HangChain4, FTransform(FRotator(0.0f, 15.0f, 0.0f), FVector(Cway.X - 420.0, Cway.Y - 940.0, SampleHeight(Cway.X - 420.0, Cway.Y - 940.0) + 320.0), FVector(1.45f)), false, true, 0, 18000, 0.0);
+	PlantBlade(SwordProp, Cway.X + 410.0, Cway.Y - 210.0, -30.0f, 75.0f, 1.35f);
+	BuildLanternPost(S, Cway.X - 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 920.0f);
+	BuildLanternPost(S, Cway.X + 620.0, Cway.Y + 380.0, CitadelGold, 1600.0f, 920.0f);
 
-	// Ground the Ash Refuge blacksmith forge + stone arches with organic grass/fern/stone skirts BEFORE flushing!
-	AddStructureSkirt(S, ForgeX, ForgeY, 210.0, 10);
-	AddStructureSkirt(S, Cway.X, Cway.Y - 950.0, 320.0, 12);
-	AddStructureSkirt(S, Cway.X, Cway.Y + 750.0, 320.0, 12);
+	// Ground the Ash Refuge blacksmith forge, stone arches & ALL 4 Spirit Springs BEFORE flushing!
+	AddStructureSkirt(S, ForgeX, ForgeY, 210.0, 12);
+	AddStructureSkirt(S, Cway.X, Cway.Y - 950.0, 320.0, 14);
+	AddStructureSkirt(S, Cway.X, Cway.Y + 750.0, 320.0, 14);
+	AddSpringDressing(S, -21800.0,   -400.0); // Ashen Ridge spring
+	AddSpringDressing(S, -15900.0,  17800.0); // Silkwood spring
+	AddSpringDressing(S,  18200.0, -16200.0); // Ironhold spring
+	AddSpringDressing(S,  17600.0,  13000.0); // Wolfhold spring
 
 	S.Flush();
 
-	// 9b. LIVE NIAGARA VFX (furnace/campfire flames, altar embers, drifting ambient ash — RTX 4050 friendly!)
+	// 9b. LIVE NIAGARA VFX (furnace/campfire flames, altar embers — ZERO DefaultSpriteMaterial white ovals!)
 	for (int32 I = 0; I < FlameVentLocations.Num(); ++I)
 	{
-		SpawnVFX(World, VfxFlameVent, FlameVentLocations[I], FRotator::ZeroRotator, FVector(0.95f),
+		SpawnVFX(World, VfxFlameVent, FlameVentLocations[I], FRotator::ZeroRotator, FVector(0.68f),
 			*FString::Printf(TEXT("VFX_FlameVent_%02d"), I));
 	}
 	SpawnVFX(World, VfxAshEmbers, FVector(Fn.X, Fn.Y, SampleHeight(Fn.X, Fn.Y) + 30.0), FRotator::ZeroRotator, FVector(2.0f), TEXT("VFX_Embers_Foundry"));

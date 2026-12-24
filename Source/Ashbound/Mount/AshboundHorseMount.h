@@ -80,6 +80,7 @@ private:
 	int32 AirJumpsRemaining = 1;
 	float OneShotTimer = 0.0f;
 	float HoofTimer = 0.0f;
+	float TrampleTimer = 0.0f;
 	float MountedSlashCooldown = 0.0f;
 	float CurrentBankRoll = 0.0f;
 	float CurrentLeanPitch = 0.0f;

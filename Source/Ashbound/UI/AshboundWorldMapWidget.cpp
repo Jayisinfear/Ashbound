@@ -317,7 +317,7 @@ public:
 						const TSharedRef<FSlateFontMeasure> MeasureSvc = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
 						MeasuredWidth = static_cast<float>(MeasureSvc->Measure(LabelStr, SmallFont).X);
 					}
-					const float BoxW = FMath::Clamp(MeasuredWidth + 14.0f, 64.0f, 190.0f);
+					const float BoxW = FMath::Clamp(FMath::CeilToFloat(MeasuredWidth) + 18.0f, 68.0f, 248.0f);
 					const FVector2D LabelSize(BoxW, 18.0f);
 					const double RightX = FMath::Clamp(P.X + 10.0, 4.0, FMath::Max(4.0, Size.X - BoxW - 4.0));
 					const double LeftX = FMath::Clamp(P.X - BoxW - 10.0, 4.0, FMath::Max(4.0, Size.X - BoxW - 4.0));
@@ -365,7 +365,7 @@ public:
 					Box(LabelPos, FVector2D(BoxW, 16), White, FLinearColor(0.032f, 0.029f, 0.024f, 0.88f), Layer + 4);
 					FSlateDrawElement::MakeText(
 						Out, Layer + 5,
-						G.ToPaintGeometry(FVector2f(BoxW - 6, 16), FSlateLayoutTransform(FVector2f(LabelPos + FVector2D(4, 2)))),
+						G.ToPaintGeometry(FVector2f(BoxW - 4.0f, 16.0f), FSlateLayoutTransform(FVector2f(LabelPos + FVector2D(4, 2)))),
 						FText::FromString(LabelStr), SmallFont, ESlateDrawEffect::None,
 						bBoss ? Col : ((bGrace || bHub) ? (Point.bDiscovered ? AshboundMapStyle::GraceEmerald : AshboundMapStyle::UndiscoveredGrey) : AshboundMapStyle::Ivory));
 				}
@@ -412,31 +412,36 @@ public:
 
 	virtual FReply OnMouseButtonDown(const FGeometry& G, const FPointerEvent& E) override
 	{
+		const FVector2D Size = G.GetLocalSize();
 		MouseLocal = G.AbsoluteToLocal(E.GetScreenSpacePosition());
+		if (MouseLocal.X < 0.0 || MouseLocal.Y < 0.0 || MouseLocal.X >= Size.X || MouseLocal.Y >= Size.Y)
+		{
+			return FReply::Unhandled();
+		}
 		if (E.GetEffectingButton() == EKeys::RightMouseButton)
 		{
 			return FReply::Handled().CaptureMouse(SharedThis(this));
 		}
 		if (E.GetEffectingButton() == EKeys::LeftMouseButton && Owner.IsValid())
 		{
-			FVector2D ClickWorld = Unproject(MouseLocal, G.GetLocalSize());
+			FVector2D ClickWorld = Unproject(MouseLocal, Size);
 			FText Name = FText::FromString(TEXT("Custom waypoint"));
 			Owner->SelectedPoint = INDEX_NONE;
-			bool bClickedFastTravelPoint = false;
+			bool bClickedExistingLandmark = false;
 			for (int32 Index = 0; Index < Owner->Points.Num(); ++Index)
 			{
 				const FAshboundMapPoint& P = Owner->Points[Index];
-				if (FVector2D::Distance(Project(P.Position, G.GetLocalSize()), MouseLocal) < 16.0)
+				if (FVector2D::Distance(Project(P.Position, Size), MouseLocal) < 16.0)
 				{
 					ClickWorld = P.Position;
 					Name = P.Name;
-					Owner->SelectedPoint = Index;
-					bClickedFastTravelPoint = P.bFastTravelAllowed;
+					Focus(Index);
+					bClickedExistingLandmark = true;
 					break;
 				}
 			}
-			// Selecting a fast-travel site shouldn't drop or move a waypoint (avoids double-click side effects).
-			if (bClickedFastTravelPoint)
+			// Selecting any landmark/Grace/boss focuses it in the sidebar without dropping a stray waypoint on top of it.
+			if (bClickedExistingLandmark)
 			{
 				return FReply::Handled();
 			}
@@ -922,13 +927,23 @@ TSharedRef<SWidget> UAshboundWorldMapWidget::RebuildWidget()
 													.HAlign(HAlign_Center).VAlign(VAlign_Center)
 													.ButtonColorAndOpacity(AshboundMapStyle::BtnSecondary)
 													.IsEnabled_Lambda([WeakThis]() { return WeakThis.IsValid() && WeakThis->Points.IsValidIndex(WeakThis->SelectedPoint); })
-													.OnClicked_Lambda([WeakThis, WeakAtlas]()
+													.OnClicked_Lambda([WeakThis, WeakAtlas, WeakPC]()
 													{
 														if (WeakThis.IsValid() && WeakThis->Points.IsValidIndex(WeakThis->SelectedPoint))
 														{
 															const FAshboundMapPoint& P = WeakThis->Points[WeakThis->SelectedPoint];
 															WeakThis->SetWaypoint(P.Position, P.Name);
-															if (TSharedPtr<SAshboundAtlas> View = WeakAtlas.Pin()) { View->ShowPin(WeakThis->SelectedPoint); }
+															if (TSharedPtr<SAshboundAtlas> View = WeakAtlas.Pin())
+															{
+																if (WeakPC.IsValid() && WeakPC->GetWorldMapPin())
+																{
+																	View->ShowPin(WeakThis->SelectedPoint);
+																}
+																else
+																{
+																	View->ClearPin();
+																}
+															}
 														}
 														return FReply::Handled();
 													})

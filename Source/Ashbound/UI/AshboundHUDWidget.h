@@ -162,6 +162,8 @@ private:
 	float ComboDamageTally = 0.0f;
 	double ComboDamageFadeEndTime = 0.0;
 	float ScreenFadeAlpha = 0.0f;
+	float MiniBarLoSAccumulator = 0.0f;
+	TMap<TWeakObjectPtr<class AAshboundEnemy>, bool> MiniBarLoSCache;
 	double PerilousHideWorldTime = 0.0;
 	double ParryCueStartWorldTime = 0.0;
 	double ParryCueEndWorldTime = 0.0;
