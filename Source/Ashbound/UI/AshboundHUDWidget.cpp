@@ -327,9 +327,26 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	OrnateTargetDamageText->SetShadowOffset(FVector2D(1.5f, 1.5f));
 	OrnateTargetDamageText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.90f));
 	NameRow->AddChildToHorizontalBox(OrnateTargetDamageText)->SetPadding(FMargin(18.0f, 0.0f, 0.0f, 0.0f));
-	UVerticalBoxSlot* NameSlot = TargetCol->AddChildToVerticalBox(NameRow);
+	// Wrap boss/target name in a horizontally feathered dark scrim so titles read crisply over bright clouds!
+	UTexture2D* TitleScrimTex = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/UI/T_TitleBannerScrim.T_TitleBannerScrim"));
+	UBorder* NameScrim = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_TargetNameScrim"));
+	if (TitleScrimTex)
+	{
+		FSlateBrush SB;
+		SB.SetResourceObject(TitleScrimTex);
+		SB.DrawAs = ESlateBrushDrawType::Image;
+		SB.TintColor = FSlateColor(FLinearColor(1.0f, 1.0f, 1.0f, 0.85f));
+		NameScrim->SetBrush(SB);
+	}
+	else
+	{
+		NameScrim->SetBrushColor(FLinearColor(0.01f, 0.008f, 0.007f, 0.35f));
+	}
+	NameScrim->SetPadding(FMargin(56.0f, 4.0f));
+	NameScrim->SetContent(NameRow);
+	UVerticalBoxSlot* NameSlot = TargetCol->AddChildToVerticalBox(NameScrim);
 	NameSlot->SetHorizontalAlignment(HAlign_Center);
-	NameSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
+	NameSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 2.0f));
 
 	UWidget* TgtHPWidget = MakeFramedBar(TEXT("OrnateTgtHP"), 620.0f, 15.0f, AshboundHUDStyle::CrimsonFill, AshboundHUDStyle::GoldTrail,
 		OrnateTargetHPSizeBox, OrnateTargetHPTrailBar, OrnateTargetHPBar);
@@ -370,7 +387,19 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 		Bevel->SetBrushColor(AshboundHUDStyle::BronzeBevel);
 		Bevel->SetPadding(FMargin(2.0f));
 		UBorder* Card = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), *FString::Printf(TEXT("%s_Bg"), Name));
-		Card->SetBrushColor(BgCol);
+		UTexture2D* SlotGradTex = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/UI/T_SlotGradient.T_SlotGradient"));
+		if (SlotGradTex)
+		{
+			FSlateBrush GB;
+			GB.SetResourceObject(SlotGradTex);
+			GB.DrawAs = ESlateBrushDrawType::Image;
+			GB.TintColor = FSlateColor(FLinearColor(BgCol.R * 3.8f + 0.14f, BgCol.G * 3.8f + 0.14f, BgCol.B * 3.8f + 0.14f, BgCol.A));
+			Card->SetBrush(GB);
+		}
+		else
+		{
+			Card->SetBrushColor(BgCol);
+		}
 		UOverlay* CardStack = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), *FString::Printf(TEXT("%s_Ov"), Name));
 		if (Inner)
 		{
@@ -505,9 +534,9 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	const bool bWorldAtlas = GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetMapName()).Contains(TEXT("L_AshboundWorld"));
 	HintText->SetText(FText::FromString(bWorldAtlas ? TEXT("[H] Horse   [Shift] Gallop/Roll   [M] Map   [I] Gear   [E] Interact   [Esc] Menu") : TEXT("[I] Gear   [E] Grace   [Esc] Menu")));
 	HintText->SetFont(AshboundHUDStyle::MakeFont(10, false));
-	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.86f, 0.80f, 0.70f, 0.48f)));
-	HintText->SetShadowOffset(FVector2D(1.0f, 1.0f));
-	HintText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.72f));
+	HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.90f, 0.85f, 0.75f, 0.72f)));
+	HintText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+	HintText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.92f));
 	HintText->SetJustification(ETextJustify::Right);
 	HintBg->SetContent(HintText);
 	if (UVerticalBoxSlot* HS = RightStack->AddChildToVerticalBox(HintBg))
@@ -636,14 +665,25 @@ void UAshboundHUDWidget::BuildOrnateHUD(UCanvasPanel* RootCanvas)
 	}
 	NoticeCopy->AddChildToVerticalBox(MakeRule(TEXT("ER_NoticeRuleBot")))->SetHorizontalAlignment(HAlign_Center);
 	WorldNoticeRoot = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ER_WorldNoticeFrame"));
-	WorldNoticeRoot->SetBrushColor(FLinearColor(0.01f, 0.008f, 0.007f, 0.26f));
-	WorldNoticeRoot->SetPadding(FMargin(48.0f, 10.0f));
+	if (TitleScrimTex)
+	{
+		FSlateBrush WB;
+		WB.SetResourceObject(TitleScrimTex);
+		WB.DrawAs = ESlateBrushDrawType::Image;
+		WB.TintColor = FSlateColor(FLinearColor(1.0f, 1.0f, 1.0f, 0.92f));
+		WorldNoticeRoot->SetBrush(WB);
+	}
+	else
+	{
+		WorldNoticeRoot->SetBrushColor(FLinearColor(0.01f, 0.008f, 0.007f, 0.28f));
+	}
+	WorldNoticeRoot->SetPadding(FMargin(88.0f, 14.0f));
 	WorldNoticeRoot->SetContent(NoticeCopy);
 	WorldNoticeRoot->SetRenderOpacity(0.0f);
 	WorldNoticeRoot->SetVisibility(ESlateVisibility::Collapsed);
 	if (UCanvasPanelSlot* NoticeSlot = RootCanvas->AddChildToCanvas(WorldNoticeRoot))
 	{
-		NoticeSlot->SetAnchors(FAnchors(0.5f, 0.22f, 0.5f, 0.22f));
+		NoticeSlot->SetAnchors(FAnchors(0.5f, 0.135f, 0.5f, 0.135f));
 		NoticeSlot->SetAlignment(FVector2D(0.5f, 0.5f));
 		NoticeSlot->SetAutoSize(true);
 		NoticeSlot->SetZOrder(4);

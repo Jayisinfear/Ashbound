@@ -87,6 +87,8 @@ private:
 	float GaitPhase = 0.0f;
 	float GaitBobOffset = 0.0f;
 	float InputHoldTimer = 0.0f;
+	float SlashRecoilTimer = 0.0f;
+	float SlashRecoilSide = 1.0f;
 	float LastYaw = 0.0f;
 	float BaseMeshYaw = 90.0f;
 	FVector SavedRiderMeshRelLoc = FVector(0.0f, 0.0f, -96.0f);

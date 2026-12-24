@@ -35,6 +35,9 @@ public:
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> Atlas;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> MapVignetteTex;
+
 	void SetWaypoint(FVector2D Position, const FText& Name);
 	void ClearWaypoint();
 	bool TryFastTravelSelected();

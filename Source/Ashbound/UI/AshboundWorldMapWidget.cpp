@@ -128,7 +128,23 @@ public:
 			}
 		}
 		AtlasBrush.DrawAs = ESlateBrushDrawType::Image;
+		if (Owner.IsValid())
+		{
+			if (!Owner->MapVignetteTex)
+			{
+				Owner->MapVignetteTex = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/UI/T_MapVignette.T_MapVignette"));
+			}
+			if (Owner->MapVignetteTex)
+			{
+				VignetteBrush.SetResourceObject(Owner->MapVignetteTex);
+				VignetteBrush.DrawAs = ESlateBrushDrawType::Image;
+				bHasVignette = true;
+			}
+		}
 	}
+
+	FSlateBrush VignetteBrush;
+	bool bHasVignette = false;
 
 	virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(640, 640); }
 
@@ -206,12 +222,16 @@ public:
 		};
 
 		Out.PushClip(FSlateClippingZone(G));
-		Box(FVector2D::ZeroVector, Size, White, FLinearColor(0.05f, 0.06f, 0.05f, 1.0f), Layer);
+		Box(FVector2D::ZeroVector, Size, White, FLinearColor(0.045f, 0.038f, 0.032f, 1.0f), Layer);
 		// Position the atlas texture strictly by its rebuilt +/-34000 cm valley coverage so landmarks stay pixel-aligned.
 		constexpr double AtlasWorldCoverage = 34000.0;
 		const FVector2D AtlasMin = Project(FVector2D(-AtlasWorldCoverage, AtlasWorldCoverage), Size);
 		const FVector2D AtlasMax = Project(FVector2D(AtlasWorldCoverage, -AtlasWorldCoverage), Size);
 		Box(AtlasMin, AtlasMax - AtlasMin, &AtlasBrush, FLinearColor::White, Layer + 1);
+		if (bHasVignette)
+		{
+			Box(FVector2D::ZeroVector, Size, &VignetteBrush, FLinearColor::White, Layer + 1);
+		}
 
 		// Subtle aged vignette border frame around atlas canvas
 		const float Edge = 2.0f;
@@ -227,8 +247,8 @@ public:
 			TArray<FPlacedLabelRect> PlacedLabels;
 			auto OverlapsLabel = [](const FVector2D& A, const FVector2D& ASize, const FVector2D& B, const FVector2D& BSize)
 			{
-				return A.X < B.X + BSize.X + 2.0 && A.X + ASize.X + 2.0 > B.X
-					&& A.Y < B.Y + BSize.Y + 2.0 && A.Y + ASize.Y + 2.0 > B.Y;
+				return A.X < B.X + BSize.X + 4.0 && A.X + ASize.X + 4.0 > B.X
+					&& A.Y < B.Y + BSize.Y + 4.0 && A.Y + ASize.Y + 4.0 > B.Y;
 			};
 			for (int32 Index = 0; Index < W->Points.Num(); ++Index)
 			{
@@ -312,6 +332,10 @@ public:
 						FVector2D(AltX, FMath::Clamp(P.Y + (bBoss ? -42.0 : 26.0), 4.0, Size.Y - 22.0)),
 						FVector2D(PrefX, FMath::Clamp(P.Y + (bBoss ? 22.0 : -24.0), 4.0, Size.Y - 22.0)),
 						FVector2D(AltX, FMath::Clamp(P.Y + (bBoss ? 22.0 : -24.0), 4.0, Size.Y - 22.0)),
+						FVector2D(PrefX, FMath::Clamp(P.Y + 46.0, 4.0, Size.Y - 22.0)),
+						FVector2D(AltX, FMath::Clamp(P.Y + 46.0, 4.0, Size.Y - 22.0)),
+						FVector2D(PrefX, FMath::Clamp(P.Y - 58.0, 4.0, Size.Y - 22.0)),
+						FVector2D(AltX, FMath::Clamp(P.Y - 58.0, 4.0, Size.Y - 22.0)),
 					};
 					FVector2D LabelPos = Candidates[0];
 					int32 BestOverlapCount = MAX_int32;

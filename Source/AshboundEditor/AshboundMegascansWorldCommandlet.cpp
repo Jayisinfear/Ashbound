@@ -415,16 +415,24 @@ namespace AshboundMSWorld
 		};
 
 		// Sample diffuse layers + dual-scale anti-tiling breakup!
-		UMaterialExpressionTextureSample* DSoil = MakeTex(SoilD, UVMain, false);
+		UMaterialExpressionTextureSample* DSoilBase = MakeTex(SoilD, UVMain, false);
 		UMaterialExpressionTextureSample* DSoilMacro = MakeTex(MudD ? MudD : SoilD, UVMacro, false);
-		UMaterialExpressionLinearInterpolate* SoilBlended = Lerp3(DSoil, 0, DSoilMacro, 0, MacroNoise, 0);
+		UMaterialExpressionLinearInterpolate* SoilMix = Lerp3(DSoilBase, 0, DSoilMacro, 0, MacroNoise, 0);
+		// Cool weathered slate-umber base soil (removes uniform warm desert tan!)
+		UMaterialExpressionConstant3Vector* SoilCoolTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
+		SoilCoolTint->Constant = FLinearColor(0.72f, 0.70f, 0.66f);
+		UMaterialExpressionMultiply* SoilBlended = NewObject<UMaterialExpressionMultiply>(Mat);
+		SoilBlended->A.Connect(0, SoilMix);
+		SoilBlended->B.Connect(0, SoilCoolTint);
+		Mat->GetExpressionCollection().AddExpression(SoilCoolTint);
+		Mat->GetExpressionCollection().AddExpression(SoilBlended);
 		UMaterialExpressionTextureSample* DRoad = bHasRoad ? MakeTex(RoadD, UVRoad, false) : nullptr;
 		UMaterialExpressionTextureSample* DGrass = bHasGrass ? MakeTex(GrassD, UVMain, false) : nullptr;
 		UMaterialExpressionTextureSample* DCliff = bHasCliff ? MakeTex(CliffD, UVCliff, false) : nullptr;
 
-		// Tint ash deeper volcanic charcoal & dry mud warm umber for painterly Souls cohesion
+		// Deep wet volcanic charcoal-slate ash for Ashen Ridge & Cinder Foundry!
 		UMaterialExpressionConstant3Vector* AshTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-		AshTint->Constant = FLinearColor(0.32f, 0.28f, 0.26f);
+		AshTint->Constant = FLinearColor(0.18f, 0.17f, 0.19f);
 		UMaterialExpressionMultiply* AshD = NewObject<UMaterialExpressionMultiply>(Mat);
 		AshD->A.Connect(0, SoilBlended);
 		AshD->B.Connect(0, AshTint);
@@ -446,7 +454,7 @@ namespace AshboundMSWorld
 		if (bHasGrass)
 		{
 			UMaterialExpressionConstant3Vector* MossTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-			MossTint->Constant = FLinearColor(0.58f, 0.68f, 0.44f);
+			MossTint->Constant = FLinearColor(0.40f, 0.58f, 0.30f);
 			UMaterialExpressionMultiply* MossD = NewObject<UMaterialExpressionMultiply>(Mat);
 			MossD->A.Connect(0, DGrass);
 			MossD->B.Connect(0, MossTint);
@@ -462,7 +470,7 @@ namespace AshboundMSWorld
 		UMaterialExpressionConstant3Vector* WetTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
 		WetTint->Constant = FLinearColor(0.46f, 0.43f, 0.40f);
 		UMaterialExpressionConstant3Vector* MoodTint = NewObject<UMaterialExpressionConstant3Vector>(Mat);
-		MoodTint->Constant = FLinearColor(0.56f, 0.56f, 0.53f);
+		MoodTint->Constant = FLinearColor(0.50f, 0.52f, 0.56f);
 		UMaterialExpressionMultiply* DryCol = NewObject<UMaterialExpressionMultiply>(Mat);
 		DryCol->A.Connect(0, Col);
 		DryCol->B.Connect(0, MoodTint);
@@ -569,16 +577,20 @@ namespace AshboundMSWorld
 					RoadW = FMath::Max(RoadW, (1.0 - SmoothStep(Site.FlatRadius * 0.16, Site.FlatRadius * 0.34, SD)) * 0.68);
 				}
 
-				const double GroveD = FVector2D::Distance(P, FVector2D(-13500.0, 12500.0));
+				const double GroveD = FMath::Min(
+					FVector2D::Distance(P, FVector2D(-13500.0, 12500.0)),
+					FVector2D::Distance(P, FVector2D(-19500.0, 23500.0)));
 				const double MossW = FMath::Clamp(
-					(1.0 - SmoothStep(5000.0, 21000.0, GroveD)) * 0.85
-					+ 0.35 * (Fbm(WX / 6500.0 - 5.1, WY / 6500.0 + 2.2) * 0.5 + 0.5),
+					(1.0 - SmoothStep(5000.0, 22000.0, GroveD)) * 0.94
+					+ 0.32 * (Fbm(WX / 6500.0 - 5.1, WY / 6500.0 + 2.2) * 0.5 + 0.5),
 					0.0, 1.0);
 
-				const double FoundryD = FVector2D::Distance(P, FVector2D(13500.0, -11500.0));
+				const double FoundryD = FMath::Min(
+					FVector2D::Distance(P, FVector2D(13500.0, -11500.0)),
+					FVector2D::Distance(P, FVector2D(-27500.0, -1500.0)) * 1.15);
 				const double AshW = FMath::Clamp(
-					(1.0 - SmoothStep(4500.0, 18500.0, FoundryD)) * 0.96
-					+ 0.18 * FMath::Max(0.0, Fbm(WX / 4500.0 + 9.0, WY / 4500.0 - 6.0)),
+					(1.0 - SmoothStep(4500.0, 19500.0, FoundryD)) * 0.98
+					+ 0.22 * FMath::Max(0.0, Fbm(WX / 4500.0 + 9.0, WY / 4500.0 - 6.0)),
 					0.0, 1.0);
 
 				const double CliffW = SmoothStep(0.14, 0.42, 1.0 - Nrm.Z);
@@ -806,11 +818,11 @@ namespace AshboundMSWorld
 				PL->SetLightColor(Color);
 				PL->SetIntensityUnits(ELightUnits::Candelas);
 				// Soft warm Souls-like glow (never blinding white doorway slabs or pinpoint puddles!)
-				PL->SetIntensity(FMath::Min(Intensity * 0.016f, 26.0f));
+				PL->SetIntensity(FMath::Min(Intensity * 0.014f, 18.0f));
 				PL->SetAttenuationRadius(Radius);
 				PL->SetCastShadows(false);
 				PL->SetSoftSourceRadius(70.0f);
-				PL->SetSpecularScale(0.04f);
+				PL->SetSpecularScale(0.0f);
 			}
 		}
 
@@ -1170,10 +1182,11 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		TEXT("/Game/Megascans/3D_Plants/CreeperIvy/SM_CreeperIvy_02"),
 	};
 
-	const FLinearColor WarmLantern(1.0f, 0.62f, 0.24f);
-	const FLinearColor GroveMist(0.28f, 0.90f, 0.62f);
-	const FLinearColor FoundryFire(1.0f, 0.34f, 0.08f);
-	const FLinearColor CitadelGold(0.84f, 0.72f, 1.0f);
+	// Deep warm amber/ember lighting across every region (zero cool lavender/mint white pools!)
+	const FLinearColor WarmLantern(1.0f, 0.50f, 0.16f);
+	const FLinearColor GroveMist(0.90f, 0.70f, 0.26f);
+	const FLinearColor FoundryFire(1.0f, 0.28f, 0.05f);
+	const FLinearColor CitadelGold(1.0f, 0.64f, 0.20f);
 
 	// 2. ASH REFUGE (Spawn Medieval Village — REAL complete timber-framed Avonmere houses!)
 	const FVector2D Ref = Sites[0].Pos;
@@ -1217,19 +1230,19 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	S.AddOnTerrain(Bellows, ForgeX - 155.0, ForgeY + 95.0, 120.0f, FVector(1.15f), true, true, 0, 16000, 4.0);
 	S.AddOnTerrain(WoodTrough, ForgeX + 260.0, ForgeY - 85.0, 15.0f, FVector(1.05f), true, true, 0, 16000, 4.0);
 	S.AddOnTerrain(BucketA, ForgeX + 310.0, ForgeY - 12.0, 55.0f, FVector(1.0f), false, true, 0, 14000, 2.0);
-	S.AddOnTerrain(WoodBox, ForgeX - 140.0, ForgeY - 160.0, 10.0f, FVector(1.0f), true, true, 0, 16000, 6.0);
-	S.AddLanternLight(ForgeX + 45.0, ForgeY + 25.0, 145.0, FoundryFire, 2100.0f, 950.0f);
+	S.AddOnTerrain(WoodBox, ForgeX - 140.0, ForgeY - 160.0, 10.0f, FVector(1.0f), true, true, 0, 16000, 11.0);
+	S.AddLanternLight(ForgeX + 45.0, ForgeY + 25.0, 88.0, FoundryFire, 1450.0f, 820.0f);
 
-	// Village tavern/market life props (kept clear of SpawnPos ±260cm & camera boom!)
-	S.AddOnTerrain(WoodTable, Ref.X + 760.0, Ref.Y - 260.0, -35.0f, FVector(1.08f), true, true, 0, 16000, 4.0);
-	S.AddOnTerrain(WoodBench, Ref.X + 685.0, Ref.Y - 340.0, -35.0f, FVector(1.05f), true, true, 0, 16000, 4.0);
+	// Village tavern/market life props (kept clear of SpawnPos ±260cm & camera boom, deeply seated in earth!)
+	S.AddOnTerrain(WoodTable, Ref.X + 760.0, Ref.Y - 260.0, -35.0f, FVector(1.08f), true, true, 0, 16000, 8.0);
+	S.AddOnTerrain(WoodBench, Ref.X + 685.0, Ref.Y - 340.0, -35.0f, FVector(1.05f), true, true, 0, 16000, 8.0);
 	S.AddOnTerrain(JuteJug, Ref.X + 780.0, Ref.Y - 245.0, 22.0f, FVector(1.05f), false, true, 0, 14000, -RefugeTableH);
 	S.AddOnTerrain(WoodBowls, Ref.X + 735.0, Ref.Y - 275.0, 65.0f, FVector(1.1f), false, false, 0, 12000, -RefugeTableH);
 	S.AddOnTerrain(Candles1, Ref.X + 755.0, Ref.Y - 265.0, 12.0f, FVector(1.15f), false, false, 0, 12000, -RefugeTableH);
-	S.AddOnTerrain(BarrelStand, Ref.X + 940.0, Ref.Y - 460.0, -52.0f, FVector(1.08f), true, true, 0, 16000, 6.0);
-	S.AddOnTerrain(WoodBox, Ref.X + 860.0, Ref.Y - 580.0, 18.0f, FVector(1.05f), true, true, 0, 16000, 4.0);
-	S.AddOnTerrain(BarrelC, Ref.X + 1020.0, Ref.Y - 390.0, 40.0f, FVector(1.05f), true, true, 0, 16000, 8.0);
-	S.AddOnTerrain(Wheelbarrow, Ref.X + 820.0, Ref.Y - 760.0, -35.0f, FVector(1.0f), true, true, 0, 18000, 4.0);
+	S.AddOnTerrain(BarrelStand, Ref.X + 940.0, Ref.Y - 460.0, -52.0f, FVector(1.08f), true, true, 0, 16000, 11.0);
+	S.AddOnTerrain(WoodBox, Ref.X + 860.0, Ref.Y - 580.0, 18.0f, FVector(1.05f), true, true, 0, 16000, 11.0);
+	S.AddOnTerrain(BarrelC, Ref.X + 1020.0, Ref.Y - 390.0, 40.0f, FVector(1.05f), true, true, 0, 16000, 14.0);
+	S.AddOnTerrain(Wheelbarrow, Ref.X + 820.0, Ref.Y - 760.0, -35.0f, FVector(1.0f), true, true, 0, 18000, 9.0);
 	S.AddOnTerrain(Candles2, Ref.X + 520.0, Ref.Y + 480.0, 25.0f, FVector(1.3f), false, false, 0, 14000, 2.0);
 	S.AddOnTerrain(Candles3, Ref.X + 360.0, Ref.Y + 380.0, -15.0f, FVector(1.25f), false, false, 0, 14000, 2.0);
 
@@ -1256,8 +1269,12 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	for (int32 I = 0; I < 8; ++I)
 	{
 		const TCHAR* GM = (I % 3 == 0) ? GraveA01 : ((I & 1) ? GraveA : GraveB);
-		S.AddOnTerrain(GM, Ref.X - 1920 + (I % 4) * 215.0, Ref.Y - 700 + (I / 4) * 290.0, Rng.FRandRange(-20, 20), FVector(1.1f), true, true, 0, 18000, 6.0);
+		const double GX = Ref.X - 1920 + (I % 4) * 215.0;
+		const double GY = Ref.Y - 700 + (I / 4) * 290.0;
+		S.AddOnTerrain(GM, GX, GY, Rng.FRandRange(-20, 20), FVector(1.1f), true, true, 0, 18000, 13.0);
+		AddStructureSkirt(S, GX, GY, 85.0, 3);
 	}
+	AddStructureSkirt(S, Ref.X + 180, Ref.Y - 120, 140.0, 6);
 	S.AddOnTerrain(Candles2, Ref.X - 1650.0, Ref.Y - 560.0, 42.0f, FVector(1.3f), false, false, 0, 14000, 2.0);
 
 	// 3. RUINED GATE (Crossroads — freestanding 360° Gothic arches & columns, skip 225° lantern so Grace_Crossroads stands solo!)
@@ -1556,15 +1573,29 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		const TCHAR* Bush = Bushes[Rng.RandHelper(UE_ARRAY_COUNT(Bushes))];
 		S.AddOnTerrain(Bush, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(0.95f, 1.95f)), false, false, 7000, 14000, 10.0, true);
 	}
-	for (int32 I = 0; I < 10500; ++I)
+	for (int32 I = 0; I < 16500; ++I)
 	{
 		const double X = Rng.FRandRange(-32000.0, 32000.0);
 		const double Y = Rng.FRandRange(-32000.0, 32000.0);
 		const FVector2D P(X, Y);
-		if (MinRoadDistance(P) < 260.0) { continue; }
-		const bool bGroveSide = (X < 4000.0 && Y > -2000.0);
-		const TCHAR* Fol = (bGroveSide && Rng.FRand() < 0.55f) ? Ferns[Rng.RandHelper(UE_ARRAY_COUNT(Ferns))] : Grass[Rng.RandHelper(UE_ARRAY_COUNT(Grass))];
-		S.AddOnTerrain(Fol, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(1.25f, 2.75f)), false, false, 6500, 14000, 6.0, true);
+		if (MinRoadDistance(P) < 175.0) { continue; }
+		const double GroveD = FMath::Min(FVector2D::Distance(P, Sites[2].Pos), FVector2D::Distance(P, Sites[6].Pos));
+		const double FoundryD = FMath::Min(FVector2D::Distance(P, Sites[3].Pos), FVector2D::Distance(P, Sites[5].Pos));
+		const double MossWeight = 1.0 - SmoothStep(5000.0, 16000.0, GroveD);
+		const double AshWeight = 1.0 - SmoothStep(4500.0, 15000.0, FoundryD);
+		const double FernChance = FMath::Lerp(0.10, 0.58, MossWeight) * (1.0 - 0.80 * AshWeight);
+		const TCHAR* Fol = (Rng.FRand() < FernChance) ? Ferns[Rng.RandHelper(UE_ARRAY_COUNT(Ferns))] : Grass[Rng.RandHelper(UE_ARRAY_COUNT(Grass))];
+		S.AddOnTerrain(Fol, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(Rng.FRandRange(1.15f, 2.55f)), false, false, 5200, 12000, 7.0, true);
+	}
+	for (int32 I = 0; I < 1800; ++I)
+	{
+		const double X = Rng.FRandRange(-30000.0, 30000.0);
+		const double Y = Rng.FRandRange(-30000.0, 30000.0);
+		const FVector2D P(X, Y);
+		if (MinRoadDistance(P) < 165.0) { continue; }
+		const bool bStone = Rng.FRand() < 0.42f;
+		const TCHAR* Det = bStone ? MossyStones[Rng.RandHelper(UE_ARRAY_COUNT(MossyStones))] : (Rng.FRand() < 0.5f ? MossClusters[Rng.RandHelper(UE_ARRAY_COUNT(MossClusters))] : Ferns[Rng.RandHelper(UE_ARRAY_COUNT(Ferns))]);
+		S.AddOnTerrain(Det, X, Y, Rng.FRandRange(0.0f, 360.0f), FVector(bStone ? Rng.FRandRange(0.55f, 1.15f) : Rng.FRandRange(1.05f, 1.95f)), false, false, 4800, 11000, 8.0, true);
 	}
 
 	// 9a. NEW EXPANDED STRUCTURES (Ironhold Watchtower, Wolfhold Barracks + Stable Yard, Shattered Causeway, Ashen Ridge, Silkwood Hollow!)
@@ -1653,7 +1684,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	SpawnVFX(World, VfxAmbientAsh, FVector(Ct.X, Ct.Y, SampleHeight(Ct.X, Ct.Y) + 200.0), FRotator::ZeroRotator, FVector(1.3f), TEXT("VFX_AmbientAsh_Citadel"));
 	UE_LOG(LogTemp, Display, TEXT("[MSWorld] Spawned %d FlameVents, 3 Ember pillars, and 4 AmbientAsh emitters"), FlameVentLocations.Num());
 
-	// 10. GOLDEN STORMVEIL DUSK ATMOSPHERE (Volumetric Clouds + Layered Height-Mist Bands + Unified Color Grading!)
+	// 10. MOODY STORMVEIL DUSK ATMOSPHERE (Cool Sky Fill + Aerial Perspective + Volumetric Clouds!)
 	ADirectionalLight* SunActor = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 5000), FRotator(-11.5f, -58.0f, 0.0f));
 	if (SunActor)
 	{
@@ -1661,8 +1692,8 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 		{
 			Sun->SetMobility(EComponentMobility::Movable);
 			Sun->SetAtmosphereSunLight(true);
-			Sun->SetIntensity(2.65f);
-			Sun->SetLightColor(FColor(255, 198, 140));
+			Sun->SetIntensity(2.38f);
+			Sun->SetLightColor(FColor(255, 206, 162));
 			Sun->SetCastShadows(true);
 		}
 	}
@@ -1689,8 +1720,10 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 			SC->SetMobility(EComponentMobility::Movable);
 			SC->SourceType = ESkyLightSourceType::SLS_CapturedScene;
 			SC->bRealTimeCapture = true;
-			SC->SetIntensity(0.95f);
-			SC->SetLightColor(FColor(142, 170, 218));
+			SC->bLowerHemisphereIsBlack = false;
+			SC->LowerHemisphereColor = FLinearColor(0.14f, 0.16f, 0.21f, 1.0f);
+			SC->SetIntensity(1.48f);
+			SC->SetLightColor(FColor(152, 182, 232));
 		}
 	}
 	AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 0), FRotator::ZeroRotator);
@@ -1698,14 +1731,14 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	{
 		if (UExponentialHeightFogComponent* FC = Fog->GetComponent())
 		{
-			FC->SetFogDensity(0.0068f);
-			FC->SetFogHeightFalloff(0.16f);
-			FC->SetStartDistance(680.0f);
-			FC->FogInscatteringLuminance = FLinearColor(0.095f, 0.090f, 0.135f);
-			// Second elevated mist layer creates soft drifting height-mist bands between ridges!
-			FC->SecondFogData.FogDensity = 0.0038f;
-			FC->SecondFogData.FogHeightFalloff = 0.045f;
-			FC->SecondFogData.FogHeightOffset = 720.0f;
+			FC->SetFogDensity(0.0086f);
+			FC->SetFogHeightFalloff(0.13f);
+			FC->SetStartDistance(520.0f);
+			FC->FogInscatteringLuminance = FLinearColor(0.115f, 0.132f, 0.185f);
+			// Second elevated mist layer creates soft drifting aerial perspective between ridges!
+			FC->SecondFogData.FogDensity = 0.0046f;
+			FC->SecondFogData.FogHeightFalloff = 0.042f;
+			FC->SecondFogData.FogHeightOffset = 680.0f;
 			FC->SetVolumetricFog(false);
 		}
 	}
@@ -1714,12 +1747,12 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	{
 		PPV->bUnbound = true;
 		FPostProcessSettings& PP = PPV->Settings;
-		PP.bOverride_AutoExposureBias = true; PP.AutoExposureBias = -0.58f;
-		PP.bOverride_BloomIntensity = true; PP.BloomIntensity = 0.30f;
-		PP.bOverride_VignetteIntensity = true; PP.VignetteIntensity = 0.38f;
-		PP.bOverride_ColorSaturation = true; PP.ColorSaturation = FVector4(0.82f, 0.84f, 0.88f, 1.0f);
-		PP.bOverride_ColorContrast = true; PP.ColorContrast = FVector4(1.06f, 1.05f, 1.04f, 1.0f);
-		PP.bOverride_ColorGain = true; PP.ColorGain = FVector4(1.02f, 1.00f, 0.98f, 1.0f);
+		PP.bOverride_AutoExposureBias = true; PP.AutoExposureBias = -0.45f;
+		PP.bOverride_BloomIntensity = true; PP.BloomIntensity = 0.28f;
+		PP.bOverride_VignetteIntensity = true; PP.VignetteIntensity = 0.36f;
+		PP.bOverride_ColorSaturation = true; PP.ColorSaturation = FVector4(0.78f, 0.82f, 0.88f, 1.0f);
+		PP.bOverride_ColorContrast = true; PP.ColorContrast = FVector4(1.05f, 1.04f, 1.04f, 1.0f);
+		PP.bOverride_ColorGain = true; PP.ColorGain = FVector4(1.00f, 1.00f, 1.02f, 1.0f);
 	}
 
 	// 11. PLAYER START, SCULPTOR'S IDOLS (FAST TRAVEL), LANDMARKS & SUBTLE EMBER WISPS
@@ -1876,7 +1909,7 @@ int32 UAshboundMegascansWorldCommandlet::Main(const FString& Params)
 	SpawnCreature(EAshboundCreatureKind::GiantSpiderQueen, TEXT("VexisBroodweaver"), TEXT("VEXIS, BROODWEAVER"),        true,  1400, Silk.X,  Silk.Y, -45.0f);
 	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Silkwood Spider"),           false,   85, Silk.X + 750,  Silk.Y - 450, -30.0f);
 	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Silkwood Spider"),           false,   85, Silk.X - 650,  Silk.Y + 550,  60.0f);
-	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Causeway Spider"),           false,   85, Cway.X - 420,  Cway.Y - 380, -90.0f);
+	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Causeway Spider"),           false,   85, Cway.X + 180,  Cway.Y - 560, -90.0f);
 	SpawnCreature(EAshboundCreatureKind::GiantSpiderMinion, NAME_None,               TEXT("Causeway Spider"),           false,   85, Cway.X + 460,  Cway.Y + 340, -120.0f);
 	// Mini-boss: Fenrir Ashen Alpha + 3 Dire Wolves patrolling Wolfhold Outpost!
 	SpawnCreature(EAshboundCreatureKind::DireWolfAlpha,    TEXT("FenrirAlpha"),      TEXT("FENRIR, ASHEN ALPHA"),       true,   680, Wolf.X - 580,  Wolf.Y + 120, -170.0f);

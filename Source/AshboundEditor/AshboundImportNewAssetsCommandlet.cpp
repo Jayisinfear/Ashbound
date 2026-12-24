@@ -1423,6 +1423,196 @@ namespace AshboundImportNew
 		const bool bABPOk = WireUpperBodyMountedSlashInABP();
 		return (bWindOk && bABPOk) ? 0 : 1;
 	}
+
+	static UTexture2D* ImportUITexture(const FString& SrcPng, const FString& DestPkg, const FString& Name)
+	{
+		UTexture2D* Tex = ImportTexture(SrcPng, DestPkg, Name, true, TC_Default);
+		if (Tex)
+		{
+			Tex->LODGroup = TEXTUREGROUP_UI;
+			Tex->NeverStream = true;
+			Tex->AddressX = TA_Clamp;
+			Tex->AddressY = TA_Clamp;
+			Tex->UpdateResource();
+			if (!SavePkg(Tex))
+			{
+				UE_LOG(LogTemp, Error, TEXT("[UpgradeV7] Failed to save UI texture settings: %s"), *DestPkg);
+				return nullptr;
+			}
+			UE_LOG(LogTemp, Display, TEXT("[UpgradeV7] Imported UI texture OK: %s"), *DestPkg);
+		}
+		return Tex;
+	}
+
+	static int32 UpgradeV7Assets()
+	{
+		UE_LOG(LogTemp, Display, TEXT("[UpgradeV7] === Starting AAA Visual Cohesion Pass ==="));
+		bool bAllOk = true;
+
+		// 1. Feathered banner scrim, forged slot gradient, and dark parchment map vignette
+		const FString UISrc = TEXT("C:/Dev/Ashbound_Sources/ui");
+		bAllOk &= (ImportUITexture(UISrc / TEXT("T_TitleBannerScrim.png"), TEXT("/Game/Ashbound/UI/T_TitleBannerScrim"), TEXT("T_TitleBannerScrim")) != nullptr);
+		bAllOk &= (ImportUITexture(UISrc / TEXT("T_SlotGradient.png"),     TEXT("/Game/Ashbound/UI/T_SlotGradient"),     TEXT("T_SlotGradient")) != nullptr);
+		bAllOk &= (ImportUITexture(UISrc / TEXT("T_MapVignette.png"),      TEXT("/Game/Ashbound/UI/T_MapVignette"),      TEXT("T_MapVignette")) != nullptr);
+
+		// 2. M_Warhorse: micro-grain coat/leather roughness breakup + deeper oiled bay tone (matches Paragon hero detail!)
+		{
+			UTexture2D* Base = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_BaseColor"));
+			UTexture2D* Nrm  = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_Normal"));
+			UTexture2D* Pack = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/T_Warhorse_MetalRough"));
+			if (Base) { Base->SRGB = true; Base->CompressionSettings = TC_Default; }
+			if (Nrm)  { Nrm->SRGB = false; Nrm->CompressionSettings = TC_Normalmap; }
+			if (Pack) { Pack->SRGB = false; Pack->CompressionSettings = TC_Masks; }
+			UMaterial* HMat = CreatePBRMaterial(TEXT("/Game/Ashbound/Mounts/Warhorse/M_Warhorse"), TEXT("M_Warhorse"), Base, Nrm, Pack, false,
+				FLinearColor(0.70f, 0.64f, 0.59f, 1.0f), 1.35f);
+			if (HMat)
+			{
+				// High-frequency hash micro-grain (ZERO sinusoidal zebra stripes!) blended gently with satin leather roughness.
+				auto* UV = NewObject<UMaterialExpressionTextureCoordinate>(HMat);
+				auto* Grain = NewObject<UMaterialExpressionCustom>(HMat);
+				Grain->OutputType = CMOT_Float1;
+				Grain->Code = TEXT("float2 c = floor(UV * 512.0); float h = frac(sin(dot(c, float2(12.9898, 78.233))) * 43758.5453); return lerp(0.64, 0.84, h);");
+				Grain->Inputs.Empty();
+				FCustomInput GIn; GIn.InputName = TEXT("UV"); Grain->Inputs.Add(GIn);
+				Grain->Inputs[0].Input.Connect(0, UV);
+				auto* SpecC = NewObject<UMaterialExpressionConstant>(HMat);
+				SpecC->R = 0.28f;
+				HMat->GetExpressionCollection().AddExpression(UV);
+				HMat->GetExpressionCollection().AddExpression(Grain);
+				HMat->GetExpressionCollection().AddExpression(SpecC);
+				HMat->GetEditorOnlyData()->Roughness.Connect(0, Grain);
+				HMat->GetEditorOnlyData()->Specular.Connect(0, SpecC);
+				bool bNeedsRecompile = false;
+				HMat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_SkeletalMesh);
+				HMat->PreEditChange(nullptr);
+				HMat->PostEditChange();
+				bAllOk &= SavePkg(HMat);
+				if (USkeletalMesh* Skel = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Ashbound/Mounts/Warhorse/SK_Warhorse")))
+				{
+					for (FSkeletalMaterial& SM : Skel->GetMaterials()) { SM.MaterialInterface = HMat; }
+					bAllOk &= SavePkg(Skel);
+				}
+				else
+				{
+					UE_LOG(LogTemp, Error, TEXT("[UpgradeV7] Missing SK_Warhorse"));
+					bAllOk = false;
+				}
+				UE_LOG(LogTemp, Display, TEXT("[UpgradeV7] Rebuilt micro-grain satin M_Warhorse (hash grain, zero stripes)"));
+			}
+			else { bAllOk = false; }
+		}
+
+		// 3. M_AshwingDrake: weather pale cream wing membranes into dark smoked-parchment dragon hide!
+		{
+			UTexture2D* Base = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Creatures/AshwingDrake/T_AshwingDrake_BaseColor"));
+			UTexture2D* Nrm  = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Creatures/AshwingDrake/T_AshwingDrake_Normal"));
+			UTexture2D* Pack = LoadObject<UTexture2D>(nullptr, TEXT("/Game/Ashbound/Creatures/AshwingDrake/T_AshwingDrake_MetalRough"));
+			if (Base) { Base->SRGB = true; Base->CompressionSettings = TC_Default; }
+			if (Nrm)  { Nrm->SRGB = false; Nrm->CompressionSettings = TC_Normalmap; }
+			if (Pack) { Pack->SRGB = false; Pack->CompressionSettings = TC_Masks; }
+			UMaterial* DMat = CreatePBRMaterial(TEXT("/Game/Ashbound/Creatures/AshwingDrake/M_AshwingDrake"), TEXT("M_AshwingDrake"), Base, Nrm, Pack, false,
+				FLinearColor(0.56f, 0.49f, 0.44f, 1.0f), 1.38f);
+			if (DMat)
+			{
+				auto* SpecC = NewObject<UMaterialExpressionConstant>(DMat);
+				SpecC->R = 0.30f;
+				DMat->GetExpressionCollection().AddExpression(SpecC);
+				DMat->GetEditorOnlyData()->Specular.Connect(0, SpecC);
+				bool bNeedsRecompile = false;
+				DMat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_SkeletalMesh);
+				DMat->PreEditChange(nullptr);
+				DMat->PostEditChange();
+				bAllOk &= SavePkg(DMat);
+				if (USkeletalMesh* Skel = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Ashbound/Creatures/AshwingDrake/SK_AshwingDrake")))
+				{
+					for (FSkeletalMaterial& SM : Skel->GetMaterials()) { SM.MaterialInterface = DMat; }
+					bAllOk &= SavePkg(Skel);
+				}
+				else
+				{
+					UE_LOG(LogTemp, Error, TEXT("[UpgradeV7] Missing SK_AshwingDrake"));
+					bAllOk = false;
+				}
+				UE_LOG(LogTemp, Display, TEXT("[UpgradeV7] Rebuilt weathered smoked-parchment M_AshwingDrake"));
+			}
+			else { bAllOk = false; }
+		}
+
+		// 4. M_VFX_AmbientAsh & M_VFX_AshEmbers: soften stray white diagonal streaks into subtle dark warm ember motes!
+		for (const TCHAR* VFXPkg : { TEXT("/Game/Ashbound/Materials/M_VFX_AmbientAsh"), TEXT("/Game/Ashbound/Materials/M_VFX_AshEmbers") })
+		{
+			const bool bIsEmber = FString(VFXPkg).Contains(TEXT("Embers"));
+			if (UMaterial* AshMat = LoadObject<UMaterial>(nullptr, VFXPkg))
+			{
+				AshMat->GetExpressionCollection().Empty();
+				AshMat->BlendMode = BLEND_Translucent;
+				AshMat->SetShadingModel(MSM_Unlit);
+				auto* UV = NewObject<UMaterialExpressionTextureCoordinate>(AshMat);
+				auto* AlphaC = NewObject<UMaterialExpressionCustom>(AshMat);
+				AlphaC->OutputType = CMOT_Float1;
+				AlphaC->Code = bIsEmber
+					? TEXT("float d = length(UV - 0.5) * 2.0; return saturate(pow(saturate(1.0 - d), 2.6) * 0.45);")
+					: TEXT("float d = length(UV - 0.5) * 2.0; return saturate(pow(saturate(1.0 - d), 2.4) * 0.30);");
+				AlphaC->Inputs.Empty();
+				FCustomInput AUV; AUV.InputName = TEXT("UV"); AlphaC->Inputs.Add(AUV);
+				AlphaC->Inputs[0].Input.Connect(0, UV);
+				auto* ColC = NewObject<UMaterialExpressionConstant3Vector>(AshMat);
+				ColC->Constant = bIsEmber ? FLinearColor(0.85f, 0.36f, 0.10f, 1.0f) : FLinearColor(0.28f, 0.20f, 0.14f, 1.0f);
+				AshMat->GetExpressionCollection().AddExpression(UV);
+				AshMat->GetExpressionCollection().AddExpression(AlphaC);
+				AshMat->GetExpressionCollection().AddExpression(ColC);
+				AshMat->GetEditorOnlyData()->EmissiveColor.Connect(0, ColC);
+				AshMat->GetEditorOnlyData()->Opacity.Connect(0, AlphaC);
+				bool bNeedsRecompile = false;
+				AshMat->SetMaterialUsage(bNeedsRecompile, MATUSAGE_NiagaraSprites);
+				AshMat->PreEditChange(nullptr);
+				AshMat->PostEditChange();
+				bAllOk &= SavePkg(AshMat);
+				UE_LOG(LogTemp, Display, TEXT("[UpgradeV7] Softened %s"), VFXPkg);
+			}
+			else
+			{
+				UE_LOG(LogTemp, Error, TEXT("[UpgradeV7] Missing VFX material: %s"), VFXPkg);
+				bAllOk = false;
+			}
+		}
+
+		// 5. SM_ArchWay_01_N1: replace WorldGridMaterial with real weathered stone Megascans material!
+		{
+			UStaticMesh* ArchSM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/CustomAssets/Arch/SM_ArchWay_01_N1"));
+			UMaterialInterface* StoneMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/MS/3D/Quarry_Cliff_ubhubhyda/Smart/MI_ubhubhyda_Smart"));
+			if (!StoneMat) { StoneMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Ashbound/World/M_AshboundWorldPBR")); }
+			if (ArchSM && StoneMat)
+			{
+				bool bReplacedAny = false;
+				for (FStaticMaterial& SM : ArchSM->GetStaticMaterials())
+				{
+					if (!SM.MaterialInterface || SM.MaterialInterface->GetName().Contains(TEXT("WorldGrid")))
+					{
+						SM.MaterialInterface = StoneMat;
+						bReplacedAny = true;
+					}
+				}
+				if (bReplacedAny)
+				{
+					ArchSM->MarkPackageDirty();
+					bAllOk &= SavePkg(ArchSM);
+					UE_LOG(LogTemp, Display, TEXT("[UpgradeV7] Fixed SM_ArchWay_01_N1 stone material -> %s"), *StoneMat->GetPathName());
+				}
+				else
+				{
+					UE_LOG(LogTemp, Display, TEXT("[UpgradeV7] SM_ArchWay_01_N1 already using non-WorldGrid material"));
+				}
+			}
+			else
+			{
+				UE_LOG(LogTemp, Error, TEXT("[UpgradeV7] Missing SM_ArchWay_01_N1 or stone material"));
+				bAllOk = false;
+			}
+		}
+
+		return bAllOk ? 0 : 1;
+	}
 }
 
 UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
@@ -1436,6 +1626,10 @@ UAshboundImportNewAssetsCommandlet::UAshboundImportNewAssetsCommandlet()
 int32 UAshboundImportNewAssetsCommandlet::Main(const FString& Params)
 {
 	using namespace AshboundImportNew;
+	if (Params.Contains(TEXT("UpgradeV7")))
+	{
+		return UpgradeV7Assets();
+	}
 	if (Params.Contains(TEXT("UpgradeV6")))
 	{
 		return UpgradeV6Assets();

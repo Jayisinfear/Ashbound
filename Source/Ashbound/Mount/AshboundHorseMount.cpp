@@ -207,7 +207,7 @@ void AAshboundHorseMount::MountRider(AAshboundCharacter* NewRider)
 	}
 
 	PlayMountedSFX(false);
-	SpawnSummonBurst(GetActorLocation(), 1.8f);
+	SpawnSummonBurst(GetActorLocation(), 0.72f);
 	LastYaw = GetActorRotation().Yaw;
 }
 
@@ -376,6 +376,15 @@ void AAshboundHorseMount::TriggerMountedSlash(bool bRightSide)
 		return;
 	}
 	MountedSlashCooldown = 0.42f;
+	SlashRecoilTimer = 0.34f;
+	SlashRecoilSide = bRightSide ? 1.0f : -1.0f;
+	if (CS->FeedbackData && CS->FeedbackData->HeavyHitCameraShake)
+	{
+		if (APlayerController* PC = Cast<APlayerController>(R->GetController()))
+		{
+			PC->ClientStartCameraShake(CS->FeedbackData->HeavyHitCameraShake, 0.11f);
+		}
+	}
 	const FVector SideDir = GetActorRightVector() * (bRightSide ? 1.0f : -1.0f);
 	const FVector SweepOrigin = GetActorLocation() + GetActorForwardVector() * 110.0f + SideDir * 105.0f + FVector(0, 0, 45);
 	const float Radius = 210.0f;
@@ -453,10 +462,22 @@ void AAshboundHorseMount::UpdateSlopeAndBank(float DeltaSeconds)
 	CurrentSlopePitch = FMath::FInterpTo(CurrentSlopePitch, TargetSlope, DeltaSeconds, 8.0f);
 	CurrentLeanPitch = FMath::FInterpTo(CurrentLeanPitch, IsGalloping() ? 18.0f : (SpeedNorm * 10.0f), DeltaSeconds, 6.0f);
 
-	// Apply slope pitch & turn banking cleanly around actor forward regardless of BaseMeshYaw!
-	GetMesh()->SetRelativeRotation(FRotator(0.0f, BaseMeshYaw, 0.0f));
-	const FQuat BaseQ(FRotator(0.0f, BaseMeshYaw, 0.0f));
-	const FQuat TiltQ(FRotator(CurrentSlopePitch, 0.0f, CurrentBankRoll));
+	// Subtle horse shoulder/pitch recoil when rider swings so mount feels physically connected!
+	float RecoilPitch = 0.0f;
+	float RecoilRoll = 0.0f;
+	float RecoilYaw = 0.0f;
+	if (SlashRecoilTimer > 0.0f)
+	{
+		SlashRecoilTimer = FMath::Max(0.0f, SlashRecoilTimer - DeltaSeconds);
+		const float P = FMath::Sin(FMath::Clamp(SlashRecoilTimer / 0.34f, 0.0f, 1.0f) * PI);
+		RecoilPitch = -3.4f * P;
+		RecoilRoll = SlashRecoilSide * 4.2f * P;
+		RecoilYaw = SlashRecoilSide * 3.8f * P;
+	}
+
+	// Apply slope pitch, turn banking & slash recoil cleanly around actor forward regardless of BaseMeshYaw!
+	const FQuat BaseQ(FRotator(0.0f, BaseMeshYaw + RecoilYaw, 0.0f));
+	const FQuat TiltQ(FRotator(CurrentSlopePitch + RecoilPitch, 0.0f, CurrentBankRoll + RecoilRoll));
 	GetMesh()->SetRelativeRotation((TiltQ * BaseQ).Rotator());
 }
 
@@ -581,15 +602,23 @@ void AAshboundHorseMount::UpdateGaitAndHoofsteps(float DeltaSeconds)
 		{
 			HoofTimer = (Speed > 850.0f) ? 0.25f : (Speed > 560.0f ? 0.32f : 0.44f);
 			// Grounded hoof scuff decals on canter/gallop + subtle gallop micro-shake + armor foley!
-			if (Speed > 540.0f && HoofDecalMat && GetWorld())
+			if (Speed > 540.0f && GetWorld())
 			{
 				const FVector RearHoof = GetActorLocation() - GetActorForwardVector() * 52.0f + GetActorRightVector() * FMath::FRandRange(-20.0f, 20.0f);
 				FHitResult GroundHit;
 				FCollisionQueryParams QP(SCENE_QUERY_STAT(HorseHoofDecal), false, this);
 				if (GetWorld()->LineTraceSingleByChannel(GroundHit, RearHoof + FVector(0, 0, 80.0f), RearHoof - FVector(0, 0, 240.0f), ECC_WorldStatic, QP) && GroundHit.ImpactNormal.Z > 0.55f)
 				{
-					UGameplayStatics::SpawnDecalAtLocation(GetWorld(), HoofDecalMat, FVector(24.0f, 38.0f, 38.0f),
-						GroundHit.ImpactPoint + GroundHit.ImpactNormal * 1.0f, GroundHit.ImpactNormal.Rotation(), 5.5f);
+					if (HoofDecalMat)
+					{
+						UGameplayStatics::SpawnDecalAtLocation(GetWorld(), HoofDecalMat, FVector(24.0f, 38.0f, 38.0f),
+							GroundHit.ImpactPoint + GroundHit.ImpactNormal * 1.0f, GroundHit.ImpactNormal.Rotation(), 5.5f);
+					}
+					if (Speed > 760.0f && DustVFX)
+					{
+						UNiagaraFunctionLibrary::SpawnSystemAtLocation(GetWorld(), DustVFX,
+							GroundHit.ImpactPoint + GroundHit.ImpactNormal * 8.0f, FRotator::ZeroRotator, FVector(0.30f), true, true);
+					}
 				}
 			}
 			if (UCombatStateComponent* CS = Rider->GetCombatStateComponent(); CS && CS->FeedbackData)
